@@ -389,10 +389,18 @@ enum Texts {
         return (h.ssh.map { "这些 iPhone 接在 \($0) 上" } ?? "没写这些 iPhone 接在哪台 Mac 上：各台设备照自己配的") + (more.isEmpty ? "" : "（\(more)）")
     }
 
+    /// 管理员的「登录用的 iPhone」最下面那段说明里，设备解析程序在哪运行、各台设备要做什么；没写它的不说
+    static func teamIOSProgram(_ h: IOSHost) -> String {
+        guard h.resolver != nil else { return "" }
+        return h.resolverOverSSH ? "设备解析程序在那台 Mac 上运行，各台设备不用装。"
+            : "设备解析程序在各台设备上运行，那里装了、有人同意过才用；不想各自装，就放到那台 Mac 上（「修改…」里选）。"
+    }
+
     /// 地址以外的几项，一项一截：「Swipt 配置目录 …、带着 SSH 私钥、设备解析程序 …」；都没写是空的
     private static func iosHostDetail(_ h: IOSHost) -> String {
         let carried = [h.keyFingerprint.map { _ in "SSH 私钥" }, h.hostFingerprint.map { _ in "主机密钥" }].compactMap { $0 }.joined(separator: "和")
-        return [("Swipt 配置目录", h.configHome), ("带着", nonEmpty(carried)), ("SSH 私钥", h.sshKey), ("设备解析程序", h.resolver),
+        return [("Swipt 配置目录", h.configHome), ("带着", nonEmpty(carried)), ("SSH 私钥", h.sshKey),
+                (h.resolverOverSSH ? "那台 Mac 上的设备解析程序" : "设备解析程序", h.resolver),
                 ("Device Hub 端口", h.hubPort.map(String.init)), ("Device Hub 令牌文件", h.hubTokenFile)]
             .compactMap { label, v in v.map { "\(label) \($0)" } }.joined(separator: "、")
     }
@@ -403,7 +411,7 @@ enum Texts {
         switch t.state {
         case .used: return nil
         case .ask: return "登录前要先由「\(t.name)」的设备解析程序准备手机：它是这台 Mac 上的 \(program)，你同意了 cca 才运行它"
-        case .missing: return "登录前要先由「\(t.name)」的设备解析程序准备手机，这台 Mac 上没有它，或者运行不了：\(program)。装好了再试；放在别的地方的填它的路径"
+        case .missing: return "登录前要先由「\(t.name)」的设备解析程序准备手机，这台 Mac 上没有它，或者运行不了：\(program)。装好了再试；放在别的地方的填它的路径；不想每台都装，请管理员把它放到手机接着的那台 Mac 上"
         case .own:
             let more = iosHostDetail(t.host)
             return "这台 Mac 上自己配了怎么连手机，没用「\(t.name)」写好的：\(t.host.ssh ?? "没写接在哪台 Mac 上")" + (more.isEmpty ? "" : "（\(more)）")

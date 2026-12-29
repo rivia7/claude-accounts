@@ -24,6 +24,7 @@ pub mod ios_agent;
 mod ios_find;
 pub mod ios_host;
 pub mod ios_import;
+mod ios_over_ssh;
 pub mod ios_remote;
 pub mod ios_ssh;
 pub(super) mod sys;

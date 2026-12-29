@@ -14,7 +14,7 @@
 
 ## 用哪台手机（`ios.rs` 的 `resolve_target`）
 
-先后：`--ios <设备>` 写明的 → 这台机器上绑定的（`cca ios bind`）→ 给账号的 Team 指定的（4.1.11 起，`team_phone`）→ 设备解析程序按账号找的（`resolver`：这台机器上配的，没配时是给账号的 Team 写的，4.1.13 起）。
+先后：`--ios <设备>` 写明的 → 这台机器上绑定的（`cca ios bind`）→ 给账号的 Team 指定的（4.1.11 起，`team_phone`）→ 设备解析程序按账号找的（`resolver`：这台机器上配的，没配时是给账号的 Team 写的，4.1.13 起；它可以在手机接着的那台 Mac 上，见下面「程序在那台 Mac 上」）。
 
 - 写明的、绑定的不经设备解析程序。Team 指定的**经它**：配了它，就是要它先给手机对好代理和定位；请求里带着 `device`，它给的不是这一台（`same_phone`）就让它还原、停下，
   它没成也停下，不绕过它直接连。指定了的它不用再按账号找：登录前说的那一句是「正在准备 … 的 iOS 设备 SE3-1」，没指定的才是「正在找」。
@@ -31,7 +31,7 @@
 管理员在 Team 里写好怎么连（`cca team ios Team --from-here`、`--host`，team.md「iOS 登录」），拿到账号的机器就不用各自 `cca ios setup`。现用现读：登录时直接照手里那份 Team 的配置，不抄进这台机器的 `config.json`，
 管理员改了下次同步就是新的。这台机器上自己配过的一项项盖过它（`Host::or`）；自己配的控机不是 Team 说的那一台时，Team 的私钥、配置目录、Device Hub 说的都是另一台 Mac 的，整份不用，只剩设备解析程序（`Host::at`）。
 
-设备解析程序不能就这么用：它在这台机器上运行，路径是管理员写的，它从 stdin 收到的又有管理员写的字（别名、设备名）。所以：
+设备解析程序在手机接着的那台 Mac 上的（下面「程序在那台 Mac 上」），和别的几项一样直接用。在各台设备上的不能就这么用：它在这台机器上运行，路径是管理员写的，它从 stdin 收到的又有管理员写的字（别名、设备名）。所以：
 
 - 这台机器上的人同意过**这个 Team 的这个路径**才运行（`prep`；记在 `ios.teams`），换了路径再问；自己配了设备解析程序的用自己的，不问。系统自带的程序、shell、脚本解释器、带 `..` 的路径 Team 里写不进去（`team_problem`）。
 - 没同意（`held` 是 `ask`）、这台机器上没有它（`missing`）时都停下，不当 Team 没写它：手机的代理、定位是它对的，不经它登录，出口会不对。没写 `--ios` 的照平常的方式登录（`ios-ready` 的 3），写明了的停下，原来的登录还在。
@@ -41,10 +41,26 @@
 - `cca ios import` 还把这台机器上自己配的、盖过了 Team 的几项去掉（一起说清楚、一次问完；绑定的手机不动；Team 没给私钥、它写的那把这台机器上又没有时，自己的 `ssh_key` 留着）。`cca ios forget --team Team` 是不再运行它的设备解析程序，退出那个 Team 时也去掉。
 - 给 App 的：账号的 `prepares`、`held`，`config.ios_login.teams` 的 `state`（`used` | `ask` | `missing` | `own`，`state_of`），PROTOCOL 2.2、4.15「用 Team 的设置」。
 
+### 程序在那台 Mac 上（`ios_over_ssh.rs`，4.2.2 起）
+
+设备解析程序在各台设备上运行的话，每台都要装一份，连同它要用的东西（登记表、别的程序、依赖），新成员的机器上什么都没有，就只能照平常的方式登录。管理员写 `cca team ios Team --resolver 路径 --resolver-over-ssh on`
+（配置里是 `resolver_over_ssh`）以后只要一份：放在手机接着的那台 Mac 上，各台设备登录时经 SSH 去那里运行它，拿到的是哪台手机。它不在成员的机器上运行，所以不问同意，也不看这台机器上有没有它（`prep`、`resolver_state`）。
+
+- **谁说了算**：只有 Team 能写这一项，和 `ssh`、`resolver` 都在、都合格才算（`doc_ios`；不然当成在各台设备上的，要那里的人同意）。这台机器上自己配了设备解析程序的照旧用自己的，在这台机器上运行，路径写得一样也是两份；
+  只自己配了控机的，去自己那台上找 Team 写的路径（`link_to_mac`）。
+- **告诉它什么**：`version`、`op`、`tool`、`email`、`node`，Team 指定了的 `device`。不带 `ssh`、`ssh_key`（它就在那台 Mac 上）和 `key`、`alias`（成员给账号起的名字）。一样从 stdin 给，不进 ssh 的命令行。
+  它回的 `ssh`、`ssh_key` 不看：那是站在那台 Mac 上说的。没回 `config_home`（或者带着 `*`）时照它给的设备名去那里登记着的里面找（`locate`）。收尾（`op` 是 `cleanup`）也经 SSH。
+- **怎么起它**（`RUNNER`、`command`）：sshd 把命令交给登录 shell 的 `-c`，所以拼成一行 `exec /usr/bin/perl -e …`（系统自带的，那里不用另外装什么）。非交互的 SSH 没有 Homebrew 的路径，补在 `PATH` 最后。路径里有空格、引号、中文都行，
+  只有登录 shell 是 tcsh 时不能有 `!`（它在单引号里也认）。退出码是它自己的；255 留给 ssh（没连上、断了），它自己的 255 换成 254。
+- **断开了怎么办**：这一头没了（按了停止、网断了），sshd 不管还在跑的程序，它会接着占着手机。所以那段 perl 每 5 秒往 stderr 写一个空行，写不进去就是断开了：给它和它起的（单独一个进程组）发一次 INT，和在这台机器上按 Ctrl-C 一样，
+  让它收尾；只发一次，再来一次会打断收尾。反过来那台 Mac 没了：ssh 每 15 秒问一声，4 次没有回音就断（`ServerAliveInterval`、`ServerAliveCountMax`）。一次一样最多等 `RESOLVER_WAIT`。
+- **登录以前先看一眼**（`ios-ready` 的 `program_there` → `ready`，最多等 `PROBE_WAIT` 连上）：连不上那台 Mac、那里没有它、不能运行的，没写 `--ios` 时说一声、照平常的方式登录，写明了的停下来说。只看在不在，不运行它。
+- **旧版本**（4.2.1 和以前的）的 cca 不认得这一项，照旧当成各台设备上的程序：那里没有的照平常的方式登录。所以成员要先更新；几位管理员也要一起更新，旧版本发布配置时会丢掉它。
+
 ### 经 SSH 连控机（`ios_ssh.rs`）
 
 新的设备上没有登录控机的私钥，也没连过它：以前要自己备好私钥、在终端里 ssh 一次收下指纹。4.1.19 起管理员把**私钥本身**和控机的主机密钥放进 Team 的配置（team.md「iOS 登录」），设备上什么都不用备。
-登录、找手机、看画面、请 Gemini 接着做都经同一个 `Link`（会话文件里是 `ssh`、`ssh_key`、`lent`、`pinned`），`Link::to` 定用什么：
+登录、找手机、叫那台 Mac 上的设备解析程序、看画面、请 Gemini 接着做都经同一个 `Link`（会话文件里是 `ssh`、`ssh_key`、`lent`、`pinned`），`Link::to` 定用什么：
 
 - 私钥：自己写了的（`cca ios setup --ssh-key`、绑定时写的）照自己的，那个文件不在了的不算；不然是 Team 给的；都没有就照 `~/.ssh/config`、系统默认的。Team 的只在它说的就是要连的那台 Mac 时用（`TeamPhone::is_at`）。
   ssh 只认文件：第一次要连时写成 `~/.cca/teams/<编号>/ios_key`（600，先写旁边的再换上；只有这一个地方有它），带 `IdentitiesOnly=yes`（不把这台机器 agent 里的钥匙一把把递过去）、`AddKeysToAgent=no`。
@@ -213,7 +229,7 @@ agy 1.6.3 上量过的（2026-12-24，离线：假的登录、假的 API）：
 
 ## 测试
 
-- `cargo test`：`login::ios*`（先后、名字、目录、Team 的设备解析程序同意过才运行、自己配的怎么盖过 Team 的、`remote_swipt_command`、桥：没有凭证进不来、令牌不出现、只有轮到人时能操作、断开以前松开、换上游、先看不了的等会话文件再看一次、
+- `cargo test`：`login::ios*`（先后、名字、目录、Team 的设备解析程序同意过才运行、自己配的怎么盖过 Team 的、`remote_swipt_command`、在那台 Mac 上起设备解析程序的那段 perl（这台机器上有的几种 shell 都真的跑一遍，断开时只收到一次中断、来得及收尾）、桥：没有凭证进不来、令牌不出现、只有轮到人时能操作、断开以前松开、换上游、先看不了的等会话文件再看一次、
   什么时候告诉人什么、中文的名字和目录——控机那一段 perl 真的跑）；`tests/ios_kit.rs` 的 `login_script`（`tests/ios_script.mjs`：三份脚本拼起来对着一台假的手机跑，Safari、「邮件」、Chrome、Gmail 各是照真的手机上读到的写的，要 Node；`step_*` 是一次一步的，截图切成的几张也在这里核对大小）；`tests/ios_view.rs`（`tests/ios_viewer.mjs`：网页的脚本对着假的浏览器跑，
   解码器坏了、画布空了、重新连接。要 Node）。真的解码要在真的浏览器里看：假手机推一路 HEVC，在无界面的 Chrome 里喂一帧长度写错的、经 CDP 的 `Browser.crashGpuProcess` 让显卡进程重启。
 - regress `10f2.ios`：假的 `swipt`（`tests/setup.sh`：核对脚本经 stdin、网址不进命令行）、假 ssh 的 `swiptmac`（控机：自己的 HOME、自己的 swipt）、`ios_hub.rb`（假的 Device Hub）、`ios_view.rb`（扮 App：看画面、在不该点的时候点一下）。

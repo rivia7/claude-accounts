@@ -12,7 +12,7 @@ use crate::py::fs::load_quiet;
 use crate::py::json;
 use crate::py::obj::{str_list, V};
 use crate::py::path;
-use crate::py::proc::{self, Cmd as Proc, Out, ProcError};
+use crate::py::proc;
 use crate::py::text::{self, sh_quote};
 use crate::{dict, re};
 
@@ -192,22 +192,9 @@ fn list_here(dirs: &[&str]) -> Vec<Listed> {
 
 /// 控机的 swipt 登记了哪些手机
 fn list_over_ssh(link: &Link, dirs: &[&str], wait: u32) -> Result<Vec<Listed>, String> {
-    let ssh = &link.ssh;
     let argv = link.argv(wait, format!("exec /usr/bin/perl -e {}", sh_quote(LISTER)))?;
-    let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
     let input = json::dumps(&V::Dict(dict! { "dirs" => str_list(dirs) }), json::LINE);
-    let done = match Proc::new(refs)
-        .input(input.as_bytes())
-        .stdout(Out::Capture)
-        .stderr(Out::Capture)
-        .timeout(f64::from(wait) + 15.0)
-        .run()
-    {
-        Ok(d) => d,
-        Err(ProcError::Timeout { .. }) => return Err(format!("手机接着的 {ssh} 没有回音")),
-        Err(ProcError::Interrupted) => return Err("已中断".into()),
-        Err(ProcError::Os(e)) => return Err(format!("运行 ssh 失败：{e}")),
-    };
+    let done = link.run(&argv, &input, f64::from(wait) + 15.0)?;
     let text = done.out();
     let mut out = Vec::new();
     for l in text.lines() {
@@ -220,16 +207,12 @@ fn list_over_ssh(link: &Link, dirs: &[&str], wait: u32) -> Result<Vec<Listed>, S
             });
         }
     }
-    if done.rc == 255 {
-        return Err(link.why(&done.err()));
-    }
-    link.greet(&done.err());
     if text.lines().any(|l| l == "CCA_IOS_DIRS_DONE") {
         return Ok(out);
     }
     let last = text::strip(&done.err()).lines().last().unwrap_or("").to_string();
     let why = if last.is_empty() { format!("退出码 {}", done.rc) } else { last };
-    Err(format!("在手机接着的 {ssh} 上看不了登记了哪些手机：{why}"))
+    Err(format!("在手机接着的 {} 上看不了登记了哪些手机：{why}", link.ssh))
 }
 
 /// 没登记这台手机：说登记了哪些
@@ -310,6 +293,7 @@ mod tests {
     use super::*;
     use crate::cmd::login::ios_host::Host;
     use crate::py::fs as pyfs;
+    use crate::py::proc::Cmd as Proc;
 
     fn l(dir: &str, names: &[&str]) -> Listed {
         Listed { dir: dir.into(), names: names.iter().map(|s| s.to_string()).collect() }

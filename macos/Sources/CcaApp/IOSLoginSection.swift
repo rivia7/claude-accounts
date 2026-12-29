@@ -74,8 +74,8 @@ struct IOSLoginSection: View {
                     confirmRemoveDefault.wrappedValue = true
                 }
             }
-            // 同意过的：自己配的就是同一个程序时不靠这份同意
-            if let team, team.state == .used, team.host.resolver != nil, defaults?.host.resolver == nil {
+            // 同意过的：自己配的就是同一个程序时不靠这份同意，它在手机接着的那台 Mac 上的不用同意
+            if let team, team.state == .used, team.host.resolver != nil, !team.host.resolverOverSSH, defaults?.host.resolver == nil {
                 Divider()
                 Button("不再运行「\(team.name)」的设备解析程序", role: .destructive) {
                     model.iosForget(account.ref, scope: .team(team.id))

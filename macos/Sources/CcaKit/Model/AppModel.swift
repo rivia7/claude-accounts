@@ -3110,7 +3110,7 @@ final class AppModel {
     }
 
     /// 「登录用的 iPhone」的「给一个账号指定…」「修改…」：提问会话（`cca team ios <Team> <账号>`，`team.ios_device`：Swipt 里的设备名）；
-    /// account 是 nil：各台设备怎么连那些手机（`--host`，`team.ios_host`）。做完了（`result` 的 `team_ios`）展开着的 Team 再问一次设备和配置（`finishFlow`）
+    /// account 是 nil：各台设备怎么连那些手机（`--host`，`team.ios_host`、`team.ios_resolver`）。做完了（`result` 的 `team_ios`）展开着的 Team 再问一次设备和配置（`finishFlow`）
     func setTeamIOS(_ t: TeamEntry, account: String?) {
         guard phase == .ready, teamAvailable, t.isAdmin, t.state != .local, !teamBusy else { return }
         run(account.map { .teamIOS(team: t.id, account: $0) } ?? .teamIOSHost(team: t.id))

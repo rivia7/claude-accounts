@@ -312,7 +312,8 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
                 message: "在终端中填写 \(account) 在哪台 iPhone 上登录（Swipt 里的设备名）；发给拿到这个账号的设备。", inApp: true, needsForms: true)
     }
 
-    /// 各台设备怎么连那些 iPhone（`cca team ios <Team> --host`）：一页问手机接在哪台 Mac 上和怎么连它（`team.ios_host`，和 `ios setup` 一样的几项），都能不写
+    /// 各台设备怎么连那些 iPhone（`cca team ios <Team> --host`）：一页问手机接在哪台 Mac 上和怎么连它（`team.ios_host`，和 `ios setup` 一样的几项），都能不写；
+    /// 写了设备解析程序的接着问它在哪台机器上（`team.ios_resolver`）
     static func teamIOSHost(team: String) -> Handoff {
         Handoff(arguments: ["team", "ios", team, "--host"], title: "怎么连登录用的 iPhone",
                 message: "在终端中填写手机接着的那台 Mac 的 SSH 地址、Swipt 配置目录和设备解析程序；各台设备用自己的 SSH 密钥连它。", inApp: true, needsForms: true)

@@ -201,7 +201,7 @@ import Foundation
     }
     check("Team 写的怎么连手机，账号页那一行：照着用的不说；要同意、这台 Mac 上没有的带着程序在哪；自己配了的说 Team 写的是什么",
           said(.used) == nil && said(.ask)?.contains("你同意了 cca 才运行它") == true && said(.ask)?.contains("~/bin/find-phone") == true
-          && said(.missing)?.contains("这台 Mac 上没有它") == true && said(.missing)?.contains("~/bin/find-phone") == true
+          && said(.missing)?.contains("这台 Mac 上没有它") == true && said(.missing)?.contains("~/bin/find-phone") == true && said(.missing)?.hasSuffix("请管理员把它放到手机接着的那台 Mac 上") == true
           && said(.own) == "这台 Mac 上自己配了怎么连手机，没用「书房组」写好的：ops@192.0.2.22（Swipt 配置目录 ~/x、设备解析程序 ~/bin/find-phone）")
     let importRun = CcaCommand.iosImport(.codex, team: studio)
     check("命令：ios import 先和 Team 同步，跑完为止、和同步路由器排队；同意项、失败原因是认得的",

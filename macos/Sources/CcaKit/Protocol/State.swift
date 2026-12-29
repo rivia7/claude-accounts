@@ -1141,6 +1141,8 @@ struct IOSHost: Decodable, Sendable, Equatable {
     var configHome: String?
     /// 设备解析程序：运行 cca 的机器上的路径
     var resolver: String?
+    /// 设备解析程序就在手机接着的那台 Mac 上（`resolver` 是那里的路径）：登录时经 SSH 用它，各台设备不用装、不用同意。只有 Team 的有
+    var resolverOverSSH = false
     var hubPort: Int?
     var hubTokenFile: String?
 
@@ -1152,18 +1154,20 @@ struct IOSHost: Decodable, Sendable, Equatable {
         case keyFingerprint = "key_fingerprint"
         case hostFingerprint = "host_fingerprint"
         case configHome = "config_home"
+        case resolverOverSSH = "resolver_over_ssh"
         case hubPort = "hub_port"
         case hubTokenFile = "hub_token_file"
     }
 
-    init(ssh: String? = nil, sshKey: String? = nil, configHome: String? = nil, resolver: String? = nil, hubPort: Int? = nil, hubTokenFile: String? = nil,
-         keyFingerprint: String? = nil, hostFingerprint: String? = nil) {
+    init(ssh: String? = nil, sshKey: String? = nil, configHome: String? = nil, resolver: String? = nil, resolverOverSSH: Bool = false, hubPort: Int? = nil,
+         hubTokenFile: String? = nil, keyFingerprint: String? = nil, hostFingerprint: String? = nil) {
         self.ssh = ssh
         self.sshKey = sshKey
         self.keyFingerprint = keyFingerprint
         self.hostFingerprint = hostFingerprint
         self.configHome = configHome
         self.resolver = resolver
+        self.resolverOverSSH = resolverOverSSH
         self.hubPort = hubPort
         self.hubTokenFile = hubTokenFile
     }
@@ -1176,6 +1180,7 @@ struct IOSHost: Decodable, Sendable, Equatable {
         hostFingerprint = nonEmpty(c.string(.hostFingerprint))
         configHome = nonEmpty(c.string(.configHome))
         resolver = nonEmpty(c.string(.resolver))
+        resolverOverSSH = c.bool(.resolverOverSSH) ?? false
         hubPort = c.int(.hubPort)
         hubTokenFile = nonEmpty(c.string(.hubTokenFile))
     }
@@ -1235,7 +1240,7 @@ enum IOSHelper: Decodable, Hashable, Sendable {
 }
 
 /// 一个 Team 写的怎么连手机，在这台 Mac 上用得怎么样（`config.ios_login.teams` 的一项，PROTOCOL 2.2）：登录它给的账号时直接照它的，
-/// 只有设备解析程序要先在这台 Mac 上同意过（`cca ios import`）。没有编号的不要
+/// 只有在这台 Mac 上运行的设备解析程序要先同意过（`cca ios import`）。没有编号的不要
 struct IOSTeamHost: Decodable, Sendable, Equatable {
     /// 照它的用着 | 它的设备解析程序还没在这台 Mac 上同意过（换了路径的也是）| 那个程序这台 Mac 上没有 | 这台 Mac 上自己配的盖过了它；不认得的当照着用
     enum State: String, Sendable { case used, ask, missing, own }

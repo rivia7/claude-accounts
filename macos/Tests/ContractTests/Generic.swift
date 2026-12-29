@@ -1173,11 +1173,14 @@ func genericState(_ name: String, _ d: Data) -> StateDoc? {
     }
     // config.ios_login.teams（4.1.13 起）：哪几个 Team 写了怎么连手机，在这台设备上用得怎么样。都是地址、端口和路径
     if let ios = rawTeamConfig["ios_login"] as? [String: Any], let rows = ios["teams"] {
-        let raws = rows as? [[String: Any]] ?? [], keys: Set<String> = ["id", "name", "ssh", "ssh_key", "config_home", "resolver", "hub_port", "hub_token_file", "key_fingerprint", "host_fingerprint", "auto", "state"]
+        let raws = rows as? [[String: Any]] ?? [], keys: Set<String> = ["id", "name", "ssh", "ssh_key", "config_home", "resolver", "hub_port", "hub_token_file", "key_fingerprint", "host_fingerprint", "resolver_over_ssh", "auto", "state"]
         let got = doc.config?.iosLogin?.teams ?? []
         check("\(name) config.ios_login.teams：每一项都是在的 Team，带着怎么连的几项（私钥、主机密钥只有指纹）、auto 和 state",
-              rows is [Any] && raws.count == got.count && raws.allSatisfy { keys.isSubset(of: $0.keys) && isPhoneKeys($0) && isBool($0["auto"]) && ["used", "ask", "missing", "own"].contains($0["state"] as? String) }
+              rows is [Any] && raws.count == got.count && raws.allSatisfy { keys.isSubset(of: $0.keys) && isPhoneKeys($0) && isBool($0["auto"]) && isBool($0["resolver_over_ssh"]) && ["used", "ask", "missing", "own"].contains($0["state"] as? String) }
               && got.allSatisfy { row in !row.host.isEmpty && teams.contains { $0.id == row.id && $0.name == row.name } }, "\(raws)")
+        check("\(name) 设备解析程序在手机接着的那台 Mac 上的（resolver_over_ssh）：说了是哪台、哪个程序，这台设备上不用同意、不用有它", got.allSatisfy { row in
+            !row.host.resolverOverSSH || row.host.ssh != nil && row.host.resolver != nil && [.used, .own].contains(row.state)
+        })
         check("\(name) 账号还用不了 Team 的设备解析程序：那个 Team 写了它，说的是一样的", doc.tools.flatMap(\.accounts).allSatisfy { a in
             guard let held = a.iosLogin?.held else { return true }
             return got.first { $0.id == a.team }?.host.resolver != nil && got.first { $0.id == a.team }.map { $0.state == held || $0.state == .own } == true
@@ -2328,7 +2331,7 @@ func runGeneric() -> (hello: [String: HelloDoc], state: [String: StateDoc]) {
                 }
                 if let raw = (jsonObject(d) as? [String: Any])?["ios_login"] as? [String: Any] {
                     check("\(f) ios_login 只有设备名、地址、端口、路径和指纹（不带密钥、令牌本身）；指定了的账号都在配置里",
-                          Set(raw.keys) == ["devices", "ssh", "ssh_key", "config_home", "resolver", "hub_port", "hub_token_file", "key_fingerprint", "host_fingerprint", "auto"] && isPhoneKeys(raw) && isBool(raw["auto"])
+                          Set(raw.keys) == ["devices", "ssh", "ssh_key", "config_home", "resolver", "hub_port", "hub_token_file", "key_fingerprint", "host_fingerprint", "resolver_over_ssh", "auto"] && isPhoneKeys(raw) && isBool(raw["auto"]) && isBool(raw["resolver_over_ssh"])
                           && doc.iosLogin?.devices.keys.allSatisfy { e in doc.accountList.contains { $0.email == e } } == true)
                 }
             }

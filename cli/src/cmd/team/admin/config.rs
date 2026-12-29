@@ -2,7 +2,7 @@
 //! 这个 Team 的配置——账号走哪个节点、别名、锁定别名、安装客户端用的节点、节点的定义——写成一个 JSON 文件，或者照这样一个文件整份换掉
 //! （先说清楚改了什么，bash 那边问过同意再换、发布）。文件的样子：
 //! ```text
-//! {"kind": "cca-team-config", "version": 1 … 9（见下面）,
+//! {"kind": "cca-team-config", "version": 1 … 10（见下面）,
 //!  "team": 导出时 Team 的名字（只给人看：导入时不管，名字照 cca team name 改）,
 //!  "accounts": {工具: {邮箱: {"node": 节点, "alias": 别名}}}（值也可以只写节点；账号照文件里的先后，没写别名的照它在这个工具里排
 //!   第几编成「Team 的名字-N」（第 3 个是「Team 的名字-3」：挪了位置跟着变；导出时照位置编的不写）；
@@ -27,22 +27,23 @@
 //!  "ios_login": {"ssh": 手机接着的那台 Mac（[用户@]主机[:端口]）, "config_home": 它上面的 Swipt 配置目录（能写 *）,
 //!   "ssh_key": 连它用的 SSH 私钥（-----BEGIN OPENSSH PRIVATE KEY----- 那一整段，直接换着行贴进引号里也行；以前写的是它在各台设备上的哪里，照样认）,
 //!   "known_hosts": 那台 Mac 的主机密钥（ssh-ed25519 AAAA…：各台设备连它时只认这一把，也记进自己的 known_hosts；没写的话第一次连上时各自记下）,
-//!   "resolver": 设备解析程序在各台设备上的哪里, "hub_port": 那台 Mac 上 Device Hub 的端口, "hub_token_file": 那台 Mac 上放它的令牌的文件,
-//!   "auto": false（没写 --ios 时不走手机）}（怎么连登录用的 iPhone：version 5 只有前两项；私钥本身、known_hosts 是 version 9，4.1.19 起；别的几项是
-//!   version 6，4.1.13 起。没设的不写，都没设时没有这一项，导入时没写就是没指定）}
+//!   "resolver": 设备解析程序在各台设备上的哪里, "resolver_over_ssh": true（设备解析程序就在手机接着的那台 Mac 上，resolver 是那里的路径：各台设备
+//!   经 SSH 用它，不用各自装；要和 ssh、resolver 一起写）, "hub_port": 那台 Mac 上 Device Hub 的端口, "hub_token_file": 那台 Mac 上放它的令牌的文件,
+//!   "auto": false（没写 --ios 时不走手机）}（怎么连登录用的 iPhone：version 5 只有前两项；resolver_over_ssh 是 version 10；私钥本身、known_hosts 是
+//!   version 9，4.1.19 起；别的几项是 version 6，4.1.13 起。没设的不写，都没设时没有这一项，导入时没写就是没指定）}
 //! ```
 //! 节点的定义带着密钥（密码、uuid），inbox_app_passwords 是应用专用密码，password 是账号的登录密码，ssh_key 是能登录那台 Mac 的私钥：文件只给自己读写
-//! （600），和根密钥一样当密码保管。导出时用得着哪一版就写哪一版（带着 SSH 私钥、主机密钥是 9，有收验证邮件的邮箱是 8，iPhone 怎么连写了 4.1.13 才有
-//! 的几项是 6，指定了 iPhone 是 5，有代理中转是 4，有登录密码是 3，都没有还写 1）：没用新写法的 Team 导出的文件，旧版本的 cca 照样能导入。设备、
-//! 每台设备能用哪些账号不在里面（它们是这个 Team 自己的：导到别的 Team 里没有意义），导入时照旧。写错了的、不认得的项都不导（说出是哪几处），
-//! 免得改动悄悄丢了
+//! （600），和根密钥一样当密码保管。导出时用得着哪一版就写哪一版（设备解析程序在手机接着的那台 Mac 上是 10，带着 SSH 私钥、主机密钥是 9，有收验证
+//! 邮件的邮箱是 8，iPhone 怎么连写了 4.1.13 才有的几项是 6，指定了 iPhone 是 5，有代理中转是 4，有登录密码是 3，都没有还写 1）：没用新写法的 Team
+//! 导出的文件，旧版本的 cca 照样能导入。设备、每台设备能用哪些账号不在里面（它们是这个 Team 自己的：导到别的 Team 里没有意义），导入时照旧。写错了的、
+//! 不认得的项都不导（说出是哪几处），免得改动悄悄丢了
 
 use super::ios::{doc_ios, put_ios, TeamIos};
 use super::password::{doc_login_passwords, put_passwords, pw_ok, sort_pws, LoginPw, PW_MAX};
 use super::relay::{relay_in_file, TeamRelay};
 use super::{admin_of, admin_save, alias_plan, default_aliases, fail, put_forwarders, settle};
 use crate::cmd::login::ios::device_problem;
-use crate::cmd::login::ios_host::{team_problem, KEYS};
+use crate::cmd::login::ios_host::{team_problem, KEYS, OVER_SSH};
 use crate::cmd::login::ios_ssh::{HostKey, Key};
 use crate::cmd::mail::{doc_mail_accounts, fwd_norm, gmail_pw_ok, team_fwd_check, FwdSet, Gmail, TeamMail, FWD_MAX, MAIL_ADDR_RE};
 use crate::core::model::cfg_load;
@@ -60,8 +61,8 @@ const KIND: &str = "cca-team-config";
 /// 认得的最高的 version：2 是有 verify_inboxes 的（3.8.2 起），3 是账号里能写 password 的（3.8.9 起），4 是有 relay（代理中转）的，5 是能指定
 /// iPhone（ios_login、账号里的 ios_device）的（4.1.11 起），6 是 ios_login 里除了 ssh、config_home 还能写别的几项的（4.1.13 起），7 是最外层能写
 /// verify_inbox（默认的收验证邮件的邮箱）的（4.1.17 起），8 是最外层这两项换了名字的（4.1.18 起，见 INBOX_KEYS），9 是 ios_login 里能写 SSH 私钥本身、
-/// known_hosts 的（4.1.19 起）。导出时写用得着的最低的那一版
-const VERSION: i64 = 9;
+/// known_hosts 的（4.1.19 起），10 是 ios_login 里能写 resolver_over_ssh 的。导出时写用得着的最低的那一版
+const VERSION: i64 = 10;
 /// 最外层的两项：默认的收验证邮件的邮箱，{收验证邮件的邮箱: 应用专用密码}
 const INBOX_KEYS: (&str, &str) = ("default_verify_inbox", "inbox_app_passwords");
 /// 它们在 version 7 以前的名字
@@ -246,9 +247,11 @@ fn export_doc(t: &Team, a: &Dict) -> Dict {
     let relay = TeamRelay::of(&config);
     let ios = doc_ios(&config);
     let inbox = TeamMail::of(&config).default.map(|g| g.user);
-    // 写用得着的最低的那一版（带着 SSH 私钥、主机密钥才写 9，有收验证邮件的邮箱才写 8，iPhone 怎么连写了别的几项才写 6，指定了 iPhone 才写 5，有代理
-    // 中转才写 4，有登录密码才写 3）：没用新写法的 Team 导出的文件，旧版本的 cca 照样能导入
-    let version: i64 = if !ios.creds.is_empty() {
+    // 写用得着的最低的那一版（设备解析程序在手机接着的那台 Mac 上才写 10，带着 SSH 私钥、主机密钥才写 9，有收验证邮件的邮箱才写 8，iPhone 怎么连写了
+    // 别的几项才写 6，指定了 iPhone 才写 5，有代理中转才写 4，有登录密码才写 3）：没用新写法的 Team 导出的文件，旧版本的 cca 照样能导入
+    let version: i64 = if ios.over_ssh {
+        10
+    } else if !ios.creds.is_empty() {
         9
     } else if !inboxes.is_empty() {
         8
@@ -388,7 +391,7 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
     }
     // version 2 起账号里写 verify_inbox、应用专用密码集中在 verify_inboxes；1 是账号里的 gmail、gmail_password。3 起账号里还能写 password，
     // 4 起还能写 relay，5 起还能写 ios_login 和账号里的 ios_device，6 起 ios_login 里还能写别的几项，7 起最外层还能写 verify_inbox（默认的），
-    // 8 起最外层的这两项换了名字（INBOX_KEYS），9 起 ios_login 里能写 SSH 私钥本身、known_hosts
+    // 8 起最外层的这两项换了名字（INBOX_KEYS），9 起 ios_login 里能写 SSH 私钥本身、known_hosts，10 起还能写 resolver_over_ssh
     let version = match d.get("version") {
         Some(V::Int(n)) if (1..=VERSION).contains(&n) => n,
         Some(V::Int(n)) if n > VERSION => {
@@ -808,8 +811,8 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
     }
 }
 
-/// 最外层的 ios_login（version 5；除了 ssh、config_home 的几项是 version 6，私钥本身、known_hosts 是 9）：怎么连登录用的 iPhone，没写、写成 "" 的是
-/// 没指定（哪个账号用哪台手机写在账号里）；不对的地方一处一句，不带私钥
+/// 最外层的 ios_login（version 5；除了 ssh、config_home 的几项是 version 6，私钥本身、known_hosts 是 9，resolver_over_ssh 是 10）：怎么连登录用的
+/// iPhone，没写、写成 "" 的是没指定（哪个账号用哪台手机写在账号里）；不对的地方一处一句，不带私钥
 fn ios_host_in_file(v: &V, version: i64, errs: &mut Vec<String>) -> TeamIos {
     const LATER: &str = "是 version 9 的写法（4.1.19 起）：version 写 9";
     let mut out = TeamIos::default();
@@ -822,8 +825,10 @@ fn ios_host_in_file(v: &V, version: i64, errs: &mut Vec<String>) -> TeamIos {
         if k == "devices" {
             // 哪台手机写在账号里（和收验证邮件的邮箱一样）：写在这里的话说清楚写到哪
             errs.push("ios_login 里不写 devices：哪个账号用哪台手机，在那个账号里写 \"ios_device\"".into());
-        } else if !["auto", "known_hosts"].contains(&k) && !KEYS.contains(&k) {
-            errs.push(format!("ios_login 里不认得「{k}」（能写的是 {}、known_hosts、auto）", KEYS.join("、")));
+        } else if !["auto", "known_hosts", OVER_SSH].contains(&k) && !KEYS.contains(&k) {
+            errs.push(format!("ios_login 里不认得「{k}」（能写的是 {}、known_hosts、{OVER_SSH}、auto）", KEYS.join("、")));
+        } else if k == OVER_SSH && version < 10 {
+            errs.push(format!("ios_login 的 {k} 是 version 10 的写法：version 写 10"));
         } else if k == "known_hosts" && version < 9 {
             errs.push(format!("ios_login 的 known_hosts {LATER}"));
         } else if version < 6 && !["ssh", "config_home", "known_hosts"].contains(&k) {
@@ -835,7 +840,11 @@ fn ios_host_in_file(v: &V, version: i64, errs: &mut Vec<String>) -> TeamIos {
                     out.manual = !on;
                     continue;
                 }
-                ("auto", _) => Err(" true 或者 false"),
+                (OVER_SSH, V::Bool(on)) => {
+                    out.over_ssh = *on;
+                    continue;
+                }
+                ("auto" | OVER_SSH, _) => Err(" true 或者 false"),
                 ("hub_port", V::Int(n)) => Ok(n.to_string()),
                 ("hub_port", _) => Err("端口（1–65535 的数字）"),
                 (_, V::Str(s)) => Ok(text::strip(s).to_string()),
@@ -865,8 +874,13 @@ fn ios_host_in_file(v: &V, version: i64, errs: &mut Vec<String>) -> TeamIos {
             }
         }
     }
-    if out.creds.known.is_some() && m.str("ssh").is_none_or(|s| text::strip(&s).is_empty()) {
+    // 写了、却不对的上面说过了，这里只说没写的
+    let unsaid = |k: &str| m.str(k).is_none_or(|s| text::strip(&s).is_empty());
+    if out.creds.known.is_some() && unsaid("ssh") {
         errs.push("ios_login 的 known_hosts 要和 ssh 一起写（它是哪台 Mac 的主机密钥）".into());
+    }
+    if out.over_ssh && (unsaid("ssh") || unsaid("resolver")) {
+        errs.push(format!("ios_login 的 {OVER_SSH} 要和 ssh、resolver 一起写（设备解析程序在哪台 Mac 上、它在那里的路径）"));
     }
     out
 }
@@ -1228,7 +1242,8 @@ fn changes(a: &Dict, b: &Dict, here: &Option<List>, team: &str) -> Changes {
         lines.push(format!("账号 {e} 在哪台 iPhone 上登录：{} → {}", say(o_ios.device(e)), say(n_ios.device(e))));
         re_ios += 1;
     }
-    let rehost = (&o_ios.host, &o_ios.creds, o_ios.manual) != (&n_ios.host, &n_ios.creds, n_ios.manual);
+    let how = |x: &TeamIos| (x.host.clone(), x.creds.clone(), x.over_ssh, x.manual);
+    let rehost = how(&o_ios) != how(&n_ios);
     if rehost {
         lines.push(format!("登录用的 iPhone 怎么连：{} → {}", o_ios.say_host(), n_ios.say_host()));
     }
@@ -1253,11 +1268,18 @@ fn changes(a: &Dict, b: &Dict, here: &Option<List>, team: &str) -> Changes {
     if pw_unchecked {
         lines.push("! 登录密码这里不核对：写错了的话，登录时自动填进去对方不认（登录的那台设备上会说，改成自己输）".into());
     }
-    if !n_ios.host.resolver.is_empty() && n_ios.host.resolver != o_ios.host.resolver {
-        lines.push(format!(
-            "! 设备解析程序 {} 在各台设备上运行：每台设备上的人同意过才用它（cca ios import），没同意以前那里不能照 Team 的设置在 iPhone 上登录",
-            n_ios.host.resolver
-        ));
+    // 设备解析程序在哪运行：各台设备上的只看路径，手机接着的那台 Mac 上的连同是哪台
+    let program = |x: &TeamIos| (x.host.resolver.clone(), x.over_ssh.then(|| x.host.ssh.clone()));
+    if !n_ios.host.resolver.is_empty() && program(&n_ios) != program(&o_ios) {
+        let resolver = &n_ios.host.resolver;
+        lines.push(if n_ios.over_ssh {
+            format!(
+                "! 设备解析程序 {resolver} 要在 {} 上放好：各台设备登录时经 SSH 在那里运行它，不用各自装、各自同意（还没更新的旧版本 cca 不认得这一项，那里照旧要）",
+                n_ios.host.ssh
+            )
+        } else {
+            format!("! 设备解析程序 {resolver} 在各台设备上运行：每台设备上的人同意过才用它（cca ios import），没同意以前那里不能照 Team 的设置在 iPhone 上登录")
+        });
     }
     if let Some(k) = n_ios.creds.key.as_ref().filter(|k| o_ios.creds.key.as_ref() != Some(k)) {
         let at = if n_ios.host.ssh.is_empty() { "认它的那台 Mac" } else { &n_ios.host.ssh };
@@ -1903,7 +1925,7 @@ mod tests {
                 "ios_login 的 config_home：Swipt 配置目录要写手机接着的那台 Mac 上的完整路径（/… 或者 ~/…）",
                 "ios_login 的 ssh_key 是 version 6 的写法（4.1.13 起）：version 写 6",
                 "ios_login 里不写 devices：哪个账号用哪台手机，在那个账号里写 \"ios_device\"",
-                "ios_login 里不认得「later」（能写的是 ssh、ssh_key、config_home、resolver、hub_port、hub_token_file、known_hosts、auto）",
+                "ios_login 里不认得「later」（能写的是 ssh、ssh_key、config_home、resolver、hub_port、hub_token_file、known_hosts、resolver_over_ssh、auto）",
             ]
         );
         assert!(!e.iter().any(|l| l.contains("tok-1")), "不说令牌");
@@ -2076,6 +2098,60 @@ mod tests {
         std::fs::write(&at, &pasted).expect("写得了");
         assert!(json::loads(&pasted).is_err());
         assert_eq!(read_parsed(&at).ok().and_then(|(p, _)| p.ios.creds.key), Some(key));
+    }
+
+    #[test]
+    fn a_program_on_the_phones_mac_in_the_file() {
+        // version 10：设备解析程序在手机接着的那台 Mac 上，各台设备经 SSH 用它
+        let file = |version: i64, ios: &str| {
+            format!(
+                r#"{{"kind": "cca-team-config", "version": {version}, "accounts": {{"claude": {{"a@x.com": "US-A"}}}}, "ios_login": {ios}}}"#
+            )
+        };
+        let all = r#"{"ssh": "ops@192.0.2.10", "resolver": "~/bin/find-phone", "resolver_over_ssh": true}"#;
+        assert_eq!(errs(&file(9, all)), ["ios_login 的 resolver_over_ssh 是 version 10 的写法：version 写 10"]);
+        let alone = "ios_login 的 resolver_over_ssh 要和 ssh、resolver 一起写（设备解析程序在哪台 Mac 上、它在那里的路径）";
+        for ios in [
+            r#"{"resolver_over_ssh": true}"#,
+            r#"{"ssh": "ops@192.0.2.10", "resolver": "", "resolver_over_ssh": true}"#,
+            r#"{"resolver": "~/bin/find-phone", "resolver_over_ssh": true}"#,
+        ] {
+            assert_eq!(errs(&file(10, ios)), [alone], "{ios}");
+        }
+        assert_eq!(
+            errs(&file(10, r#"{"ssh": "ops at mac", "resolver": "/bin/sh", "resolver_over_ssh": true, "auto": 1}"#)).len(),
+            3,
+            "写错的各说一句，不再说没写"
+        );
+        assert_eq!(
+            errs(&file(10, r#"{"resolver_over_ssh": "yes"}"#)),
+            ["ios_login 的 resolver_over_ssh 应该是 true 或者 false，不是 'yes'"]
+        );
+        assert_eq!(parsed(&file(10, r#"{"resolver_over_ssh": false}"#)).ios, TeamIos::default());
+        // 换上：先是各台设备上的，改成那台 Mac 上的；提醒那里要有它，换了一台 Mac 也提醒
+        let a = d(r#"{"config": {"accounts": {"claude": {"a@x.com": "US-A"}}, "tool_aliases": {}, "aliases": {}, "nodes": null,
+            "ios_login": {"ssh": "ops@192.0.2.10", "resolver": "~/bin/find-phone"}}}"#)
+        .as_dict()
+        .expect("对象");
+        default_aliases(&a, "Lab");
+        let b = candidate(&a, &parsed(&file(10, all)), "Lab");
+        let ch = changes(&a, &b, &None, "Lab");
+        assert_eq!((ch.count, ch.lines.len()), (1, 2), "{:?}", ch.lines);
+        assert_eq!(
+            ch.lines[0],
+            "登录用的 iPhone 怎么连：ops@192.0.2.10（设备解析程序 ~/bin/find-phone） → ops@192.0.2.10（那台 Mac 上的设备解析程序 ~/bin/find-phone）"
+        );
+        assert!(ch.lines[1].starts_with("! 设备解析程序 ~/bin/find-phone 要在 ops@192.0.2.10 上放好"), "{:?}", ch.lines);
+        let c = candidate(&b, &parsed(&file(10, &all.replace("2.10", "2.99"))), "Lab");
+        assert!(changes(&b, &c, &None, "Lab").lines[1].contains("要在 ops@192.0.2.99 上放好"));
+        // 改回各台设备上的：又要那里的人同意
+        assert!(changes(&b, &a, &None, "Lab").lines[1].starts_with("! 设备解析程序 ~/bin/find-phone 在各台设备上运行"));
+        // 导出是 version 10，原样导回去没有改动；没用它的还写以前的 version
+        let out = export_doc(&lab(), &b);
+        assert_eq!(out.at("version").as_int(), Some(10));
+        assert_eq!(js(&out.at("ios_login")), all);
+        assert_eq!(changes(&b, &candidate(&b, &parse(&V::Dict(out)).expect("能导回去"), "Lab"), &None, "Lab").count, 0);
+        assert_eq!(export_doc(&lab(), &a).at("version").as_int(), Some(6));
     }
 
     #[test]

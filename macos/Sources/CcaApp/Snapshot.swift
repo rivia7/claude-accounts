@@ -583,6 +583,7 @@ enum Snapshot {
                 ("flow-team-pay", .teamUpgrade(team: "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"), 1),
                 ("flow-team-ios", .teamIOS(team: "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", account: "grace@example.com"), 0),
                 ("flow-team-ios-host", .teamIOSHost(team: "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"), 0),
+                ("flow-team-ios-resolver", .teamIOSHost(team: "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"), 1),
                 // 在 iOS 设备上登录：停下来要人验证（画面里能操作）、cca 在操作（只能看）、这次没有画面、没登录成
                 ("flow-ios-verify", ios("grace@example.com"), 0), ("flow-ios", ios("grace@example.com"), 1),
                 ("flow-ios-nopicture", ios("demo-ios-nopicture"), 0), ("flow-ios-failed", ios("demo-ios-failed"), 0),

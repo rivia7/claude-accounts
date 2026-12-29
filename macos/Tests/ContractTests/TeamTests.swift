@@ -85,6 +85,12 @@ func teamFixtureTests() {
     let older = #"{"devices":{"grace@example.com":"iPhone-SE3-2"},"ssh":null,"config_home":"~/x"}"#
     check("4.1.11、4.1.12 的 cca 只有地址和目录：默认走不走手机是 nil（App 不给「照这台 Mac 上的写」和那个开关）",
           (try? JSONDecoder().decode(TeamIOSLogin.self, from: Data(older.utf8))) == TeamIOSLogin(devices: ["grace@example.com": "iPhone-SE3-2"], host: IOSHost(configHome: "~/x")))
+    let there = (try? JSONDecoder().decode(TeamIOSLogin.self, from: Data(#"{"devices":{},"ssh":"ops@192.0.2.22","resolver":"~/bin/find-phone","resolver_over_ssh":true,"auto":true}"#.utf8)))?.host
+    check("设备解析程序在手机接着的那台 Mac 上（4.2.2 起的 resolver_over_ssh）：旧版 cca 没有这一项当作在各台设备上；怎么连那一行、最下面的说明跟着它说，没写程序的不说",
+          there == IOSHost(ssh: "ops@192.0.2.22", resolver: "~/bin/find-phone", resolverOverSSH: true) && phoneHostSet.resolverOverSSH == false
+          && there.map(Texts.teamIOSHost) == "这些 iPhone 接在 ops@192.0.2.22 上（那台 Mac 上的设备解析程序 ~/bin/find-phone）"
+          && there.map(Texts.teamIOSProgram) == "设备解析程序在那台 Mac 上运行，各台设备不用装。"
+          && Texts.teamIOSProgram(phoneHostSet).hasPrefix("设备解析程序在各台设备上运行，那里装了、有人同意过才用；") && Texts.teamIOSProgram(IOSHost(ssh: "ops@192.0.2.22")).isEmpty)
     let grace = TeamAccount(tool: .claude, email: "grace@example.com", node: "US-C", alias: "team-1")
     check("登录用的 iPhone 那几行：账号在哪台上登录；那些手机怎么连，没写地址的说清楚各台设备照自己配的",
           Texts.teamAccountIOS(grace, "iPhone-SE3-2") == "team-1（grace@example.com）在 iPhone-SE3-2 上登录"

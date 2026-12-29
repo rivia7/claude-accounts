@@ -3,14 +3,15 @@
 //! - `@icloud.com` / `@me.com` / `@mac.com` 默认用 Safari，其余邮箱默认用 Chrome（可按账号覆盖）；
 //! - 支持直接绑定 Swipt 设备名（本机 `swipt` 或经 `--ssh` 连控机 Mac），也支持配置外部解析器命令（`--resolver`，经 stdin/stdout JSON 解析设备与收尾还原，仓库内零私有清单）；
 //! - 给账号的 Team 可以指定它在哪台手机上登录、怎么连那些手机（`cca team ios`，team/admin/ios.rs）：这台机器上自己绑定、自己配的照自己的，不然照 Team 的（`resolve_target`）；
-//!   Team 写的设备解析程序，这台机器上同意过才运行（`cca ios import`，ios_import.rs）；
+//!   Team 写的设备解析程序，这台机器上同意过才运行（`cca ios import`，ios_import.rs），在手机接着的那台 Mac 上的经 SSH 用它（ios_over_ssh.rs）；
 //! - 登录网址、state、Team 登录密码只经 `swipt repl run` 的内存 stdin 管道传入，绝不进命令行参数、环境变量、日志或临时明文参数。
 
 use super::agy::{agy_code_problem, AGY_LOGGED_IN, AGY_LOGIN_URL};
 use super::ios_agent::{self, Choice};
 use super::ios_find::{locate, same_phone, Ask};
-use super::ios_host::{own_problem, team_problem, Host, KEYS};
+use super::ios_host::{own_problem, team_problem, Host, KEYS, OVER_SSH};
 use super::ios_import::{clean_teams, forget_team, held_why, own_host, prep, state_of, teams_view, Prep, State};
+use super::ios_over_ssh;
 use super::ios_ssh::{key_problem, Link};
 use super::{agy_login_target, ascii_only, login_code_re, login_hint_url, login_target, q_get};
 use crate::cmd::table::need;
@@ -563,8 +564,8 @@ const PROBE_WAIT: u32 = 3;
 
 /// `ios-ready <账号键>`：登录时是否默认直接走 iOS 远程设备：退出码 0 走，1 不走，3 本来该走、现在用不了（stdout 是原因）。
 /// 手机是 Team 指定的、不经设备解析程序时，先看一眼它接着的 Mac 连得上、登记着它：Team 的配置发给每一台设备，有的在别的地方、有的没有那台 Mac
-/// 的密钥，不能让它们就此登录不了（改用平常的方式，说一声）；Team 要先用它的设备解析程序、这台机器上还没同意的也是这样。这台机器上自己绑定的、
-/// 用解析程序的不看，和以前一样
+/// 的密钥，不能让它们就此登录不了（改用平常的方式，说一声）；Team 要先用它的设备解析程序、这台机器上还没同意的也是这样，那个程序在那台 Mac 上的先看
+/// 那里有没有它。这台机器上自己绑定的、用这台机器上的解析程序的不看，和以前一样
 pub fn cmd_ios_ready(args: &[String]) -> R<()> {
     arity("ios-ready", args, 1, 1)?;
     let (c, table, _) = ctx()?;
@@ -577,17 +578,40 @@ pub fn cmd_ios_ready(args: &[String]) -> R<()> {
     if !v.truthy("auto") || !(v.truthy("ready") || held) {
         return exit(1);
     }
-    if held || v.str("source").as_deref() == Some("team") && !v.truthy("prepares") {
-        match resolve_target(&c, &table, Some(key), "", Resolve::Look(PROBE_WAIT)) {
-            Ok(_) => {}
-            Err(Fail::Die(why)) => {
-                out!("{why}");
-                return exit(3);
-            }
-            Err(e) => return Err(e),
+    let looked = if v.truthy("prepares") {
+        program_there(&c, key)
+    } else if held || v.str("source").as_deref() == Some("team") {
+        resolve_target(&c, &table, Some(key), "", Resolve::Look(PROBE_WAIT)).map(|_| ())
+    } else {
+        Ok(())
+    };
+    match looked {
+        Ok(()) => exit(0),
+        Err(Fail::Die(why)) => {
+            out!("{why}");
+            exit(3)
         }
+        Err(e) => Err(e),
     }
-    exit(0)
+}
+
+/// 登录这个账号要先经手机接着的那台 Mac 上的设备解析程序的：连得上那台 Mac、那里有它才行。程序在这台机器上的不看
+fn program_there(c: &Dict, key: &str) -> R<()> {
+    let sec = ios_section(c);
+    let (own, team) = (own_host(&sec), team_phone(t(), &parse_key(key).1));
+    let first = prep(&sec, &own, team.as_ref());
+    if !first.over_ssh {
+        return Ok(());
+    }
+    let entry = sec.dict("accounts").and_then(|a| a.dict(&acct_id(key, t()))).unwrap_or_default();
+    let link = link_to_mac(&own_host(&entry).or(&own), team.as_ref());
+    link.and_then(|x| ios_over_ssh::ready(&x, &first.resolver, PROBE_WAIT)).or_else(die)
+}
+
+/// 怎么连手机接着的那台 Mac：这台机器上自己配的，没配照 Team 说的；都没说是哪台的，ssh 是空的
+fn link_to_mac(host: &Host, team: Option<&TeamPhone>) -> Result<Link, String> {
+    let ssh = if host.ssh.is_empty() { team.map_or("", |x| x.host.ssh.as_str()) } else { &host.ssh };
+    Link::to(ssh, &host.ssh_key, team)
 }
 
 /// `ios-status`：显示全局 Swipt 设置与当前工具各官方账号的绑定情况
@@ -710,7 +734,9 @@ pub struct Target {
     pub hub_port: u16,
     pub hub_token_file: String,
     pub hub_device: String,
+    /// 设备解析程序，没经它是空的；它在手机接着的那台 Mac 上（经 link 用它）
     pub resolver: String,
+    pub over_ssh: bool,
     pub cleanup: bool,
     pub cleanup_state: V,
     pub email: String,
@@ -735,6 +761,7 @@ impl Target {
             "hub_token_file" => self.hub_token_file.as_str(),
             "hub_device" => self.hub_device.as_str(),
             "resolver" => self.resolver.as_str(),
+            OVER_SSH => self.over_ssh,
             "cleanup" => self.cleanup,
             "cleanup_state" => self.cleanup_state.clone(),
             "email" => self.email.as_str(),
@@ -767,6 +794,7 @@ impl Target {
             hub_token_file: str_field(d, "hub_token_file"),
             hub_device: str_field(d, "hub_device"),
             resolver: str_field(d, "resolver"),
+            over_ssh: d.truthy(OVER_SSH),
             cleanup: d.truthy("cleanup"),
             cleanup_state: d.get("cleanup_state").unwrap_or(V::None),
             email: str_field(d, "email"),
@@ -785,6 +813,7 @@ impl Target {
         }
         let _ = invoke_resolver(
             &self.resolver,
+            self.over_ssh.then_some(&self.link),
             &dict! {
                 "version" => 1,
                 "op" => "cleanup",
@@ -809,7 +838,8 @@ enum Resolve {
 /// 这次用哪台手机、怎么连。先后：`--ios <设备>` 写的 → 这台机器上单独绑定的 → 给账号的 Team 指定的 → 设备解析程序按账号找。
 /// - 写的、绑定的不经解析程序（和以前一样）；Team 指定的经它：配了它，就是要它先给手机对好代理和定位。请求里带着 Team 指定的设备（`device`），它给的
 ///   不是这一台就停下，不能在别的手机上登录；它没成也停下，不绕过它直接连；
-/// - 解析程序用这台机器上配的，没配时用给账号的 Team 写的，这台机器上同意过才运行（ios_import.rs 的 `prep`）：还没同意也停下，不当没有它；
+/// - 解析程序用这台机器上配的，没配时用给账号的 Team 写的，这台机器上同意过才运行（ios_import.rs 的 `prep`）：还没同意也停下，不当没有它；Team 写明在手机
+///   接着的那台 Mac 上的，经 SSH 去那里用它；
 /// - 怎么连：照绑定时单独写的、这台机器上配的（`cca ios setup`），没写的几项照 Team 说的那台 Mac（ios_find.rs 的 `locate`、`Host::at`）。
 fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &str, how: Resolve) -> R<Target> {
     let sec = ios_section(c);
@@ -836,6 +866,7 @@ fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &s
     let mut expected_name = String::new();
     let mut cleanup = false;
     let mut cleanup_state = V::None;
+    let mut prepared_by = Link::default(); // 经它用的设备解析程序
 
     let explicit_dev = text::strip(device_override);
     let bound_dev = str_field(&entry, "device");
@@ -847,7 +878,7 @@ fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &s
     if let (Some(x), Some(held)) = (&team, first.held) {
         return die(held_why(x, held));
     }
-    let resolver = first.resolver;
+    let (resolver, over_ssh) = (first.resolver, first.over_ssh);
     let find = |wanted: &str, look: bool, host: &Host| {
         locate(&Ask {
             wanted,
@@ -888,13 +919,19 @@ fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &s
         if !team_dev.is_empty() {
             req.set("device", team_dev.as_str());
         }
-        // 它自己也要连手机接着的那台 Mac：cca 会用的地址、私钥告诉它，主机密钥先记下（它照平常的 known_hosts）
-        let at = if host.ssh.is_empty() { team.as_ref().map_or(String::new(), |x| x.host.ssh.clone()) } else { host.ssh.clone() };
-        if !at.is_empty() {
-            let link = match Link::to(&at, &host.ssh_key, team.as_ref()) {
-                Ok(x) => x,
-                Err(why) => return die(why),
-            };
+        let link = match link_to_mac(&host, team.as_ref()) {
+            Ok(x) => x,
+            Err(why) => return die(why),
+        };
+        let mut program = "设备解析程序".to_string();
+        if over_ssh {
+            // 它就在那台 Mac 上：怎么连不用告诉它，这台机器上给账号起的名字也不带过去
+            program = format!("手机接着的 {} 上的{program}", link.ssh);
+            req.pop("key");
+            req.pop("alias");
+            prepared_by = link;
+        } else if !link.ssh.is_empty() {
+            // 它自己也要连手机接着的那台 Mac：cca 会用的地址、私钥告诉它，主机密钥先记下（它照平常的 known_hosts）
             req.set("ssh", link.ssh);
             if !link.key.is_empty() {
                 req.set("ssh_key", path::expanduser(&link.key));
@@ -903,11 +940,11 @@ fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &s
         // 它可能要给手机换代理、改定位，几分钟里没有别的动静：先说一声（App 的流程页显示 stderr 的最后一行）。Team 指定了的不用找，说是哪一台
         let whose = key.map_or_else(String::new, |k| format!("{} 的 ", name_of(k)));
         if team_dev.is_empty() {
-            err!("• 正在找 {whose}iOS 设备：由设备解析程序准备代理和定位，可能要几分钟…");
+            err!("• 正在找 {whose}iOS 设备：由{program}准备代理和定位，可能要几分钟…");
         } else {
-            err!("• 正在准备 {whose}iOS 设备 {team_dev}：由设备解析程序对好代理和定位，可能要几分钟…");
+            err!("• 正在准备 {whose}iOS 设备 {team_dev}：由{program}对好代理和定位，可能要几分钟…");
         }
-        let resp = invoke_resolver(&resolver, &req)?;
+        let resp = invoke_resolver(&resolver, over_ssh.then_some(&prepared_by), &req)?;
         if matches!(resp.get("ok"), Some(V::Bool(false))) {
             let msg = one_reason(&str_field(&resp, "error"));
             return die(if msg.is_empty() { "外部设备解析器返回失败".into() } else { msg });
@@ -930,30 +967,36 @@ fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &s
         if matches!(rb.as_str(), "safari" | "chrome") && !matches!(mode.as_str(), "safari" | "chrome") {
             browser = rb;
         }
-        let said = own_host(&resp);
-        if !said.ssh.is_empty() {
+        let mut said = own_host(&resp);
+        if over_ssh {
+            // 手机就接在它那台 Mac 上，怎么连这边知道：它写的是在那里看的
+            (said.ssh, said.ssh_key) = (prepared_by.ssh.clone(), String::new());
+        } else if !said.ssh.is_empty() {
             if let Err(m) = ssh_problem(&said.ssh) {
                 return die(format!("外部设备解析器返回的 SSH 地址无效：{m}"));
             }
         }
+        let placed = !said.config_home.is_empty();
         host = said.or(&host);
         cleanup = resp.truthy("cleanup");
         cleanup_state = resp.get("cleanup_state").unwrap_or(V::None);
         // 手机已经照它说的准备好了，却用不了：让它还原，再停下
         let undo = || {
-            Target::from_dict(&dict! {
-                "device" => str_field(&resp, "device"), "resolver" => resolver.as_str(), "email" => email.as_str(), "tool" => t().name,
-                "cleanup" => cleanup, "cleanup_state" => cleanup_state.clone(),
-            })
-            .restore();
+            let d = dict! {
+                "device" => str_field(&resp, "device"), "resolver" => resolver.as_str(), OVER_SSH => over_ssh, "email" => email.as_str(),
+                "tool" => t().name, "cleanup" => cleanup, "cleanup_state" => cleanup_state.clone(),
+            };
+            prepared_by.put_in(&d);
+            Target::from_dict(&d).restore();
         };
         let r_hdev = str_field(&resp, "hub_device");
         if !team_dev.is_empty() && ![&dev, &lbl, &expected_name, &r_hdev].iter().any(|x| same_phone(x, &team_dev)) {
             undo();
             return die(format!("「{team_name}」指定在 {team_dev} 上登录，设备解析程序给的却是 {lbl}：两边对不上，先改成一样的"));
         }
-        // 它没说全的：接在哪台 Mac 上照 Team 的，或者配置目录还是一台手机一个的那种写法——看一眼它登记在哪
-        if host.config_home.contains('*') || host.ssh.is_empty() && team.as_ref().is_some_and(|x| !x.host.ssh.is_empty()) {
+        // 它没说全的：接在哪台 Mac 上照 Team 的，在那台 Mac 上的它没说配置目录，或者配置目录还是一台手机一个的那种写法——看一眼手机登记在哪
+        let unsaid = if over_ssh { !placed } else { host.ssh.is_empty() && team.as_ref().is_some_and(|x| !x.host.ssh.is_empty()) };
+        if unsaid || host.config_home.contains('*') {
             match find(&dev, true, &host) {
                 Ok(x) => (host.ssh, host.config_home, dev) = (x.ssh, x.config_home, x.device),
                 Err(why) => {
@@ -989,12 +1032,13 @@ fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &s
         label,
         expected_name,
         browser,
-        link: Link::default(),
+        link: prepared_by,
         config_home: host.config_home,
         hub_port: host.hub_port.unwrap_or(0),
         hub_token_file: host.hub_token_file,
         hub_device,
         resolver,
+        over_ssh,
         cleanup,
         cleanup_state,
         email,
@@ -1053,14 +1097,19 @@ const RESOLVER_WAIT: f64 = 600.0;
 /// 打开 App 之前的等待还要再加几秒。`CCA_IOS_LOGIN_WAIT` 可以改（5～900）
 const LOGIN_WAIT: f64 = 180.0;
 
-fn invoke_resolver(resolver: &str, req: &Dict) -> R<Dict> {
+/// 叫设备解析程序：over 是手机接着的那台 Mac（它在那里），没有就是在这台机器上
+fn invoke_resolver(resolver: &str, over: Option<&Link>, req: &Dict) -> R<Dict> {
     let payload = json::dumps(&V::Dict(req.clone()), json::LINE);
-    let program = path::expanduser(resolver); // Team 写的是 `~/…`：各台机器的用户名不一样
-    let proc =
-        Proc::new([program.as_str()]).input(payload.as_bytes()).stdout(Out::Capture).stderr(Out::Capture).timeout(RESOLVER_WAIT);
-    let done = match proc.run() {
+    let ran = if let Some(link) = over {
+        ios_over_ssh::run(link, resolver, &payload, RESOLVER_WAIT)
+    } else {
+        let program = path::expanduser(resolver); // Team 写的是 `~/…`：各台机器的用户名不一样
+        let proc = Proc::new([program.as_str()]).input(payload.as_bytes()).stdout(Out::Capture).stderr(Out::Capture);
+        proc.timeout(RESOLVER_WAIT).run().map_err(|e| format!("运行设备解析器 {resolver} 失败：{}", proc_err_text(e)))
+    };
+    let done = match ran {
         Ok(d) => d,
-        Err(e) => return die(format!("运行设备解析器 {resolver} 失败：{}", proc_err_text(e))),
+        Err(why) => return die(why),
     };
     if done.rc != 0 {
         // 没说原因就退出的（多半是它自己崩了）：stderr 的最后一行，前面是调用栈

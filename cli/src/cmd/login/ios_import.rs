@@ -2,10 +2,11 @@
 //!
 //! 登录 Team 给的账号时直接照它现在的配置，这台机器上不用填，管理员改了下次同步就是新的；这台机器上自己配的（`cca ios setup`、绑定时单独写的）
 //! 盖过它。只有设备解析程序不能就这么用：它是在这台机器上运行的一个程序，Team 只说它在哪，这台机器上的人同意了（`cca ios import`）才运行。同意的
-//! 是哪个 Team 的哪个路径，记在 config.json 的 `ios.teams`：{Team 的编号: {"resolver": 路径}}；换了路径的要再同意一次。
+//! 是哪个 Team 的哪个路径，记在 config.json 的 `ios.teams`：{Team 的编号: {"resolver": 路径}}；换了路径的要再同意一次。Team 写明在手机接着的那台 Mac
+//! 上的（TeamPhone 的 over_ssh）不在这台机器上运行，不用同意，也不看这台机器上有没有它。
 
 use super::ios::{account_view, ios_section, save_ios_section, str_field, tell_app};
-use super::ios_host::{runnable, Host, KEYS};
+use super::ios_host::{runnable, Host, KEYS, OVER_SSH};
 use super::ios_ssh::Key;
 use crate::cmd::team::{find_team, team_hosts, team_phone, TeamPhone};
 use crate::cmd::{arg, arity};
@@ -52,10 +53,10 @@ impl State {
     }
 }
 
-/// 只看设备解析程序：Team 没写、同意过这个路径的是 Used
+/// 只看设备解析程序：Team 没写、不在这台机器上运行、同意过这个路径的是 Used
 fn resolver_state(sec: &Dict, team: &TeamPhone) -> State {
     let r = &team.host.resolver;
-    if r.is_empty() {
+    if r.is_empty() || team.over_ssh {
         State::Used
     } else if !runnable(r) {
         State::Missing
@@ -67,9 +68,12 @@ fn resolver_state(sec: &Dict, team: &TeamPhone) -> State {
 }
 
 /// 这台机器上自己配的、和 Team 写的不一样的几项：它们盖过了 Team 的。私钥在哪是每台机器自己的事，不算；Team 直接给了一把、这台机器上自己用的
-/// 是另一把时算（管理员换了钥匙，自己的那把就登录不了了）
+/// 是另一把时算（管理员换了钥匙，自己的那把就登录不了了）。Team 的设备解析程序在那台 Mac 上的，自己配的是这台机器上的：路径一样也是两份
 fn overrides(own: &Host, team: &TeamPhone) -> Host {
-    let (a, b) = (own.clone().portable(), team.host.clone().portable());
+    let (a, mut b) = (own.clone().portable(), team.host.clone().portable());
+    if team.over_ssh {
+        b.resolver = String::new();
+    }
     let mut out = Host::default();
     for k in KEYS.iter().filter(|k| **k != "ssh_key") {
         if a.get(k) != b.get(k) {
@@ -100,21 +104,23 @@ pub fn state_of(sec: &Dict, own: &Host, team: &TeamPhone) -> State {
 pub struct Prep {
     /// 用哪个（自己配的，没配时是 Team 的），没有是空的
     pub resolver: String,
+    /// 它在手机接着的那台 Mac 上，经 SSH 用它（Team 写明的）；不然就在这台机器上
+    pub over_ssh: bool,
     /// Team 要求先用它的、这台机器上还不能用：Ask 或者 Missing
     pub held: Option<State>,
 }
 
-/// 这台机器上自己配了设备解析程序就用自己的；不然是给账号的 Team 写的，这台机器上同意过才用。同意过、后来不见了的照样交出去：运行时会说它不在，
-/// 不能当没有它——它是来给手机对好代理和定位的
+/// 这台机器上自己配了设备解析程序就用自己的；不然是给账号的 Team 写的：在手机接着的那台 Mac 上的直接用，在这台机器上的同意过才用。同意过、后来不见了的
+/// 照样交出去：运行时会说它不在，不能当没有它——它是来给手机对好代理和定位的
 pub fn prep(sec: &Dict, own: &Host, team: Option<&TeamPhone>) -> Prep {
     if !own.resolver.is_empty() {
-        return Prep { resolver: own.resolver.clone(), held: None };
+        return Prep { resolver: own.resolver.clone(), ..Prep::default() };
     }
     let Some(team) = team.filter(|x| !x.host.resolver.is_empty()) else { return Prep::default() };
-    if agreed(sec, &team.id) == team.host.resolver {
-        return Prep { resolver: team.host.resolver.clone(), held: None };
+    if team.over_ssh || agreed(sec, &team.id) == team.host.resolver {
+        return Prep { resolver: team.host.resolver.clone(), over_ssh: team.over_ssh, held: None };
     }
-    Prep { resolver: String::new(), held: Some(resolver_state(sec, team)) }
+    Prep { held: Some(resolver_state(sec, team)), ..Prep::default() }
 }
 
 /// 为什么现在不能用它的手机登录
@@ -134,6 +140,7 @@ pub fn teams_view(sec: &Dict) -> List {
         let d = dict! { "id" => team.id.as_str(), "name" => team.team.as_str() };
         team.host.show(&d);
         team.creds.show(&d);
+        d.set(OVER_SSH, team.over_ssh);
         d.set("auto", !team.manual);
         d.set("state", state_of(sec, &own, &team).name());
         out.push(d);
@@ -152,16 +159,19 @@ fn dropped(own: &Host, team: &TeamPhone) -> Host {
 }
 
 /// 问同意时的范围：Team 现在写的、会换掉的自己的那几项，哪边变了都要再问
-fn digest(team: &Host, own: &Host) -> String {
+fn digest(team: &TeamPhone, own: &Host) -> String {
     let (a, b) = (Dict::new(), Dict::new());
-    team.put(&a);
+    team.host.put(&a);
+    if team.over_ssh {
+        a.set(OVER_SSH, true);
+    }
     own.put(&b);
     sha256_hex(json::dumps(&V::Dict(dict! { "team" => a, "own" => b }), json::Fmt::new().utf8().compact()))[..16].to_string()
 }
 
 /// ios-import [Team]：各个 Team 写的 iOS 登录设置（写了 Team 的只看它），一个八行：编号、名字、用得怎么样（State 的名字）、设备解析程序用不用得了
-/// （ok | ask | missing）、它的路径（没写是空的）、现在写的是什么（给人看的）、会换掉的自己的几项（给人看的，没有是空的）、范围。没有哪个写了时
-/// 什么都不打。
+/// （ok | ask | missing；没写、在手机接着的那台 Mac 上的也是 ok）、它的路径（没写是空的）、现在写的是什么（给人看的）、会换掉的自己的几项（给人看的，没有是
+/// 空的）、范围。没有哪个写了时什么都不打。
 /// ios-import held 账号键：登录这个账号以前要先经哪个 Team 的设备解析程序、这台机器上还没同意运行它（同意了就能用）：它的编号，没有是空的。
 /// ios-import apply 编号 范围：同意了：记下它的设备解析程序，去掉这台机器上自己配的那几项。stdout 一行：现在写的是什么（给人看的）
 pub fn cmd_ios_import(args: &[String]) -> R<()> {
@@ -201,7 +211,7 @@ fn ios_import(args: &[String]) -> R<()> {
                 state_of(&sec, &own, team).name(),
                 team.host.resolver,
                 team.say("没说手机接在哪台 Mac 上"),
-                digest(&team.host, &gone)
+                digest(team, &gone)
             );
         }
         return Ok(());
@@ -211,13 +221,13 @@ fn ios_import(args: &[String]) -> R<()> {
         return die("这个 Team 没有写 iOS 登录的设置（刚去掉了？）");
     };
     let gone = if overrides(&own, &team).is_empty() { Host::default() } else { dropped(&own, &team) };
-    if digest(&team.host, &gone) != args[2] {
+    if digest(&team, &gone) != args[2] {
         return die(format!("「{}」的 iOS 登录设置刚变了：再运行一次 {} ios import", team.team, t().cmd));
     }
     for k in KEYS.iter().filter(|k| !gone.get(k).is_empty()) {
         sec.pop(k);
     }
-    if !team.host.resolver.is_empty() && runnable(&team.host.resolver) {
+    if !team.over_ssh && !team.host.resolver.is_empty() && runnable(&team.host.resolver) {
         let teams = sec.dict("teams").unwrap_or_default();
         teams.set(team.id.as_str(), dict! { "resolver" => team.host.resolver.as_str() });
         sec.set("teams", teams);
@@ -297,8 +307,8 @@ mod tests {
     fn a_team_program_runs_only_after_someone_here_agreed() {
         let (none, own) = (Dict::new(), Host::default());
         let x = team("/bin/cat");
-        let held = |s: State| Prep { resolver: String::new(), held: Some(s) };
-        let runs = |r: &str| Prep { resolver: r.into(), held: None };
+        let held = |s: State| Prep { held: Some(s), ..Prep::default() };
+        let runs = |r: &str| Prep { resolver: r.into(), ..Prep::default() };
         assert_eq!((prep(&none, &own, Some(&x)), state_of(&none, &own, &x)), (held(State::Ask), State::Ask));
         assert_eq!((prep(&yes("/bin/cat"), &own, Some(&x)), state_of(&yes("/bin/cat"), &own, &x)), (runs("/bin/cat"), State::Used));
         assert_eq!(prep(&yes("/bin/echo"), &own, Some(&x)), held(State::Ask), "换了路径");
@@ -319,6 +329,27 @@ mod tests {
         assert_eq!((prep(&none, &mine, Some(&x)), state_of(&none, &mine, &x)), (runs("/bin/cat"), State::Used));
         assert_eq!((prep(&none, &mine, Some(&gone)), state_of(&none, &mine, &gone)), (runs("/bin/cat"), State::Own));
         assert!(held_why(&x, State::Ask).contains("ios import") && held_why(&gone, State::Missing).contains("/nope/find-phone"));
+    }
+
+    /// 在手机接着的那台 Mac 上的：不在这台机器上运行，不用同意、也不用这里有它；自己配的照旧用自己的，路径一样也是另一份
+    #[test]
+    fn a_program_on_the_phones_mac_needs_nothing_here() {
+        let (none, own) = (Dict::new(), Host::default());
+        let x = TeamPhone { over_ssh: true, ..team("/nope/find-phone") };
+        let there = Prep { resolver: "/nope/find-phone".into(), over_ssh: true, held: None };
+        assert_eq!((prep(&none, &own, Some(&x)), state_of(&none, &own, &x)), (there.clone(), State::Used));
+        assert_eq!(prep(&yes("/nope/find-phone"), &own, Some(&x)), there, "以前同意过在这台机器上运行它，也去那台 Mac 上用");
+        for r in ["/bin/cat", "/nope/find-phone"] {
+            let mine = Host { resolver: r.into(), ..Host::default() };
+            let here = Prep { resolver: r.into(), ..Prep::default() };
+            assert_eq!((prep(&none, &mine, Some(&x)), state_of(&none, &mine, &x)), (here, State::Own), "{r}");
+            assert_eq!(overrides(&mine, &x), mine);
+        }
+        assert_eq!(overrides(&own, &x), Host::default());
+        // 从各台机器上的改成那台 Mac 上的，问同意的范围跟着变；没改的和以前一样
+        let before = team("/nope/find-phone");
+        assert_ne!(digest(&x, &own), digest(&before, &own));
+        assert_eq!(digest(&before, &own), "d33259d65d763cd5");
     }
 
     /// 自己配的盖过了 Team 的才要「换成它的」；私钥在哪是每台机器自己的事
@@ -348,8 +379,8 @@ mod tests {
             assert_eq!(state_of(&Dict::new(), &with(k), &given), want, "{k}");
         }
         assert_eq!(overrides(&with(&another), &given), Host { ssh_key: another, ..Host::default() });
-        assert_ne!(digest(&x.host, &other), digest(&x.host, &same));
-        assert_ne!(digest(&x.host, &other), digest(&here.host, &other));
+        assert_ne!(digest(&x, &other), digest(&x, &same));
+        assert_ne!(digest(&x, &other), digest(&here, &other));
     }
 
     #[test]

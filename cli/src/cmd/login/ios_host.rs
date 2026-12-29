@@ -13,6 +13,10 @@ use crate::re;
 /// 几项的键（config.json、Team 的配置、导出的文件、py 的参数都写它），照表单的先后
 pub const KEYS: [&str; 6] = ["ssh", "ssh_key", "config_home", "resolver", "hub_port", "hub_token_file"];
 
+/// 只有 Team 能写的一项（true / false，`TeamIos::over_ssh`）：resolver 是手机接着的那台 Mac 上的路径，各台机器经 SSH 用它。单独一项，不写进 resolver 里：
+/// 不认得它的旧版本照旧当成各台机器上的程序，那里的人同意过才运行；也不算进 KEYS：它说的是 Team 的那个 resolver，不能和自己配的混着用
+pub const OVER_SSH: &str = "resolver_over_ssh";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Host {
     /// 手机接着的那台 Mac（控机）：[用户@]主机[:端口]。空的：自己配的是就接在这台机器上，Team 的是没说
@@ -21,7 +25,7 @@ pub struct Host {
     pub ssh_key: String,
     /// 控机上的 Swipt 配置目录（一台手机一个目录时能写 `*`），空的是默认的
     pub config_home: String,
-    /// 设备解析程序：运行 cca 的机器上的路径
+    /// 设备解析程序：运行 cca 的机器上的路径（Team 写了 OVER_SSH 的是控机上的）
     pub resolver: String,
     /// 控机上的 Device Hub：端口、令牌文件（空的都是默认的）
     pub hub_port: Option<u16>,
@@ -122,16 +126,16 @@ impl Host {
 
     /// 给人看的一句：「ops@192.0.2.10（Swipt 配置目录 …、SSH 私钥 …）」；没写地址的开头是 none
     pub fn say(&self, none: &str) -> String {
-        self.say_with(&Creds::default(), none)
+        self.say_with(&Creds::default(), false, none)
     }
 
-    /// 同上，连同 Team 直接给的私钥、主机密钥（只说指纹）
-    pub fn say_with(&self, creds: &Creds, none: &str) -> String {
+    /// 同上，连同 Team 直接给的私钥、主机密钥（只说指纹）；over_ssh：设备解析程序在控机上
+    pub fn say_with(&self, creds: &Creds, over_ssh: bool, none: &str) -> String {
         let more: Vec<String> = [
             ("Swipt 配置目录", self.config_home.clone()),
             ("SSH 私钥", creds.key.as_ref().map_or_else(|| self.ssh_key.clone(), |k| k.fp.clone())),
             ("主机密钥", creds.known.as_ref().map_or_else(String::new, HostKey::fp)),
-            ("设备解析程序", self.resolver.clone()),
+            (if over_ssh { "那台 Mac 上的设备解析程序" } else { "设备解析程序" }, self.resolver.clone()),
             ("Device Hub 端口", self.get("hub_port")),
             ("Device Hub 令牌文件", self.hub_token_file.clone()),
         ]
@@ -204,8 +208,9 @@ pub fn team_problem(key: &str, v: &str) -> String {
         "config_home" => dir_problem(v),
         "ssh_key" => full("SSH 私钥", "各台设备"),
         "hub_token_file" => full("Device Hub 令牌文件", "手机接着的那台 Mac "),
+        // 在哪台机器上的另有一项说（OVER_SSH），这里不知道是哪种
         "resolver" => {
-            let p = full("设备解析程序", "各台设备");
+            let p = full("设备解析程序", "它所在的那台机器");
             if !p.is_empty() || v.is_empty() {
                 return p;
             }

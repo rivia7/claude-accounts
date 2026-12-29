@@ -15,7 +15,7 @@ use crate::py::base64::{b64decode, b64encode};
 use crate::py::fs::{makedirs_mode, read_text};
 use crate::py::obj::{Dict, V};
 use crate::py::path;
-use crate::py::proc::{Cmd as Proc, In, Out};
+use crate::py::proc::{Cmd as Proc, Done, In, Out, ProcError};
 use crate::py::text::{self, sh_quote};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -429,6 +429,23 @@ impl Link {
         }
         argv.extend(["--".to_string(), user_host, remote_cmd]);
         Ok(argv)
+    }
+
+    /// 照 argv 的参数在控机上跑，input 从 stdin 给它，最多等 secs 秒。没连上、没等到的说为什么；连上了的是那条命令自己的结果
+    pub fn run(&self, argv: &[String], input: &str, secs: f64) -> Result<Done, String> {
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let run = Proc::new(argv).input(input.as_bytes()).stdout(Out::Capture).stderr(Out::Capture).timeout(secs).run();
+        let done = match run {
+            Ok(d) => d,
+            Err(ProcError::Timeout { .. }) => return Err(format!("等了 {secs} 秒，手机接着的 {} 没有回音", self.ssh)),
+            Err(ProcError::Interrupted) => return Err("已中断".into()),
+            Err(ProcError::Os(e)) => return Err(format!("运行 ssh 失败：{e}")),
+        };
+        if done.rc == 255 {
+            return Err(self.why(&done.err())); // 255 是 ssh 自己的：没连上、中途断了
+        }
+        self.greet(&done.err());
+        Ok(done)
     }
 
     /// 没连上：照 ssh 说的（它的 stderr），告诉人怎么办
