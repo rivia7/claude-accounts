@@ -252,11 +252,16 @@ take() { # stdin 是 Mac 送来的 tar：解到 in/
 	cat >/dev/null # tar 读到结尾的标记就停：后面补齐的字节也读掉
 }
 
-unpack() { # take，再照 in/ 同步 src/
+unpack() { # take，再照 in/ 同步 src/（编出来的留着）。比的是内容（--checksum），不是大小和时间：src/ 是几份检出共用的，同一个文件在两份检出里
+	# 大小一样、改的时间落在同一秒（一个命令一起检出、一起改的），照大小和时间比就当它没变，编的是上一份检出的那一个，退出码照样是 0。
+	# 换了内容的文件时间是同步的这一刻（--no-times），不跟着送来的走：Gradle 记着每个文件的摘要，大小和时间都没变就不重算。
+	# 同步完再对一遍：in/ 里的每个文件 src/ 里都是一样的内容，不是就停，不拿别的源码编
 	take
 	mkdir -p "$SRC"
-	rsync -a --delete --exclude=/android/build/ --exclude='/android/*/build/' --exclude=/android/.gradle/ \
+	rsync -a --no-times --checksum --delete --exclude=/android/build/ --exclude='/android/*/build/' --exclude=/android/.gradle/ \
 		--exclude=/android/.kotlin/ "$IN/" "$SRC/"
+	(cd "$IN" && find . -type f -print0 | xargs -0 -r sha256sum) | (cd "$SRC" && sha256sum --quiet -c -) >&2 ||
+		die "src/ 没同步成送来的这一份（不一样的文件在上面）"
 }
 
 src_sum() { # in/ 里编 APK 要读的那些的摘要：android/ 里的每个文件（名字和内容；box.sh 不算：只改截图的步骤不用重编）、cca 的 VERSION
