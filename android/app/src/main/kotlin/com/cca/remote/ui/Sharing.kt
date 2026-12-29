@@ -183,7 +183,7 @@ private fun TeamCard(model: AppModel, state: AppState, g: TeamGroup) {
 }
 
 /**
- * 一台电脑在这个 Team 里：名字和是不是管理员，状态（同步了没有）、服务器要不要更新、在里面叫什么和分给它几个账号，它上面所有账号的浏览器
+ * 一台电脑在这个 Team 里：名字和是不是管理员，状态（同步了没有）、服务器要不要更新、在里面叫什么和分给它几个账号、入口，它上面所有账号的浏览器
  * （代理中转那一段长，排在它后面就要往下滚两屏才看得到），代理中转（Team 定了的）
  */
 @Composable
@@ -199,6 +199,8 @@ private fun MachineInTeam(model: AppModel, state: AppState, m: TeamMachine, expl
         InfoLine(Texts.teamState(t), MachineInTeam.glyph(t.state), MachineInTeam.tint(t.state, p))
         Texts.teamServerUpdate(t)?.let { InfoLine(it, Glyph.Upload, p.orange) }
         InfoLine(Texts.teamSummary(t, host = false), Glyph.PersonCircle)
+        // 入口（服务器之外的地址）：有几个、这台电脑现在经哪条路连服务器
+        Texts.teamEntries(t)?.let { InfoLine(it, Glyph.Branch) }
         MachineBrowsers(model, state, m.peer)
         if (m.relays.isNotEmpty()) RelaySection(model, state, m.peer, m.relays, explained = explainsRelay)
     }

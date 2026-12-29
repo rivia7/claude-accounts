@@ -76,7 +76,7 @@
 - `VERSION` ↔ `WhatsNew.swift` 最前面的 `ReleaseNote`（`macos/test.sh` 查用词和先后）
 - `README.md` ↔ `README.en.md`：同样的小节、内容；`docs/images/` 的截图用 App 调试版的截图模式截，界面改了要重截
 - 各块的成对修改在 `.claude/rules/`；只改 `cca` 里 bash 那一侧的这些函数时，自己先读那一份。这几块新的成对修改也写进去：
-  - `team.md` — Team（服务器、部署、证书助手、线上格式、节点、界面里的 Team）：`cmd_team`、`team_deploy`、`hub_deploy_*`
+  - `team*.md` — Team（服务器、部署、证书助手、线上格式、节点、入口、界面里的 Team）：`cmd_team`、`team_deploy`、`hub_deploy_*`
   - `remote.md` — 远程会话（中转、网页端、iOS 的 App、SwiftTerm、配对）：`remote_*`、`run_account` 的 `HOSTCMD`
   - `launch.md` — 远程启动、远程管理：`remote_template`、`remote_allow_launch`、`launcher_*`、`remote_prepare` 的 `CCA_REMOTE_HOSTED`
   - `phone-accounts.md`、`usage-sync.md` — 手机上账号、用量、折合金额那几页，额度的通知、同步

@@ -19,12 +19,16 @@
 //!              expired（3.6.6 起移除了的、自己退出了的不记：以前记着的 revoked、left 下次和服务器对一遍时删掉）, "pub": 它的公钥, "name": 它在服务器上的名字, "grants": "all" | {工具: [邮箱…]}, "seq": 发布到第几版,
 //!              "sha": 那一版内容的摘要, "exp": 邀请什么时候过期}},
 //!  "deploy": {"target": [用户@]主机, "ssh_port": SSH 端口（没写是空的）, "dir": 目录, "identity": 私钥（-i 的绝对路径，没写是空的）}
-//!            （cca team deploy 装到了哪台、用哪把私钥登录的：删除 Team 时照它卸载；手动 cca team attach 换到别的地址时去掉）}
+//!            （cca team deploy 装到了哪台、用哪把私钥登录的：删除 Team 时照它卸载；手动 cca team attach 换到别的地址时去掉）,
+//!  "entries": [{"u": 入口的地址, "key": 它的公钥, "id": 编号, "name": 登记在服务器上的名字}…]（入口，照加的先后；没有时没有这一项，见 admin/entry.rs）,
+//!  "entry_deploy": {编号: {"target", "ssh_port", "dir", "identity", "host", "to", "auto"}}（这台设备经 SSH 把入口装到了哪台、怎么登录的：
+//!            只在这台设备上（LOCAL_KEYS），不进几位管理员共用的那一份；去掉入口、删除 Team 时照它卸载）}
 //! ```
 //! 每台设备那串随机数（邀请里的 k）不存：是 HMAC(主密钥, "cca-team-k-v1\0" 序数) 的前 16 个字节，随时重算。所以备份根密钥和主密钥
 //! 就够了（管理员的本机状态丢了，各台设备的密钥还算得出来）。
 
 pub mod config;
+pub mod entry;
 pub mod ios;
 pub mod nodes;
 pub mod password;
@@ -34,7 +38,7 @@ use super::doc::{
     admins_sign, admins_text, astate_keys, astate_open, astate_seal, doc_digest, doc_problems, envelope_seal, invite_encode,
     invite_parts, pub_proof, root_line, team_id, team_name_ok, token_hash, Invite, Signer, SEQ_MAX,
 };
-use super::{cfg_of, fail, fault, find_team, index_add, now, pub_line, save_team, sync_locked, team_lock};
+use super::{cfg_of, fail, fault, find_team, index_add, now, pub_line, routed, save_team, sync_locked, team_lock};
 use crate::cmd::hub::deploy::{team_install, team_uninstall, url_parts};
 use crate::cmd::hub::hosted::team_files;
 use crate::cmd::hub::own_account;
@@ -99,8 +103,9 @@ fn admin_save(tid: &str, a: &Dict) -> R<()> {
 // 服务器只存密文和版本号）：每条管理员的命令开头取回来（版本号比记着的新就换上），改了就存回去（照着改的那一版要还是服务器上的那一版，
 // 不然是别的管理员刚改过：这一次不算，重新运行）。akey 经根密钥签的配置（admin.key）交给别的管理员的设备
 
-/// 只在这台设备上的：部署记下的 SSH 登录（只有建 Team 的设备部署、删除）、管理员的密钥、服务器上的版本号、上次存上去的内容的摘要
-const LOCAL_KEYS: [&str; 4] = ["deploy", "akey", "arev", "asha"];
+/// 只在这台设备上的：部署记下的 SSH 登录（只有建 Team 的设备部署、删除；入口的那些在 entry_deploy）、管理员的密钥、服务器上的版本号、
+/// 上次存上去的内容的摘要
+const LOCAL_KEYS: [&str; 5] = ["deploy", "entry_deploy", "akey", "arev", "asha"];
 
 /// 共用的那一份：admin.json 去掉只在这台设备上的
 fn shared_doc(a: &Dict) -> Dict {
@@ -279,12 +284,12 @@ fn admin_cfg(t: &Team) -> R<Result<Dict, String>> {
     }
     if t.coadmin() {
         return Ok(match key_at(&t.path("id_ed25519"))? {
-            Some((key, fp)) => Ok(cfg_of(&t.url, &t.pins, key, fp)),
+            Some((key, fp)) => Ok(routed(cfg_of(&t.url, &t.pins, key, fp), t)),
             None => Err(format!("这台设备在「{}」里的密钥不见了（~/.cca/teams/{}/id_ed25519）", t.name, t.id)),
         });
     }
     Ok(match key_at(&t.path("root_ed25519"))? {
-        Some((key, fp)) => Ok(cfg_of(&t.url, &t.pins, key, fp)),
+        Some((key, fp)) => Ok(routed(cfg_of(&t.url, &t.pins, key, fp), t)),
         None => Err(format!("「{}」的根密钥不见了（~/.cca/teams/{}/root_ed25519）", t.name, t.id)),
     })
 }
@@ -527,6 +532,12 @@ fn build_doc(t: &Team, a: &Dict, id: &str, dev: &Dict) -> Dict {
         "accounts" => accounts, "aliases" => aliases, "tool_aliases" => by_tool, "install_node" => install,
         "nodes" => needed_nodes(config.dict("nodes"), &used),
     };
+    // 服务器别的地址（入口，cca team entry）：有才有这一项（没有入口的 Team 的配置和以前一样，不用重新发布）。以前的 cca 不认得它：
+    // 那里只连服务器自己的地址。没有指纹的服务器（照证书机构验的）没有入口
+    let alt = entry::urls(a);
+    if !alt.is_empty() && !t.pins.is_empty() {
+        doc.dict("server").unwrap_or_default().set("alt", str_list(&alt));
+    }
     // 锁定了别名才有这一项（没锁定的 Team 的配置和以前一样，不用重新发布）
     if alias_locked(a) {
         doc.set("alias_lock", true);
@@ -1378,8 +1389,8 @@ pub fn cmd_team_new(args: &[String]) -> R<()> {
 /// py team-attach Team https://服务器:端口 [证书公钥的指纹…]：接上（换一台）同步服务器（没写端口是 443：托管平台给的地址）。服务器要已经用
 /// 这个 Team 的根公钥运行着（--team-root）。把这台设备登记上去，别的加入过的设备也登记回去，再发布各台的配置；换了一台的话，新的配置也存到原来那台上
 /// （还连着它的设备取到以后自己换过来）。stdout：服务器的地址:端口、这台设备在服务器上的名字、现在几台设备、存上了几台的配置、
-/// 换服务器时原来那台没存上的原因（存上了、不是换服务器是空行）。原因码：no_team、not_admin、url、pin、denied（服务器配置的不是这个 Team 的根公钥）、
-/// old、unreachable、cert、clock、busy、server、publish
+/// 换服务器时原来那台没存上的原因（存上了、不是换服务器是空行）；有入口还指着原来那台服务器时多一行：有几个（cca team entry）。
+/// 原因码：no_team、not_admin、url、pin、denied（服务器配置的不是这个 Team 的根公钥）、old、unreachable、cert、clock、busy、server、publish
 pub fn cmd_team_attach(args: &[String]) -> R<()> {
     let [sel, url, pins @ ..] = args else {
         return Err(Fail::Die("用法: py team-attach Team https://服务器:端口 [证书公钥的指纹…]".into()));
@@ -1402,19 +1413,25 @@ pub fn cmd_team_attach(args: &[String]) -> R<()> {
                 admin_save(&tid, &a)?;
             }
             out!("{}\n{}\n{}\n{}\n{}", x.host, x.device, x.members, x.stored, x.note);
+            // 没有入口的 Team 照旧是这五行
+            if x.entries > 0 {
+                out!("{}", x.entries);
+            }
             Ok(())
         }
         Err((c, why)) => fail(&c, &why),
     }
 }
 
-/// 接上了以后要说的：服务器的地址:端口、这台设备在服务器上的名字、现在几台设备、存上了几台的配置、换服务器时原来那台没存上的原因
+/// 接上了以后要说的：服务器的地址:端口、这台设备在服务器上的名字、现在几台设备、存上了几台的配置、换服务器时原来那台没存上的原因、
+/// 还指着原来那台服务器的入口有几个（entry.rs 的 after_move）
 struct Attached {
     host: String,
     device: String,
     members: usize,
     stored: usize,
     note: String,
+    entries: usize,
 }
 
 /// 接上（换一台）同步服务器（cmd_team_attach、cmd_team_deploy 共用；地址和指纹调用方核对过样子）：把这台设备登记上去，别的加入过的
@@ -1485,7 +1502,9 @@ fn attach(t: Team, a: &Dict, url: String, pins: &[String]) -> R<Result<Attached,
     sync_locked(&t)?;
     let members = devs.values().iter().filter(|d| d.as_dict().is_some_and(|d| d.str("state").as_deref() == Some("joined"))).count();
     let note = finish_move(&t, a)?;
-    Ok(Ok(Attached { host: host_of(&t.url), device, members, stored, note }))
+    // 入口（cca team entry）的名单也登记到这一台上：换了一台的话它上面还没有
+    let entries = entry::after_move(&t, a)?;
+    Ok(Ok(Attached { host: host_of(&t.url), device, members, stored, note, entries }))
 }
 
 /// py team-deploy Team [用户@]主机 [hub-deploy 那一套参数，没有 --reset、--name]：经 SSH 把这个 Team 的同步服务器装到一台 Linux
@@ -1493,7 +1512,8 @@ fn attach(t: Team, a: &Dict, url: String, pins: &[String]) -> R<Result<Attached,
 /// --check：只看登录得上不（什么都不装）。stdout 是 sh 的 键=值：mode、state（new | update）、port、relay（中转的数据端口，没开是空的）、
 /// dir、lan、host（地址:端口）、device、members、stored、note（换服务器时原来那台没存上的原因）、svc（服务名）、web（手机的网页端的网址，
 /// 没开是空的）、web_cert（ok | wait：证书拿到了没有）、web_off（这一次没开网页端的原因：port80 | acme_old | lan | host | web_port；
-/// 自己关的是空的）、push（推送网关的地址：会话里的通知经它推到手机上；没用推送是空的）。
+/// 自己关的是空的）、push（推送网关的地址：会话里的通知经它推到手机上；没用推送是空的）、entries（还指着原来那台服务器的入口有几个：
+/// 搬了服务器以后要各运行一次 cca team entry Team add；没有是空的）。
 /// 原因码：安装那一步的那些（ssh…、root、deps、image、port、taken、start、host、install、usage），加上 no_team、not_admin、key，
 /// 装好了没接上的是 attach 的那些
 pub fn cmd_team_deploy(args: &[String]) -> R<()> {
@@ -1536,6 +1556,7 @@ pub fn cmd_team_deploy(args: &[String]) -> R<()> {
     };
     let (port, members, stored) = (inst.port.to_string(), x.members.to_string(), x.stored.to_string());
     let relay = if inst.relay > 0 { inst.relay.to_string() } else { String::new() };
+    let entries = if x.entries > 0 { x.entries.to_string() } else { String::new() };
     sh(&[
         ("mode", inst.mode.as_str()),
         ("state", inst.state.as_str()),
@@ -1553,6 +1574,7 @@ pub fn cmd_team_deploy(args: &[String]) -> R<()> {
         ("web_cert", inst.web_cert.as_str()),
         ("web_off", inst.web_off.as_str()),
         ("push", inst.push.as_str()),
+        ("entries", entries.as_str()),
     ]);
     Ok(())
 }
@@ -1764,11 +1786,11 @@ fn issue(
     }
     a.dict("devices").unwrap_or_default().set(parts.dev.as_str(), dev);
     admin_save(&t.id, a)?;
-    Ok(Ok((invite_link(t, &secret, exp, label), parts.dev)))
+    Ok(Ok((invite_link(t, a, &secret, exp, label), parts.dev)))
 }
 
 /// 邀请链接（那串随机数是照主密钥和序数算的，所以发过的链接能原样再算出来）。带着给这台设备起的名字：它加入时用这个名字
-fn invite_link(t: &Team, secret: &str, exp: i64, device: &str) -> String {
+fn invite_link(t: &Team, a: &Dict, secret: &str, exp: i64, device: &str) -> String {
     invite_encode(&Invite {
         url: t.url.clone(),
         pins: t.pins.clone(),
@@ -1777,6 +1799,8 @@ fn invite_link(t: &Team, secret: &str, exp: i64, device: &str) -> String {
         name: t.name.clone(),
         exp: Some(exp),
         device: device.to_string(),
+        // 服务器别的地址（入口）：连不上服务器的设备经它们加入
+        alt: if t.pins.is_empty() { Vec::new() } else { entry::urls(a) },
     })
 }
 
@@ -1819,7 +1843,8 @@ pub fn publish_lead_due() -> R<()> {
 /// {邮箱: [域名…]}（单独给某几个账号的，3.8.0 起；没有是 {}）, "account_gmail": {邮箱: Gmail 地址}（3.8.0 起，给哪几个账号设了
 /// 收登录邮件的 Gmail：不带应用专用密码；没有是 {}）, "login_passwords": {工具: [邮箱…]}（3.8.9 起，给哪几个账号设了登录密码：不带密码；
 /// 登录用密码的工具都列上，没设的是 []）, "ios_login": {"devices": {邮箱: Swipt 里的设备名}, "ssh": 手机接着的那台 Mac | null, "config_home":
-/// 它上面的 Swipt 配置目录 | null, …}（4.1.11 起，在哪台 iPhone 上登录、怎么连：ios.rs 的 ios_view）, "devices": [{dev, label, name, state, me, grants, seq, have: 它手里是第几版（没说过是 null）,
+/// 它上面的 Swipt 配置目录 | null, …}（4.1.11 起，在哪台 iPhone 上登录、怎么连：ios.rs 的 ios_view）, "entries": 入口（entry.rs 的 view：各个入口的地址、
+/// 状态、装在哪台；这个 Team 用不了入口是 null）, "devices": [{dev, label, name, state, me, grants, seq, have: 它手里是第几版（没说过是 null）,
 /// seen_age, expires_epoch: 邀请什么时候过期, problem: 对一遍时发现的、要告诉管理员的（没有是 null）, role: owner（建 Team 的那台）|
 /// admin（别的管理员，3.6.15 起）| member}]}；不带时第一行是别名锁定着没有（1 | 0），后面一台一行：设备编号\t名字\t状态\t授权\t
 /// 发布到第几版\t它手里第几版\t要告诉管理员的\t角色（没有的写 -）
@@ -1896,6 +1921,7 @@ pub fn cmd_team_devices(args: &[String]) -> R<()> {
             "default_gmail" => gm_default,
             "login_passwords" => pw_names(&config), "ios_login" => ios_view(&config),
             "browser_plan" => super::commercial::team_plan_summary(&t),
+            "entries" => entry::view(&t, &a)?,
             "devices" => list,
         };
         out!("{}", json::dumps(&V::Dict(doc), json::Fmt::new().utf8().indent(2)));

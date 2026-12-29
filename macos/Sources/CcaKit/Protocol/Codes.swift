@@ -416,6 +416,11 @@ struct ResultCode: KnownValues {
     static let teamPassword = ResultCode(rawValue: "team_password")
     /// Team 的「登录用的 iPhone」改好了：给一个账号指定、不再指定，怎么连那些手机，默认走不走手机（`cca team ios <Team> …`，cca 4.1.11 起，PROTOCOL 4.14）
     static let teamIOS = ResultCode(rawValue: "team_ios")
+    /// Team 的入口（`cca team entry <Team> add` 和 `attach` / `rm` / `use`，PROTOCOL 4.14「入口」）：加好了（再装一次也是它）、去掉了、
+    /// 这台设备手动加上了入口的地址
+    static let teamEntryAdded = ResultCode(rawValue: "team_entry_added")
+    static let teamEntryRemoved = ResultCode(rawValue: "team_entry_removed")
+    static let teamEntryUsed = ResultCode(rawValue: "team_entry_used")
     /// Team 的浏览器服务（PROTOCOL 4.14）：激活了、换了一档（`cca team activate`）；启用、移出、换了账号（`cca team browser-profile`）；
     /// 给一个账号定好了浏览器配置（`cca team browser-config`）
     static let teamActivated = ResultCode(rawValue: "team_activated")
@@ -474,7 +479,8 @@ struct ResultCode: KnownValues {
     static let allKnown: [ResultCode] = [.opened, .activated, .added, .keySaved, .removed, .saved, .routerReady, .localReady, .keyForgotten,
                                          .mailReady, .mailForgotten, .iosReady, .iosForgotten, .iosTested, .iosLoggedIn, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
-                                         .teamExported, .teamImported, .teamMail, .teamPassword, .teamIOS, .teamActivated, .teamBrowserProfile, .teamBrowserConfig,
+                                         .teamExported, .teamImported, .teamMail, .teamPassword, .teamIOS, .teamEntryAdded, .teamEntryRemoved, .teamEntryUsed,
+                                         .teamActivated, .teamBrowserProfile, .teamBrowserConfig,
                                          .aliasReset, .teamDropped, .costHook, .costLine,
                                          .costReview, .fpThreshold, .sessionLimits, .reviewer, .relay, .edition, .exitTz, .swarmUpdated,
                                          .browserBackup, .browserRestore, .browserExport, .browserImport, .browserPush, .browserPull, .browserKernel,
@@ -548,6 +554,10 @@ struct FailCode: KnownValues {
     static let hubSSH = FailCode(rawValue: "hub_ssh")
     /// Team 的部署装好了、接上了，但地址是内网的：别的网络里的设备连不上（提醒，退出码 0；message 说怎么换成公网地址）
     static let teamLan = FailCode(rawValue: "team_lan")
+    /// Team 的入口（PROTOCOL 4.14「入口」；都是提醒，退出码 0）：装好了、登记了，但这台设备经它连到的不是这个 Team 的服务器（证书对不上）；
+    /// 换了服务器以后还有入口指着原来那台（message 说怎么让它改过来）
+    static let teamEntryReach = FailCode(rawValue: "team_entry_reach")
+    static let teamEntriesStale = FailCode(rawValue: "team_entries_stale")
     /// 私有版（cca 3.8.13 起）：还没有私有仓库的 GitHub 令牌、GitHub 不认它、看不到私有仓库、读不了钥匙串里的令牌；补救是重新输入令牌
     static let updateToken = FailCode(rawValue: "update_token")
     /// 模型检测（PROTOCOL 3.6）：下载不了参考数据（lm-detector 的参考库）
@@ -615,7 +625,7 @@ struct FailCode: KnownValues {
                                        .appProfileUnsupported, .noChrome, .invalidURL, .loginUnsupported,
                                        .aliasInvalid, .accountMissing, .aliasLocked, .aliasNoTeam, .noResetCredit, .resetUnsupported,
                                        .devicesUnavailable, .devicesOff, .keyMissing, .keychainUnavailable, .unsupported,
-                                       .costUnavailable, .costOff, .mailConnect, .mailTeam, .nodePinned, .hubSSH, .teamLan, .updateToken, .fpData, .fpRecent, .fpBusy,
+                                       .costUnavailable, .costOff, .mailConnect, .mailTeam, .nodePinned, .hubSSH, .teamLan, .teamEntryReach, .teamEntriesStale, .updateToken, .fpData, .fpRecent, .fpBusy,
                                        .fpAdmin, .fpOffline, .browserOpen, .browserBusy, .browserEmpty, .browserNone, .browserExists, .browserShort,
                                        .browserPass, .browserForeign, .browserNewer, .browserMismatch, .browserNoAccount, .browserChrome,
                                        .browserQuota, .browserTeamKey, .browserNoCloud, .browserCloud, .browserLicense, .browserSetup, .browserServiceOff, .browserDownload,
@@ -684,6 +694,9 @@ struct ConsentItem: KnownValues {
     static let droppedDelete = ConsentItem(rawValue: "dropped_delete")
     /// `cca team revoke`：管理员从 Team 里移除一台设备（范围是设备在 Team 里的编号，默认不同意）。
     static let teamRevoke = ConsentItem(rawValue: "team_revoke")
+    /// `cca team entry <Team> rm`（只有建 Team 的设备能）：去掉这个 Team 的一个入口（范围是 Team 的编号和入口的主机:端口，默认不同意；
+    /// PROTOCOL 4.14「入口」）。
+    static let teamEntryRm = ConsentItem(rawValue: "team_entry_rm")
     /// `cca team admin add` / `remove`（cca 3.6.15 起）：授予一台设备管理员身份（它拿到这个 Team 的全部设置）/ 收回（范围是设备编号，默认不同意）。
     static let teamAdminAdd = ConsentItem(rawValue: "team_admin_add")
     static let teamAdminRemove = ConsentItem(rawValue: "team_admin_remove")
@@ -719,7 +732,7 @@ struct ConsentItem: KnownValues {
     static let riskConflict = ConsentItem(rawValue: "risk_conflict")
     static let allKnown: [ConsentItem] = [.routerReload, .routerRestart, .lowPurity, .exitMismatch, .codexFallbackOff, .builtinCore,
                                           .resetCredit, .aliasReset, .keyForget, .installProxy, .settingsFix, .remotePair, .remoteEnd, .remoteLaunch,
-                                          .remoteManage, .teamLeave, .teamDelete, .teamRevoke, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .iosImport, .teamIOSKey, .costHook,
+                                          .remoteManage, .teamLeave, .teamDelete, .teamRevoke, .teamEntryRm, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .iosImport, .teamIOSKey, .costHook,
                                           .droppedDelete, .swarm, .swarmStop, .swarmClean, .browserRestore, .browserPull, .browserConfig, .riskConflict]
 }
 

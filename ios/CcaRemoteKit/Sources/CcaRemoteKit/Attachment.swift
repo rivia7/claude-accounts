@@ -42,11 +42,38 @@ final class Link: @unchecked Sendable {
         case direct
     }
 
+    /// 数据端口的一个地址：服务器自己的（端口是票据里说的），或者一个入口（它只有一个端口，接口和数据都走它）。
+    /// url：记先后时叫它什么（Route.swift；直接连宿主的不记，空着）
+    struct Target: Equatable, Sendable {
+        let host: String
+        let port: UInt16
+        var url = ""
+    }
+
+    /// 后面还有别的地址时，一个地址最多连这么久（秒）就换下一个；换地址再试最多到这时候（票据 30 秒内有效，后面还有握手）。
+    /// 和 cca 的 dial_one、DIAL_BUDGET 一样
+    static let dialWait = 6.0
+    static let dialBudget = 12.0
+
     private let queue: DispatchQueue
-    private let stream: TCPStream
+    /// 服务器有别的地址（入口）时照这个先后一个个试：连不上的、对面不是中转的（入口说它连不上服务器）换下一个——票据这时还没用掉；
+    /// 中转回了话（不让进、宿主不在）、等不到回话的就是结果
+    private let targets: [Target]
+    private let route: Route
+    /// 正在试第几个地址、从什么时候开始连的（单调时钟）、连不上的那几个
+    private var at = 0
+    private var began = 0.0
+    private var missed = [String]()
+    /// 现在这个地址连上了（开场白发出去了）
+    private var ready = false
+    /// 现在这个地址连了多久：到 dialWait 还没连上就换下一个
+    private var knock: DispatchSourceTimer?
+    /// 走哪个地址有结果了：告诉记先后的那一份（good：通了的那个；failed：连不上的那几个）。只说一次
+    private var routed: ((_ good: String?, _ failed: [String]) -> Void)?
+    private var stream: TCPStream
     private let channel: Channel
-    private let line: String
-    private let expect: String
+    private var line: String
+    private var expect: String
     private var events: Events
     private var phase = Phase.line
     private var buf = Bytes()
@@ -68,9 +95,18 @@ final class Link: @unchecked Sendable {
     /// 直接连着宿主（局域网直连），不经服务器中转
     let direct: Bool
 
-    init(host: String, port: UInt16, route: Route, channel: Channel, cols: Int, rows: Int, readOnly: Bool, first: Bytes? = nil,
-         queue: DispatchQueue, events: Events) {
+    convenience init(host: String, port: UInt16, route: Route, channel: Channel, cols: Int, rows: Int, readOnly: Bool, first: Bytes? = nil,
+                     queue: DispatchQueue, events: Events) {
+        self.init(targets: [Target(host: host, port: port)], route: route, channel: channel, cols: cols, rows: rows, readOnly: readOnly,
+                  first: first, queue: queue, events: events)
+    }
+
+    init(targets: [Target], route: Route, channel: Channel, cols: Int, rows: Int, readOnly: Bool, first: Bytes? = nil,
+         queue: DispatchQueue, events: Events, routed: ((_ good: String?, _ failed: [String]) -> Void)? = nil) {
         self.queue = queue
+        self.targets = targets.isEmpty ? [Target(host: "", port: 1)] : targets
+        self.route = route
+        self.routed = routed
         self.channel = channel
         self.events = events
         self.cols = cols
@@ -86,28 +122,83 @@ final class Link: @unchecked Sendable {
             direct = true
             phase = .reply
         }
-        stream = TCPStream(host: host, port: port, queue: queue, local: direct)
+        stream = TCPStream(host: self.targets[0].host, port: self.targets[0].port, queue: queue, local: direct)
     }
 
     func start() {
         queue.async { [self] in
-            stream.onReady = { [weak self] in
-                guard let self else { return }
-                // 直接连的连上就说 hello（握手）；经中转的先说开场白，服务器回了 OK 再说
-                self.stream.send(self.direct ? self.channel.hello() : Bytes(utf8: self.line))
-            }
-            stream.onData = { [weak self] b in self?.guarded { try self?.feed(b) } }
-            stream.onClose = { [weak self] in
-                guard let self else { return }
-                self.finish(self.phase == .line ? "unreachable" : "lost")
-            }
-            stream.start()
+            began = monotonic()
+            dial()
             // 等宿主那头连上来（服务器最多等它 10 秒）、握手：太久就算了。直接连的只等 Lan.wait（没成的照旧经服务器）
             timer = after(direct ? Lan.wait : 25) { [weak self] in
                 guard let self else { return }
+                // 连上了、等不到回话（在等宿主连上来）：这条路是通的；还没连上的算连不上
+                if self.phase == .line { self.settle(self.ready) }
                 self.finish(self.phase == .line ? "nohost" : "lost")
             }
         }
+    }
+
+    /// 连现在这个地址（在 queue 上）
+    private func dial() {
+        let s = stream
+        ready = false
+        s.onReady = { [weak self] in
+            guard let self, self.stream === s else { return }
+            self.ready = true
+            self.knock?.cancel()
+            self.knock = nil
+            // 直接连的连上就说 hello（握手）；经中转的先说开场白，服务器回了 OK 再说
+            s.send(self.direct ? self.channel.hello() : Bytes(utf8: self.line))
+        }
+        s.onData = { [weak self] b in
+            guard let self, self.stream === s else { return }
+            self.guarded { try self.feed(b) }
+        }
+        s.onClose = { [weak self] in
+            guard let self, self.stream === s else { return }
+            // 还没等到服务器回话就断了（连不上、入口转不到服务器）：票据还没用掉，换下一个地址
+            if self.phase == .line, self.next() { return }
+            if self.phase == .line { self.settle(false) }
+            self.finish(self.phase == .line ? "unreachable" : "lost")
+        }
+        s.start()
+        if at + 1 < targets.count {
+            knock = after(Self.dialWait) { [weak self] in
+                guard let self, self.stream === s, !self.ready, self.phase == .line else { return }
+                _ = self.next()
+            }
+        }
+    }
+
+    /// 现在这个地址没通：换下一个再试（在 queue 上）。没有下一个了、试得太久了是 false
+    private func next() -> Bool {
+        guard !done, !direct, phase == .line, at + 1 < targets.count, monotonic() - began <= Self.dialBudget,
+              case let .relay(tid, tkey) = route
+        else { return false }
+        missed.append(targets[at].url)
+        knock?.cancel()
+        knock = nil
+        let old = stream
+        old.onReady = nil
+        old.onData = nil
+        old.onClose = nil
+        old.close()
+        at += 1
+        buf = Bytes()
+        // 开场白重新算（里面有随机数）：和 cca 一样，每个地址说一句新的
+        (line, expect) = relayLine(tid: tid, tkey: tkey)
+        stream = TCPStream(host: targets[at].host, port: targets[at].port, queue: queue, local: false)
+        dial()
+        return true
+    }
+
+    /// 走哪个地址有结果了（在 queue 上，只说一次）：ok 是现在这个地址通了（中转回了话），不然它也算连不上的
+    private func settle(_ ok: Bool) {
+        guard let f = routed else { return }
+        routed = nil
+        guard targets.count > 1 else { return }
+        f(ok ? targets[at].url : nil, ok ? missed : missed + [targets[at].url])
     }
 
     private func after(_ secs: Double, repeating: Double? = nil, _ f: @escaping () -> Void) -> DispatchSourceTimer {
@@ -142,17 +233,29 @@ final class Link: @unchecked Sendable {
         buf += data
         if phase == .line {
             guard let nl = buf.firstIndex(of: 10) else {
-                if buf.count > 200 { throw Failed(why: "error") }
+                if buf.count > 200 {
+                    // 不是中转说的话：这个地址没到中转
+                    if next() { return }
+                    settle(false)
+                    throw Failed(why: "error")
+                }
                 return
             }
             let got = String(decoding: buf[..<nl], as: UTF8.self).trimmingCharacters(in: .whitespaces)
             buf.removeFirst(nl + 1)
             guard got == expect else {
-                // 服务器只会说这几个词；别的不原样往外传
-                let words = ["ticket": "ticket", "bad": "ticket", "nohost": "nohost", "taken": "ticket", "sessions": "busy", "slow": "ticket"]
-                let w = got.hasPrefix("CCA-RELAY/1 ERR ") ? words[String(got.dropFirst(16))] : nil
-                throw Failed(why: w ?? "error")
+                if got.hasPrefix("CCA-RELAY/1 ERR ") {
+                    // 中转回了话（不让进、宿主不在）：这条路是通的，这就是结果。它只会说这几个词；别的不原样往外传
+                    settle(true)
+                    let words = ["ticket": "ticket", "bad": "ticket", "nohost": "nohost", "taken": "ticket", "sessions": "busy", "slow": "ticket"]
+                    throw Failed(why: words[String(got.dropFirst(16))] ?? "error")
+                }
+                // 入口说的（CCA-ENTRY/1 ERR …：它连不上服务器、服务器不认它）、别的程序：没到中转，票据还没用掉——换下一个地址
+                if next() { return }
+                settle(false)
+                throw Failed(why: "error")
             }
+            settle(true)
             phase = .reply
             stream.send(channel.hello())
         }
@@ -349,6 +452,10 @@ final class Link: @unchecked Sendable {
         done = true
         timer?.cancel()
         beat?.cancel()
+        knock?.cancel()
+        // 还没有结果就收了（自己断开、调用方不等了）：连不上的那几个照样记下
+        if let f = routed, !missed.isEmpty { f(nil, missed) }
+        routed = nil
         stream.onClose = nil
         // 刚交给连接的（DETACH）先发出去再断：关得太快对面收不到
         let s = stream

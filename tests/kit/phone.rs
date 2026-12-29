@@ -4,7 +4,8 @@
 //!   Android 的 ccaguest kit-tests）逐项核对；它封的配对消息、发的记录、拼的 LAUNCH、签名再拿回这边核对（签名用 ssh-keygen -Y verify）
 //! - [`pair_list_attach_type`]、[`wrong_pin_and_used_code`]、[`session_ends`]、[`a_phone_renames_and_pastes`]、[`a_phone_decides_review_findings`]、
 //!   [`lan_direct_from_the_phone`]、[`a_phone_launches_a_session`]、
-//!   [`a_phone_manages_the_host`]、[`a_phone_manages_team_things`]、[`pushes_reach_the_phone`]、[`accounts_reach_the_phone`]：整条路。box 上是真的 cca（辅助程序：
+//!   [`a_phone_manages_the_host`]、[`a_phone_manages_team_things`]、[`pushes_reach_the_phone`]、[`accounts_reach_the_phone`]、
+//!   [`a_phone_behind_an_entry`]（连不上服务器的手机经入口走）：整条路。box 上是真的 cca（辅助程序：
 //!   在宿主里运行的会话、remote-pair-show --web），手机那一头是 ccaguest（和 App 用的是同一份协议核心：钉住证书的 HTTPS、TCP 进数据端口）：
 //!   扫二维码（链接）配对、列会话、接入、敲键、只看、取消配对、远程启动、远程管理；登记推送，会话里的通知、额度的通知经服务器、推送网关
 //!   （kit::apnsfake 的假网关、假推送服务）送到，像通知扩展那样拿通知密钥解开；列会话时带回 box 上的账号
@@ -17,7 +18,7 @@ use crate::fsx::{self, wait_for};
 use crate::harness::Ctx;
 use crate::json::{self, Style, Value};
 use crate::proc::{Child, Cmd, Stdio};
-use crate::relay::{self, has, secs, Base, Pace, Popen};
+use crate::relay::{self, has, secs, Base, Entry, Pace, Popen};
 use crate::spec::{self, Channel};
 use crate::{crypto, list, obj, pki};
 use std::ffi::OsString;
@@ -53,7 +54,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 610;
+pub const KIT_CHECKS: u32 = 626;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -692,7 +693,9 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
         "team" => obj! {
             "name" => "示例 Team\u{202e}", "role" => "member", "coadmin" => true, "state" => "error", "error" => "连不上服务器", "seq" => 12,
             "accounts" => 3, "device" => "studio-mac", "host" => "team.example.com:18445", "joined" => now - 86400.0,
-            "update" => "服务器不认 status_put"
+            "update" => "服务器不认 status_put",
+            // 服务器的入口、那台电脑现在经哪个走（team_of 的 entries、via）
+            "via" => "192.0.2.20:443", "entries" => list!["entry.example.com:18445", "192.0.2.20:443"]
         }
     };
     // 放不下时：不带折合金额、每周用量（"cost": false、"weeks": false），旧版的宿主不给 Team
@@ -852,16 +855,34 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
     let bare = ctext.replace('-', "");
     let url = "https://192.0.2.10:18443";
     let base = format!("cca-remote://pair?v=1&u={}&p={}&c={bare}&n={}", enc(url), enc(&pin), enc("我的 Mac"));
-    let link = |link: String, pins: Value, team: Value| {
-        obj! { "link" => link, "url" => url, "pins" => pins, "code" => &ctext, "name" => "我的 Mac", "team" => team }
+    let link = |link: String, pins: Value, team: Value, entries: Value| {
+        obj! {
+            "link" => link, "url" => url, "pins" => pins, "code" => &ctext, "name" => "我的 Mac", "team" => team, "entries" => entries
+        }
     };
+    // 入口（&a=主机:端口,…：pair.rs 的 link_of）：写法不对的、重复的、和服务器自己的地址一样的不要，最多 8 个；没有指纹的服务器没有入口
+    let pinless = base.replace(&format!("&p={}", enc(&pin)), "");
+    let entry = "https://entry.example.com:18445";
+    let messy =
+        "192.0.2.10:18443,bad host:1,entry.example.com:0,entry.example.com,,entry.example.com:18445,entry.example.com:018445";
+    let ten: Vec<String> = (1..=10).map(|i| format!("192.0.2.{i}:18445")).collect();
+    let first8: Vec<Value> = ten[..8].iter().map(|e| Value::from(format!("https://{e}"))).collect();
     v.insert(
         "links",
         list![
-            link(base.clone(), list![&pin], Value::Null),
-            link(format!("{base}&t={}", enc("Team A")), list![&pin], Value::from("Team A")),
-            link(format!(" {base}&p={}\n", enc(&pin)), list![&pin, &pin], Value::Null),
-            link(base.replace(&format!("&p={}", enc(&pin)), ""), list![], Value::Null)
+            link(base.clone(), list![&pin], Value::Null, list![]),
+            link(format!("{base}&t={}", enc("Team A")), list![&pin], Value::from("Team A"), list![]),
+            link(format!(" {base}&p={}\n", enc(&pin)), list![&pin, &pin], Value::Null, list![]),
+            link(pinless.clone(), list![], Value::Null, list![]),
+            link(
+                format!("{base}&a={}", enc("entry.example.com:18445,[2001:db8::1]:443")),
+                list![&pin],
+                Value::Null,
+                list![entry, "https://[2001:db8::1]:443"]
+            ),
+            link(format!("{base}&a={}", enc(&format!("{messy},entry.example.com:18445"))), list![&pin], Value::Null, list![entry]),
+            link(format!("{pinless}&a={}", enc("entry.example.com:18445")), list![], Value::Null, list![]),
+            link(format!("{base}&a={}", enc(&ten.join(","))), list![&pin], Value::Null, Value::List(first8))
         ],
     );
     let many_pins: String = (0..4).map(|_| format!("&p={}", enc(&pin))).collect();
@@ -877,6 +898,7 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             base.replace(&enc(&pin), &enc("sha256//abc=")),
             format!("{base}{many_pins}"),
             base.replace(&enc(url), &enc("https://u@192.0.2.10/")),
+            format!("{base}&a={}&a={}", enc("entry.example.com:1"), enc("entry.example.com:2")),
             "https://example.com/",
             ""
         ],
@@ -2360,6 +2382,64 @@ pub fn pushes_reach_the_phone(t: &mut Ctx, phone: &Phone) {
 /// 额度用完了、半分钟后重置。App 的协议核心列会话时连这台机器的账号一起取回（名字、用量、用完了没有：`AccountStatus.exhausted`）；
 /// 登记推送时带着 usage，用完的那一条 box 马上推、恢复的那一条服务器到点推，像通知扩展那样解开、字在手机上写（`UsageText`）。
 /// 登记时不带 usage（手机上关掉了这种通知）就不推，再打开又推。最后是触发 SafeGuard 的次数和通知
+/// 连不上服务器、连得上入口的手机（docs/dev/team.md「入口」；入口是真的 `cca-core team-entry`）：二维码里带着入口，配对的请求、列会话、
+/// 接入都经入口走——服务器自己的地址、早就没了的入口试过了、记下了，下一次先走通的那个；以后照电脑放上来的 Team 状态换入口的名单；
+/// 一个地址都连不上时说连不上；取消了最后一个配对，记着的入口也不留
+pub fn a_phone_behind_an_entry(t: &mut Ctx, phone: &Phone) {
+    let (fx, a) = guest_fx(t);
+    let entry = Entry::start(&fx, "one", &[]);
+    // box 记着这个入口（管理员发布的配置里带的：team.json 的 alt）
+    let alt = entry.url();
+    a.team_json(&fx.team, |t| {
+        t.insert("alt", list![alt.as_str()]);
+    });
+    let g = Guest::new(&fx, phone, phone.name);
+    let mut h = relay::session(&a, Device::KEY, "alice", &[]);
+    // 给 App 的链接最后是入口。这台手机连不上服务器自己的地址（换成连不上的那一个），链接里还多一个早就没了的入口
+    let (mut p, link) = show(&a);
+    let item = format!("&a={}", enc(&entry.host()));
+    assert!(link.ends_with(&item), "给 App 的链接带着入口：{link}");
+    let gone = format!("127.0.0.1:{}", fsx::free_port());
+    let both = format!("&a={}", enc(&format!("{gone},{}", entry.host())));
+    let far = link.replace(&enc(&fx.url()), &enc(&fx.far_url())).replace(&item, &both);
+    assert!(far.contains(&enc(&fx.far_url())) && far.ends_with(&both), "{far}");
+    let out = g.ok(&["pair", &far]);
+    let (rc, _, err) = p.communicate(secs(60));
+    assert_eq!((rc, err.as_str()), (0, ""));
+    let pid = out.split_whitespace().nth(1).expect("peer 后面是配对编号").to_string();
+    // 配对的请求是经入口发的：服务器自己的地址、没了的那个入口连不上，通的是入口；远程会话的连接还没试过
+    let paths = || relay::parsed(g.ok(&["paths"]).trim());
+    assert_eq!(
+        relay::cols(&paths(), &["server", "entries", "api", "relay"]),
+        list![fx.far_url(), list![gone.as_str(), entry.host()], entry.host(), Value::Null]
+    );
+    // 列会话、接入、敲键：数据端口也经入口（服务器自己的地址上、票据里说的那个端口连不上）
+    let sid = one_session(&g)["sid"].str().to_string();
+    let mut v = g.attach(&pid, &sid, &[]);
+    v.wait_open();
+    v.type_in(b"say through-the-entry\r");
+    h.expect("<through-the-entry>");
+    wait_for("手机收到会话的输出", secs(20), || has(&v.out(), "<through-the-entry>"));
+    assert_eq!(v.finish(), 0, "{}", String::from_utf8_lossy(&v.err()));
+    assert_eq!(paths()["relay"].str(), entry.host(), "远程会话的连接也记下了经入口走");
+    // 电脑放上来的 Team 状态里是现在的入口（team_of 的 entries；box 自己直接连服务器：没有 via）：手机照它换，没了的那个不再留着
+    relay::signed_in(&a, 10, fleet::now().floor() + 3600.0);
+    relay::publish(&a);
+    let head = wait_for("手机看到 box 所在的 Team", secs(30), || {
+        g.rows().into_iter().find(|r| r["pid"].str() == pid && r.get("sid").is_none() && !r["status"].is_null())
+    });
+    assert_eq!(relay::cols(&head["status"]["team"], &["entries", "via"]), list![list![entry.host()], Value::Null], "{head}");
+    assert_eq!(relay::cols(&paths(), &["entries", "api", "relay"]), list![list![entry.host()], entry.host(), entry.host()]);
+    // 入口也停了：这台手机一个地址都连不上，说连不上（不是别的）；取消配对照样删本地的，这台服务器的入口、记着的先后不留
+    let host = entry.host();
+    drop(entry);
+    let rows = g.rows();
+    assert_eq!(relay::cols(&rows[0], &["pid", "failure"]), list![pid.as_str(), "unreachable"], "{rows:?}");
+    assert_eq!(paths()["entries"], list![host], "连不上的时候入口还记着");
+    assert_eq!(g.ok(&["unpair", &pid]).trim(), "told-no");
+    assert_eq!((g.ok(&["list"]), g.ok(&["paths"])), (String::new(), String::new()));
+}
+
 pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {
     let gw = Gateway::start(&t.tmp("cca-push-"), Knobs::default());
     let push = vec!["--push".to_string(), gw.url(), "--push-pin".to_string(), gw.pin.clone()];

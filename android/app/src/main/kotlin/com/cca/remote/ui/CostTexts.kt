@@ -565,7 +565,7 @@ fun Texts.working(a: AccountStatus, now: Double): String {
     return if (parts.isEmpty()) "在用" else parts.joinToString(" · ")
 }
 
-// ---- 共享与同步（Mac App 的 teamStanding、teamState、teamServerUpdate、teamSummary、teamBrowser）
+// ---- 共享与同步（Mac App 的 teamStanding、teamState、teamServerUpdate、teamSummary、teamEntries、teamBrowser）
 
 /** 这台电脑和这个 Team 是什么关系：身份牌上档位后面的那半句（Mac App 的 teamStanding） */
 fun Texts.teamStanding(owner: Boolean, admin: Boolean): String = if (owner) "你创建的" else if (admin) "你是管理员" else "你是成员"
@@ -596,6 +596,14 @@ fun Texts.teamSummary(t: HostTeam, host: Boolean = true): String {
     parts.add(if (t.accounts > 0) "已分配 " + t.accounts + " 个账号" else "未分配账号")
     if (host) nonEmpty(t.host)?.let { parts.add(it) }
     return parts.joinToString(" · ")
+}
+
+/** Team 里入口的那一句（Mac App 的 teamEntries；那台电脑给了 entries、有入口时才有）：有几个、它现在经哪条路连服务器 */
+fun Texts.teamEntries(t: HostTeam): String? {
+    val e = t.entries?.takeIf { it.isNotEmpty() } ?: return null
+    val n = "入口 " + e.size + " 个"
+    nonEmpty(t.via)?.let { return n + " · 这台电脑现在经 " + it + " 连接服务器" }
+    return if (t.state == "ok") n + " · 这台电脑现在直接连接服务器" else n
 }
 
 /** 管理员的标签：建 Team 的那台「管理员」，别的管理员授予的「管理员（受托）」；成员没有 */

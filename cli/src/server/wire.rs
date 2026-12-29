@@ -12,8 +12,8 @@
 use super::omap::OMap;
 use super::sshsig;
 use super::{
-    MAX_ACCOUNTS, MAX_ADMIN_LIST, MAX_AGE, MAX_BEACON_BLOB, MAX_TEAM_ADMINS, MAX_TEAM_BATCH, MAX_TEAM_DOC, MAX_TEAM_SIG, MAX_UNITS,
-    SEQ_MAX,
+    MAX_ACCOUNTS, MAX_ADMIN_LIST, MAX_AGE, MAX_BEACON_BLOB, MAX_TEAM_ADMINS, MAX_TEAM_BATCH, MAX_TEAM_DOC, MAX_TEAM_ENTRIES,
+    MAX_TEAM_SIG, MAX_UNITS, SEQ_MAX,
 };
 use crate::py::obj::{Dict, List, V};
 use crate::py::re::Re;
@@ -192,6 +192,11 @@ pub fn ws_ticket_re() -> &'static Re {
 /// 匹配的：先看是不是 UTF-8（不是就一定对不上：里面全是 ASCII），再拿它查
 pub fn relay_line() -> &'static Re {
     re!(r"^CCA-RELAY/1 (host|view|join|listen) ([0-9a-f]{32}) ([0-9a-f]{16}) ([A-Za-z0-9_-]{43})$")
+}
+
+/// 入口对数据端口说的那一行（entry.rs）：种类、入口的编号、设备的地址、时间、随机数、签名
+pub fn entry_line() -> &'static Re {
+    re!(r"^CCA-ENTRY/1 (pipe|ping) ([0-9a-f]{16}) ([0-9A-Fa-f:.]{2,45}) ([0-9]{1,12}) ([0-9a-f]{16}) ([A-Za-z0-9_-]{86})$")
 }
 
 /// index.html 的标题，换成带 Team 名字的（只换头一个）（Py:1608）
@@ -528,6 +533,41 @@ pub fn parse_admins(list: &V, sig: &V, root_blob: &[u8], tid: &str) -> Option<Ad
         keys.push((fp, format!("ssh-ed25519 {b64}")));
     }
     Some(Admins { list: list.to_string(), sig: sig.to_string(), epoch, keys })
+}
+
+/// 登记了的一个入口（entry.rs）
+#[derive(Clone, Debug, PartialEq)]
+pub struct EntryKey {
+    /// 入口的公钥：Ed25519 的 32 个字节，base64
+    pub key: String,
+    /// 管理员给它起的名字（多半是它的地址）
+    pub name: String,
+}
+
+impl EntryKey {
+    pub fn to_v(&self) -> V {
+        V::Dict(crate::dict! { "key" => &self.key, "name" => &self.name })
+    }
+}
+
+/// 入口的名单 `[{"key": 公钥, "name": 名字}…]`：最多 `MAX_TEAM_ENTRIES` 个，公钥是 32 个字节的 base64、不重复，名字和设备的名字
+/// 一样的规矩。样子不对是 None
+pub fn parse_entries(list: &V) -> Option<Vec<EntryKey>> {
+    let items = list.as_list()?.items();
+    if items.len() > MAX_TEAM_ENTRIES {
+        return None;
+    }
+    let mut out: Vec<EntryKey> = Vec::new();
+    for item in items {
+        let d = item.as_dict()?;
+        let key = d.str("key").filter(|k| super::entry::key_bytes(k).is_some())?;
+        let name = d.str("name").filter(|n| name_text_ok(n))?;
+        if out.iter().any(|e| *e.key == *key) {
+            return None;
+        }
+        out.push(EntryKey { key: key.to_string(), name: name.to_string() });
+    }
+    Some(out)
 }
 
 #[cfg(test)]

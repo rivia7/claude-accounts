@@ -14,6 +14,9 @@
 //!   （Py:2053-2057），连接交给 WebSocket 的泵（`ws::pump`：这个线程接着搬，中转那一头经 `relay::Handle::adopt` 交给中转的
 //!   线程）；不管怎么结束，网页端的那个名额都要还（`Web::free`）
 //!
+//! - 入口转来的连接（entry.rs）：设备连不上这个端口时经入口连到数据端口上，数据端口的那条线程认过入口以后把连接交到这里
+//!   （`Front::accept_via`）。和这个端口上接进来的一样处理，名额、限流照入口报的设备的地址算
+//!
 //! 和 Python 不一样的：回复是一次写出去的（Python 是头和正文各写一次）；连接到了期限就不再处理（Python 把连接断掉以后，读到一半
 //! 的请求还会被当成一个请求处理一下，回不出去，日志里多一句 Broken pipe）；TLS 的连接关之前说一声 close_notify（Python 不说）。
 
@@ -112,7 +115,11 @@ enum Next {
 
 /// 在 l 上一直接连接（不返回）。tls：这个监听说的是什么；proxied：是不是在代理后面；ctx：两个监听共用的那一份
 pub fn serve(l: TcpListener, tls: Tls, proxied: bool, ctx: Arc<Ctx>) -> ! {
-    let front = Front::new(tls, proxied, ctx);
+    serve_front(l, &Front::new(tls, proxied, ctx))
+}
+
+/// 在 l 上一直接连接，交给 front（不返回）
+pub fn serve_front(l: TcpListener, front: &Arc<Front>) -> ! {
     loop {
         match l.accept() {
             Ok((sock, peer)) => front.accept(sock, peer),
@@ -136,8 +143,18 @@ impl Front {
 
     /// 接进来一个连接：有名额就起一个线程处理它，没有就直接断开，不排队（Py:2078-2086）
     pub fn accept(self: &Arc<Front>, sock: TcpStream, peer: SocketAddr) {
+        // 听 IPv6 时连过来的 IPv4 地址（::ffff:a.b.c.d）照 IPv4 的算
+        self.admit(sock, peer.ip().to_canonical(), Vec::new());
+    }
+
+    /// 入口转来的连接（数据端口的那条线程验过入口的签名了）：peer 是入口报的设备的地址，early 是已经从这条连接上读到的字节
+    /// （TLS 握手的开头）。别的和这个端口上接进来的一样
+    pub fn accept_via(self: &Arc<Front>, sock: TcpStream, peer: IpAddr, early: Vec<u8>) {
+        self.admit(sock, peer.to_canonical(), early);
+    }
+
+    fn admit(self: &Arc<Front>, sock: TcpStream, peer: IpAddr, early: Vec<u8>) {
         let accepted = Instant::now();
-        let peer = peer.ip().to_canonical(); // 听 IPv6 时连过来的 IPv4 地址（::ffff:a.b.c.d）照 IPv4 的算
         let ip = peer.to_string();
         if !lock(&self.slots).take(&ip, self.proxied) {
             let _ = sock.shutdown(Shutdown::Write);
@@ -146,7 +163,7 @@ impl Front {
         let (me, key) = (Arc::clone(self), ip.clone());
         let spawned = thread::Builder::new().name("conn".into()).spawn(move || {
             let slot = Slot { slots: &me.slots, ip: &key };
-            me.connection(sock, peer, slot, accepted);
+            me.connection(sock, peer, slot, accepted, early);
         });
         if let Err(e) = spawned {
             // 线程起不来（sock 跟着没起成的线程一起关掉了）：名额还回去，说一句
@@ -155,12 +172,13 @@ impl Front {
         }
     }
 
-    /// 处理一条连接（在它自己的线程里）：握手、读一个请求、回、关（Py:2098-2129）。accepted 是接进来的时间：期限从它算起
-    fn connection(&self, sock: TcpStream, peer: IpAddr, slot: Slot<'_>, accepted: Instant) {
+    /// 处理一条连接（在它自己的线程里）：握手、读一个请求、回、关（Py:2098-2129）。accepted 是接进来的时间：期限从它算起；
+    /// early 是已经从这条连接上读到的字节（入口转来的才有）
+    fn connection(&self, sock: TcpStream, peer: IpAddr, slot: Slot<'_>, accepted: Instant, early: Vec<u8>) {
         // 关掉 Nagle：网页端的远程会话经这条连接（WebSocket）收发一小段一小段的按键、输出，不等前一段的确认（数据端口、中转都关了）
         let _ = sock.set_nodelay(true);
         let _ = sock.set_nonblocking(false); // 有的系统上接进来的连接跟着监听的那个算不算阻塞的
-        let stream = DeadlineStream::new(sock, Some(accepted + self.timing.deadline), self.timing.handshake);
+        let stream = DeadlineStream::new(sock, Some(accepted + self.timing.deadline), self.timing.handshake).with_early(early);
         let config = match &self.tls {
             Tls::Plain => None,
             Tls::Fixed(config) => Some(Arc::clone(config)),

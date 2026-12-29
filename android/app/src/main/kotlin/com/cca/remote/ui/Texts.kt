@@ -8,6 +8,7 @@ import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.RemoteSession
+import com.cca.remote.kit.ServerPaths
 import com.cca.remote.kit.SessionInfo
 import com.cca.remote.kit.SwarmRoute
 import com.cca.remote.kit.SwarmRouteChoice
@@ -87,6 +88,9 @@ object Texts {
         if (st.manage) parts += "可以远程管理"
         return if (parts.isEmpty()) null else parts.joinToString(" · ")
     }
+
+    /** 配对过的电脑那一行下面：这台手机现在经服务器的哪个入口连它（请求走的那个，还没记过就看远程会话的连接走的）；直接连着的不说 */
+    fun peerEntry(p: ServerPaths?): String? = (p?.api ?: p?.relay)?.let { "这台手机现在经入口 $it 连接服务器" }
 
     /** 这个 App 有新版本（会话列表上面的提示条；AppState.appUpdate：配对的电脑上的 cca 说的） */
     fun appUpdate(v: String): String = "App 有新版本 $v"

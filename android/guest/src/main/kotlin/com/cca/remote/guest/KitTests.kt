@@ -11,6 +11,7 @@ import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.Frame
 import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.HostStatus
+import com.cca.remote.kit.HostTeam
 import com.cca.remote.kit.Identity
 import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.Json
@@ -26,9 +27,14 @@ import com.cca.remote.kit.Note
 import com.cca.remote.kit.NoteBudget
 import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.Peer
+import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RenameResult
+import com.cca.remote.kit.Requester
 import com.cca.remote.kit.ReviewerKnob
+import com.cca.remote.kit.RouteRec
+import com.cca.remote.kit.Routes
 import com.cca.remote.kit.SerialQueue
+import com.cca.remote.kit.ServerNet
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
 import com.cca.remote.kit.SessionOrder
@@ -65,8 +71,16 @@ import com.cca.remote.kit.relayLine
 import com.cca.remote.kit.u32be
 import com.cca.remote.kit.unhex
 import com.cca.remote.kit.utf8
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /** 配对时这一份封的配对消息里的设备名（tests/android_kit.rs 的 Phone.name 是同一个） */
 const val PHONE_NAME = "我的 Android 手机"
@@ -348,7 +362,8 @@ fun kitTests(input: File, output: File): Int {
         val inv = PairInvite.parse(l["link"] as? String ?: "")
         check(
             inv?.server?.url == l["url"] as? String && inv?.server?.pins == jsonStrings(l["pins"]) && inv?.let { codeText(it.code) } == l["code"] as? String &&
-                inv?.machine == l["name"] as? String && inv?.team == l["team"] as? String,
+                inv?.machine == l["name"] as? String && inv?.team == l["team"] as? String &&
+                inv?.entries == (jsonStrings(l["entries"]) ?: emptyList<String>()),
             "链接 ${l["link"] ?: ""}",
         )
     }
@@ -800,9 +815,312 @@ fun kitTests(input: File, output: File): Int {
     perMachineChecks()
     scrollChecks()
     riskChecks(macc, macc2)
+    // 入口（Route.kt）、请求和数据端口换地址
+    entryChecks(v)
 
     put("通过 ${passed}，失败 ${failed}")
     return if (failed == 0) 0 else 1
+}
+
+// ---- 测试里的小服务器（请求、数据端口换地址的那几项用）
+
+/** 在 127.0.0.1 上听一个随便挑的端口，每进来一条连接就在另一条线上交给 serve（读、写、关都是它的事） */
+private class MiniServer(private val serve: (Socket) -> Unit) {
+    private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+    private val count = AtomicInteger(0)
+
+    val port: Int get() = server.localPort
+
+    /** 进来过几条连接 */
+    val hits: Int get() = count.get()
+
+    init {
+        Thread({
+            while (true) {
+                val s = try {
+                    server.accept()
+                } catch (e: IOException) {
+                    break
+                }
+                count.incrementAndGet()
+                Thread({ runCatching { serve(s) } }, "kit-tests.conn").apply { isDaemon = true }.start()
+            }
+        }, "kit-tests.accept").apply { isDaemon = true }.start()
+    }
+}
+
+/** 一个没人听的端口（连它马上就是连不上） */
+private fun closedPort(): Int = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+
+/** 一条连接上读到换行为止的一行（不带换行）；对面关了、太长了就是读到的那些 */
+private fun sockLine(s: Socket): String {
+    val out = ByteArrayOutputStream()
+    val input = s.getInputStream()
+    while (out.size() < 4096) {
+        val c = try {
+            input.read()
+        } catch (e: IOException) {
+            -1
+        }
+        if (c < 0 || c == 10) break
+        out.write(c)
+    }
+    return String(out.toByteArray(), Charsets.UTF_8)
+}
+
+/** 读完一个 HTTP 请求（头，加上 Content-Length 那么长的内容） */
+private fun sockRequest(s: Socket) {
+    val input = s.getInputStream()
+    val head = ByteArrayOutputStream()
+    var tail = 0 // 最后读到的四个字节
+    while (head.size() < 65536 && tail != 0x0D0A0D0A) {
+        val c = input.read()
+        if (c < 0) break
+        head.write(c)
+        tail = (tail shl 8) or c
+    }
+    val lines = String(head.toByteArray(), Charsets.ISO_8859_1).lowercase().split("\r\n")
+    var left = lines.firstOrNull { it.startsWith("content-length:") }?.substring(15)?.trim()?.toIntOrNull() ?: 0
+    val buf = ByteArray(4096)
+    while (left > 0) {
+        val n = input.read(buf, 0, minOf(left, buf.size))
+        if (n <= 0) break
+        left -= n
+    }
+}
+
+private fun sockSay(s: Socket, text: String) {
+    runCatching {
+        val out = s.getOutputStream()
+        out.write(utf8(text))
+        out.flush()
+    }
+}
+
+/** 回一个 200，内容是这段 JSON */
+private fun sockHTTP(s: Socket, json: String) {
+    sockSay(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + utf8(json).size + "\r\nConnection: close\r\n\r\n" + json)
+}
+
+/** 像数据端口那样：读开场白、记下来，回 reply 给的那一行，过一会儿断开 */
+private fun relayish(s: Socket, heard: MutableList<String>, reply: (String) -> String) {
+    val line = sockLine(s)
+    heard.add(line)
+    sockSay(s, reply(line))
+    Thread.sleep(400)
+    s.close()
+}
+
+/** 开场白里的随机数（CCA-RELAY/1 view 票据 随机数 证明） */
+private fun relayNonce(line: String): String = line.split(" ").filter { it.isNotEmpty() }.getOrNull(3) ?: ""
+
+/** 入口（Route.kt）、请求和数据端口换地址：和 Swift 的 KitTests 最后那几段一项对一项 */
+private fun entryChecks(v: Map<String, Any?>) {
+    // ---- 服务器有几个地址时的先后和记性。和 cca 的 cli/src/cmd/team/route.rs 的测试是同一组数
+    val a = "https://a.example.com:18443"
+    val b = "https://b.example.com:18445"
+    val c = "https://192.0.2.10:18445"
+    val all = listOf(a, b, c)
+
+    fun rec(url: String, vararg down: Triple<String, Long, Long>): RouteRec =
+        RouteRec(url, 5L, down.associate { it.first to RouteRec.Down(it.second, it.third) })
+    val hp = Routes.hostPort("https://[2001:db8::1]:443/")
+    val odd = listOf(
+        "", "b.example.com", "b.example.com:0", "b.example.com:65536", "b.example.com:123456", "b example.com:1", "-b.example.com:1",
+        "b.example.com-:1", "[::1:443", "[zz::1]:443", "https://b.example.com:1", "b.example.com:1/", "例.example.com:1",
+        "a".repeat(76) + ":1234",
+    )
+    val many = (0..Routes.altMax).map { "192.0.2.$it:18445" }
+    check(
+        Routes.entryURL("b.example.com:18445") == b && Routes.entryURL("[2001:db8::1]:443") == "https://[2001:db8::1]:443" &&
+            Routes.entryURL("192.0.2.10:00443") == "https://192.0.2.10:443" && odd.all { Routes.entryURL(it) == null } &&
+            Routes.hostPort(b) == ("b.example.com" to 18445) && hp == ("2001:db8::1" to 443) &&
+            Routes.hostPort("https://b.example.com") == null && Routes.hostPort("https://b.example.com:0") == null &&
+            Routes.hostPort("http://b.example.com:18445") == null && Routes.entryText("$b/") == "b.example.com:18445" &&
+            listOf(1L, 2L, 3L, 6L, 7L, 60L).map { Routes.rest(it) } == listOf(1800L, 3600L, 7200L, 57600L, 86400L, 86400L) &&
+            Routes.entryURLs(listOf("b.example.com:18445", "a.example.com:18443", "nope", "b.example.com:18445", "192.0.2.10:18445"), a) ==
+            listOf(b, c) &&
+            Routes.entryURLs(many, a).size == Routes.altMax,
+        "入口的地址：主机:端口 的样子（和 cca 认的一样）、歇多久、重复的和服务器自己的不要、最多 8 个",
+    )
+    // 机器 1 连不上服务器 A、连得上入口 B：先试 A（没通）、B 通了；以后先走 B，A 歇够了再试一次，还不通就歇得更久
+    val fresh = RouteRec()
+    val r1 = Routes.settled(all, fresh, b, listOf(a), 100L)
+    val r2 = r1?.let { Routes.settled(all, it, b, listOf(a), 1900L) }
+    val r3 = r2?.let { Routes.settled(all, it, a, emptyList(), 6000L) }
+    check(
+        Routes.order(all, fresh, 100L) == all && r1 == RouteRec(b, 100L, mapOf(a to RouteRec.Down(1L, 100L))) &&
+            r1?.let { Routes.order(all, it, 200L) } == listOf(b, c, a) && r1?.let { Routes.settled(all, it, b, emptyList(), 200L) } == null &&
+            r1?.let { Routes.order(all, it, 100L + 1799L) } == listOf(b, c, a) && r1?.let { Routes.order(all, it, 100L + 1800L) } == listOf(a, b, c) &&
+            r2 == RouteRec(b, 100L, mapOf(a to RouteRec.Down(2L, 1900L))) &&
+            r2?.let { Routes.order(all, it, 1900L + 3599L) } == listOf(b, c, a) && r2?.let { Routes.order(all, it, 1900L + 3600L) } == listOf(a, b, c) &&
+            r3 == RouteRec(a, 6000L) && r3?.let { Routes.order(all, it, 6001L) } == all,
+        "先后跟着通的那个走：连不上的歇 30 分钟、再不通加倍，歇够了先试服务器自己的地址，它通了就回到直连",
+    )
+    // 一个都不通（断网）：全试一遍，各记一次；还歇着时再试不重复记；网好了上次通的那个先
+    val r = rec(b, Triple(a, 3L, 1000L))
+    val off = Routes.settled(all, r, null, listOf(b, c, a), 1100L)
+    check(
+        Routes.order(all, r, 1100L) == listOf(b, c, a) && off == rec(b, Triple(a, 3L, 1000L), Triple(b, 1L, 1100L), Triple(c, 1L, 1100L)) &&
+            off?.let { Routes.order(all, it, 1200L) } == listOf(b, a, c) &&
+            off?.let { Routes.settled(all, it, null, listOf(b, a, c), 1200L) } == null &&
+            off?.let { Routes.settled(all, it, b, emptyList(), 1300L) } == rec(b, Triple(a, 3L, 1000L), Triple(c, 1L, 1100L)) &&
+            off?.let { Routes.order(all, it, 10L) } == listOf(a, b, c),
+        "一个都不通：各记一次，还歇着时再试不重复记，都歇着时上次通的先；钟被往回拨了的不算歇着",
+    )
+    // 地址换了（管理员去掉了一个入口、服务器搬了）：不在名单里的记录清掉，上次通的不在了就照名单的先后
+    val old = rec(b, Triple(a, 1L, 100L), Triple(c, 2L, 100L))
+    val o2 = Routes.settled(listOf(a, c), old, c, emptyList(), 200L)
+    check(
+        Routes.order(listOf(a, c), old, 200L) == listOf(a, c) && o2 == RouteRec(c, 200L, mapOf(a to RouteRec.Down(1L, 100L))) &&
+            o2?.let { Routes.settled(listOf(a, c), it, b, listOf(b), 300L) } == null &&
+            o2?.let { Routes.order(emptyList(), it, 300L) } == emptyList<String>(),
+        "地址换了：不在名单里的记录清掉、通了没通都不记，上次通的不在了照名单的先后",
+    )
+    // 存着的那一份：入口和两条路各记各的；坏了的当没记过
+    val net = ServerNet(listOf(b, c), RouteRec(b, 100L, mapOf(a to RouteRec.Down(1L, 100L))), RouteRec(c, 7L))
+    val stored = """{"v":1,"alt":["https://b.example.com:18445","http://x.example.com:1","https://b.example.com:18445",7,"https://c.example.com"],""" +
+        """"api":{"url":"u","at":"x","down":{"a":{"n":0,"at":1},"b":{"n":2,"at":9},"c":7}},"relay":[]}"""
+    val read = ServerNet.of(utf8(stored))
+    check(
+        ServerNet.of(net.data) == net && !net.isEmpty && ServerNet.of(null).isEmpty && ServerNet.of(utf8("{")).isEmpty &&
+            ServerNet.of(utf8("""{"v":2,"alt":["https://b.example.com:18445"]}""")).isEmpty &&
+            read.alt == listOf(b) && read.api == RouteRec("u", 0L, mapOf("b" to RouteRec.Down(2L, 9L))) && read.relay == RouteRec(),
+        "存着的入口和先后：写出去读回来一样；坏了的、别的版本的当没记过，样子不对的地址、记录不要",
+    )
+
+    // Team 的 entries、via（status.rs 的 team_of）
+    fun team(e: Any?, via: Any?): HostTeam? {
+        val j = HashMap<String, Any?>()
+        j["name"] = "T"
+        j["role"] = "member"
+        j["state"] = "ok"
+        if (e != null) j["entries"] = e
+        if (via != null) j["via"] = via
+        return HostTeam.fromJson(j)
+    }
+    val t = team(listOf("a.example.com:18445", " a.example.com:18445 ", "b.example.com:1\u0007", 5L, ""), "b.example.com:1")
+    check(
+        t?.entries == listOf("a.example.com:18445", "b.example.com:1") && t?.via == "b.example.com:1" &&
+            team(listOf("a.example.com:18445"), "c.example.com:1")?.via == null &&
+            team(emptyList<Any?>(), "a.example.com:1")?.let { it.entries == emptyList<String>() && it.via == null } == true &&
+            team(null, "a.example.com:18445")?.let { it.entries == null && it.via == null } == true &&
+            team("a.example.com:1", null)?.entries == null &&
+            team((1..12).map { "192.0.2.$it:18445" }, null)?.entries?.size == 8,
+        "Team 的 entries、via：清理过、不重复、最多 8 个；via 不在入口里的不算；没有 entries（用不了入口、旧版的宿主）是 nil",
+    )
+
+    // ---- 请求换地址（Requester.post，和 cca 的 hub_curl 一个规矩）：只有确实没发出去的才换下一个地址
+    val server = ServerRef.of("https://127.0.0.1:9", emptyList())
+    val me = Identity.of(Identity.generate())
+    if (server != null && me != null) {
+        val ok = MiniServer { s ->
+            sockRequest(s)
+            sockHTTP(s, """{"ok":true,"who":"ok"}""")
+            s.close()
+        }
+        // 收下了请求、过一阵才回话（服务器替 pair_get 等着的时候就是这样）
+        val slow = MiniServer { s ->
+            sockRequest(s)
+            Thread.sleep(1500)
+            sockHTTP(s, """{"ok":true,"who":"slow"}""")
+            s.close()
+        }
+        // 收下了请求、不回话就断了
+        val drop = MiniServer { s ->
+            sockRequest(s)
+            s.close()
+        }
+        // 接了不说话：TLS 的握手完不成
+        val stall = MiniServer { s ->
+            Thread.sleep(4000)
+            s.close()
+        }
+        val settledTo = AtomicReference<Pair<String?, List<String>>?>(null)
+
+        // 照这个先后发一个请求：说了什么、用了几秒
+        fun ask(order: List<String>): Pair<String, Double> {
+            val req = Requester(server, me, Requester.Book(order = { order }, settle = { good, failed -> settledTo.set(good to failed) }))
+            req.connectWait = 0.5
+            req.plain = true
+            val began = monotonic()
+            val said = try {
+                "who " + (req.post("ping", emptyMap())["who"] as? String ?: "")
+            } catch (e: Exception) {
+                "fail " + ((e as? RemoteFailure)?.code ?: "error")
+            }
+            return said to monotonic() - began
+        }
+
+        fun at(scheme: String, port: Int): String = "$scheme://127.0.0.1:$port"
+        val dead = at("https", closedPort())
+        val hung = at("https", stall.port)
+        val good = at("http", ok.port)
+        val q1 = ask(listOf(dead, hung, good))
+        check(
+            q1.first == "who ok" && q1.second < 3.5 && ok.hits == 1 && settledTo.get() == (good to listOf(dead, hung)),
+            "请求换地址：连不上的、握手完不成的（连接的那一段等到点就换）不算发出去了，换下一个；通了的、没通的都记下：$q1 ${settledTo.get()}",
+        )
+        val late = at("http", slow.port)
+        val q2 = ask(listOf(late, good))
+        check(
+            q2.first == "who slow" && q2.second > 1.2 && ok.hits == 1 && slow.hits == 1 && settledTo.get() == (late to emptyList<String>()),
+            "请求发出去了、回话来得慢：等它，不换地址重发（连接的那一段到点了也不叫停）：$q2 ${settledTo.get()}",
+        )
+        val q3 = ask(listOf(at("http", drop.port), good))
+        check(
+            q3.first == "fail unreachable" && ok.hits == 1 && settledTo.get() == (null to emptyList<String>()),
+            "请求发出去了、没等到回话：说不准服务器收没收到，不换地址重发：$q3 ${settledTo.get()}",
+        )
+    }
+
+    // ---- 数据端口换地址（Link，和 cca 的 dial 一个规矩）：没到中转的换下一个，中转回了话就是结果
+    jsonObject(v["chan"])?.let { ch ->
+        fun chan(): Channel? =
+            Channel.create(hx(ch["p"]), ch["pid"] as? String ?: "", ch["sid"] as? String ?: "", ch["fph"] as? String ?: "", ch["fpv"] as? String ?: "")
+        val tid = "0123456789abcdef".repeat(2)
+        val tkey = ByteArray(32) { 7 }
+        val heard: MutableList<String> = Collections.synchronizedList(ArrayList<String>()) // 各个地址听到的开场白
+        val good = MiniServer { s -> relayish(s, heard) { relayLine(tid, tkey, relayNonce(it)).second + "\n" } }
+        val entryish = MiniServer { s -> relayish(s, heard) { "CCA-ENTRY/1 ERR unknown\n" } }
+        val hangup = MiniServer { s -> s.close() }
+        val nohost = MiniServer { s -> relayish(s, heard) { "CCA-RELAY/1 ERR nohost\n" } }
+
+        fun target(port: Int, url: String): Link.Target = Link.Target("127.0.0.1", port, url)
+        chan()?.let { far ->
+            val routedTo = AtomicReference<Pair<String?, List<String>>?>(null)
+            val l = Link(
+                listOf(target(closedPort(), "u0"), target(entryish.port, "u1"), target(hangup.port, "u2"), target(good.port, "u3")),
+                Link.Route.Relay(tid, tkey), far, 80, 24, false, null, SerialQueue("kit-tests.dial"), Link.Events(),
+                routed = { ok, failed -> routedTo.set(ok to failed) },
+            )
+            l.start()
+            val until = monotonic() + 15
+            while (routedTo.get() == null && monotonic() < until) Thread.sleep(2)
+            val nonces = synchronized(heard) { heard.toList() }.map { relayNonce(it) }
+            check(
+                routedTo.get() == ("u3" to listOf("u0", "u1", "u2")) && nonces.size == 2 && nonces.toSet().size == 2 && good.hits == 1,
+                "数据端口换地址：连不上的、对面是入口说转不了的、接了就断的换下一个（每个地址一句新的开场白），中转回了 OK 的就是它：${routedTo.get()} $nonces",
+            )
+            l.detach()
+        }
+        chan()?.let { far ->
+            val routedTo = AtomicReference<Pair<String?, List<String>>?>(null)
+            val closed = AtomicReference<String?>(null)
+            val l = Link(
+                listOf(target(nohost.port, "u0"), target(good.port, "u1")),
+                Link.Route.Relay(tid, tkey), far, 80, 24, false, null, SerialQueue("kit-tests.dial2"), Link.Events(close = { closed.set(it) }),
+                routed = { ok, failed -> routedTo.set(ok to failed) },
+            )
+            l.start()
+            val until = monotonic() + 15
+            while (closed.get() == null && monotonic() < until) Thread.sleep(2)
+            check(
+                closed.get() == "nohost" && routedTo.get() == ("u0" to emptyList<String>()) && good.hits == 1,
+                "中转回了话（宿主这会儿不在）就是结果：不换地址再试，这条路记成通的：${closed.get()} ${routedTo.get()}",
+            )
+        }
+    }
 }
 
 /** 代理中转（Relay.kt；辅助程序 ops.rs 的 Op::Relay）：和 Swift 的 KitTests 一项对一项 */

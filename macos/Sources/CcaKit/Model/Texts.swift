@@ -302,6 +302,53 @@ enum Texts {
         return parts.joined(separator: " · ")
     }
 
+    /// Team 卡片上入口的那一句（cca 给了 `entries`、有入口时才有；PROTOCOL 4.14「入口」）：有几个、这台 Mac 现在经哪条路连服务器
+    static func teamEntries(_ t: TeamEntry) -> String? {
+        guard let e = t.entries, !e.isEmpty else { return nil }
+        let n = "入口 \(e.count) 个"
+        if let v = nonEmpty(t.via) { return n + " · 这台 Mac 现在经 \(v) 连接服务器" }
+        return t.state == .ok ? n + " · 这台 Mac 现在直接连接服务器" : n
+    }
+
+    /// 一个入口那一行：地址，在不在转连接（建 Team 的设备问得到；和终端的 `cca team entry` 说的一样），这台 Mac 把它装在了哪台
+    /// （不是地址里那一台时才说）、现在是不是经它连服务器
+    static func teamEntryLine(_ e: TeamEntryPoint, now: Double) -> String {
+        var parts = [e.host]
+        switch e.state {
+        case .ok: parts.append("在转连接")
+        case .quiet: parts.append(e.seenEpoch.map { ago(now - $0) + "没连上服务器了" } ?? "有一阵没连上服务器了")
+        case .never: parts.append("服务器启动以来还没连上来过")
+        default: break
+        }
+        // 装在哪台：就是地址里的那一台时不再说一遍（这一行有「更新…」的就是这台 Mac 装的，登录哪台在它的说明里）
+        if let t = e.target, !sameMachine(t, e.host) { parts.append("经 SSH 装在 \(t)") }
+        if e.stale { parts.append("还指向原来的服务器") }
+        if e.using { parts.append("这台 Mac 现在经它连接") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// SSH 的目标（[用户@]主机）和入口的地址（主机:端口）是不是同一个主机名
+    private static func sameMachine(_ target: String, _ host: String) -> Bool {
+        let machine = target.split(separator: "@").last.map(String.init) ?? target
+        var name = host
+        if !name.hasSuffix("]"), let colon = name.lastIndex(of: ":") { name = String(name[..<colon]) }
+        name = name.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return machine.caseInsensitiveCompare(name) == .orderedSame
+    }
+
+    /// 已经不是入口、程序还留在那台机器上的那一行
+    static func teamEntryLeftover(_ l: TeamEntryLeftover) -> String {
+        "\(l.host) 已经不是入口，程序还装在 \(l.target) 上"
+    }
+
+    /// 「入口」一块下面的说明：入口是什么、设备怎么挑；不是建 Team 的设备时说在哪加
+    static func teamEntriesNote(owner: Bool, empty: Bool) -> String {
+        let what = "入口是另一台机器上只转发连接的小程序：连不上服务器、连得上它的设备经它同步配置和用量、接远程会话，它看不到内容。"
+        let pick = empty ? "" : "各台设备自己挑连得上的地址（上次连通的优先）。"
+        let stuck = "已经连不上服务器的设备收不到新的配置：在那台设备上用「更多」里的「手动添加入口地址…」。"
+        return what + pick + (owner ? stuck : "添加、去掉入口要在创建这个 Team 的设备上。" + stuck)
+    }
+
     /// Team 的「浏览器服务」那一行：给几个账号启用了、付费的什么时候到期（后面还排着别的档位时说接着用哪一档）；到期了、没激活时说要做什么
     /// （PROTOCOL 4.14 的 `browser_plan`）
     static func teamBrowser(_ p: TeamBrowserPlan?, now: Double, calendar: Calendar = .current) -> String {

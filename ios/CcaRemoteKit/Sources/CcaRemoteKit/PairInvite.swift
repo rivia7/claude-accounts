@@ -1,5 +1,5 @@
 // Mac 上「和手机配对…」那个二维码里的链接（cca remote pair --web 给的）：
-// cca-remote://pair?v=1&u=服务器的地址&p=证书公钥的指纹（0～4 个）&c=配对码&n=机器名[&t=Team 的名字]
+// cca-remote://pair?v=1&u=服务器的地址&p=证书公钥的指纹（0～4 个）&c=配对码&n=机器名[&t=Team 的名字][&a=入口]
 // 格式见 docs/dev/ios.md「二维码里的链接」，出它的是 cli/src/cmd/remote/pair.rs 的 app_link。
 import Foundation
 
@@ -37,6 +37,9 @@ public struct PairInvite: Equatable, Sendable {
     public let machine: String
     /// 配对记在哪个 Team 的服务器上（Team 的名字，给人看的；维护者的服务器没有）
     public let team: String?
+    /// 这台服务器的入口（Route.swift；https://主机:端口）：链接里的 a（主机:端口，逗号隔开的一项）。写法不对的、重复的不要，最多 8 个；
+    /// 没有指纹的服务器（照证书机构验的）没有入口。连不上服务器自己的地址时配对的请求就经它们走
+    public let entries: [String]
 
     /// 扫到的、粘贴的文字 → 配对的邀请；不是 cca 的链接、样子不对是 nil
     public init?(_ text: String) {
@@ -62,5 +65,6 @@ public struct PairInvite: Equatable, Sendable {
         self.code = code
         machine = clean(one["n"], 48)
         team = one["t"].map { clean($0, 64) }.flatMap { $0.isEmpty ? nil : $0 }
+        entries = server.pins.isEmpty ? [] : Routes.entryURLs((one["a"] ?? "").split(separator: ",").map(String.init), primary: server.url)
     }
 }

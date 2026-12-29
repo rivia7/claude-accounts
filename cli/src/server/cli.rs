@@ -26,7 +26,7 @@
 //! - 原来那个端口也可以听 IPv6 的地址（Python 的只有数据端口可以）
 //! - --web-root 没给时用编在程序里的那一份页面（Python 用程序旁边的 web/）
 
-use super::front::{self, Tls};
+use super::front::{self, Front, Tls};
 use super::limits::{Guards, Limits};
 use super::push::{self, Gateway};
 use super::remote::{Remote, Shared};
@@ -391,7 +391,7 @@ struct Probe<'a> {
 }
 
 /// `地址:端口`：照 Python 的拆法（`rpartition(':')`、主机去掉方括号、没写主机是 0.0.0.0、端口是 `int()` 认的数）
-fn addr(given: &str) -> Option<Addr> {
+pub(super) fn addr(given: &str) -> Option<Addr> {
     let (host, _, port) = text::rpartition(given, ":");
     let host = text::strip_chars(host, "[]");
     let port = u16::try_from(text::to_int(port)?).ok()?;
@@ -538,7 +538,7 @@ fn fatal(why: impl std::fmt::Display) -> Fail {
 
 /// 绑一个监听的端口（Py:2032-2035、2218-2221）：主机写的是名字就先查出地址；带冒号的当 IPv6，别的只用 IPv4 的地址
 /// （Python 的套接字是照这个定的哪一族）；排队的连接最多 64 个
-fn bind(at: &Addr) -> io::Result<TcpListener> {
+pub(super) fn bind(at: &Addr) -> io::Result<TcpListener> {
     let (host, port) = (at.0.as_str(), at.1);
     let v6 = host.contains(':');
     let mut last = io::Error::new(io::ErrorKind::AddrNotAvailable, "没有这一族的地址");
@@ -567,7 +567,7 @@ fn bind_or_die(what: &str, at: &Addr) -> R<(TcpListener, std::net::SocketAddr)> 
 }
 
 /// 实际监听的端口写到一个文件里（测试用：端口给的是 0 时等着这个文件）：先写到 `路径.tmp` 再换过去（Py:2234-2242）
-fn port_file(path: &str, port: u16) -> R<()> {
+pub(super) fn port_file(path: &str, port: u16) -> R<()> {
     let tmp = format!("{path}.tmp");
     std::fs::write(&tmp, format!("{port}\n"))
         .and_then(|()| std::fs::rename(&tmp, path))
@@ -607,7 +607,7 @@ fn banner(
 
 /// 一个连接一个文件描述符：数据端口最多 RELAY_CONN 个连接，加上前面的 HTTP、网页端的 WebSocket、文件。有的容器给的软上限只有 1024：
 /// 起来时提到硬上限（最多 NOFILE_WANT）。提不了的照旧（systemd 的 unit 写着 LimitNOFILE=4096）
-fn raise_nofile() {
+pub(super) fn raise_nofile() {
     const NOFILE_WANT: libc::rlim_t = 65536;
     // SAFETY: 只读写这个进程自己的上限，r 是有效的结构
     unsafe {
@@ -619,11 +619,15 @@ fn raise_nofile() {
     }
 }
 
-/// 照查过的参数启动，然后一直接连接（不返回）；启动不了是 Err
-fn run(p: &Plan) -> R<()> {
-    // Ctrl-C：不说话，退出码 0（Py:2260-2263）
+/// Ctrl-C：不说话，退出码 0（Py:2260-2263）
+pub(super) fn on_ctrl_c() {
     // SAFETY: quit 里只调 _exit
     unsafe { libc::signal(libc::SIGINT, quit as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+}
+
+/// 照查过的参数启动，然后一直接连接（不返回）；启动不了是 Err
+fn run(p: &Plan) -> R<()> {
+    on_ctrl_c();
     raise_nofile();
     let main_tls = match &p.pair {
         None => Tls::Plain,
@@ -646,6 +650,8 @@ fn run(p: &Plan) -> R<()> {
         rem.guests_on = r.guests;
         // 已经不在名单里的设备的配对不要了（根公钥换了、上次停着的时候名单改过）
         rem.keep_only(&store.fps(), time::time()).map_err(fatal)?;
+        // 登记了的入口（entry.rs）：数据端口照这一份认入口转来的连接
+        rem.set_entries(store.team_id(), store.entries());
         relay_said = Some((bound.port(), rem.edges()));
         let shared = Arc::new(Shared::new(rem));
         if let Some(gw) = &r.push {
@@ -696,7 +702,18 @@ fn run(p: &Plan) -> R<()> {
     if let Some(gw) = push_said {
         crate::err!("cca-presence: 推送：手机登记了的，会话里的通知转给推送网关 {gw}");
     }
-    front::serve(l, main_tls, p.proxied, ctx)
+    let front = Front::new(main_tls, p.proxied, Arc::clone(&ctx));
+    // 入口转来的、发给接口的请求：数据端口的那条线程认过入口以后交到这个端口的这一头。只有这台服务器自己做 TLS 时
+    // （在代理后面的：设备验的是代理的证书，入口转不了）
+    if let (Some(relay), true) = (&ctx.relay, p.pair.is_some()) {
+        let weak = Arc::downgrade(&front);
+        relay.set_api(Arc::new(move |sock, ip, early| {
+            if let Some(front) = weak.upgrade() {
+                front.accept_via(sock, ip, early);
+            }
+        }));
+    }
+    front::serve_front(l, &front)
 }
 
 /// `cca-core team-server …`

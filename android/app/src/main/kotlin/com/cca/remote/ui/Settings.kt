@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import com.cca.remote.BuildConfig
 import com.cca.remote.R
 import com.cca.remote.kit.Peer
+import com.cca.remote.kit.ServerPaths
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.Appearance
@@ -90,6 +91,8 @@ fun Settings(model: AppModel, pusher: Pusher, back: () -> Unit, openLicenses: ()
     DisposableEffect(Unit) { onDispose { model.finishDeviceName() } }
     val first = state.peers.firstOrNull()
     val fingerprint by produceState<String?>(null, first?.server, state.demo) { value = first?.let { model.fingerprint(it.server) } }
+    // 这台手机到各台服务器现在怎么走：有入口、经其中一个连着的，在那台电脑那一行下面说一句
+    val paths by produceState<Map<String, ServerPaths>>(emptyMap(), state.peers, state.demo) { value = model.paths(state.peers.map { it.server }) }
     Scaffold(
         containerColor = palette.grouped,
         topBar = {
@@ -164,7 +167,7 @@ fun Settings(model: AppModel, pusher: Pusher, back: () -> Unit, openLicenses: ()
                             RowDivider()
                         }
                         for (p in state.peers) {
-                            PeerRow(p, Texts.peerHost(state.listing(p)?.status)) { unpairing = p }
+                            PeerRow(p, Texts.peerHost(state.listing(p)?.status), Texts.peerEntry(paths[p.server.url])) { unpairing = p }
                             RowDivider(start = 48.dp)
                         }
                         ActionRow("和另一台电脑配对", onClick = {
@@ -309,9 +312,9 @@ private fun open(launcher: ManagedActivityResultLauncher<Intent, ActivityResult>
         false
     }
 
-/** 配对过的一台电脑：名字、什么时候配的、经哪台服务器，那台电脑上 cca 的版本和这台手机能做什么；右边「取消配对」 */
+/** 配对过的一台电脑：名字、什么时候配的、经哪台服务器（entry：这台手机现在经它的哪个入口连），那台电脑上 cca 的版本和这台手机能做什么；右边「取消配对」 */
 @Composable
-private fun PeerRow(p: Peer, host: String?, onUnpair: () -> Unit) {
+private fun PeerRow(p: Peer, host: String?, entry: String?, onUnpair: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         GlyphIcon(Glyph.Computer, tint = palette.secondary, size = 22.dp)
         Column(Modifier.weight(1f).padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -323,6 +326,8 @@ private fun PeerRow(p: Peer, host: String?, onUnpair: () -> Unit) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            // 服务器有入口、这台手机现在经其中一个连它时说一句（直接连着的不说）
+            entry?.let { Text(it, style = Type.caption, color = palette.secondary, maxLines = 2) }
             // 那台电脑上 cca 的版本（有新版本时写上）、让不让这台手机操作（旧版的 cca 不放，这一行就没有）
             host?.let { Text(it, style = Type.caption, color = palette.secondary, maxLines = 2) }
         }

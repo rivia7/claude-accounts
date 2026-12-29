@@ -2334,8 +2334,20 @@ func runGeneric() -> (hello: [String: HelloDoc], state: [String: StateDoc]) {
                           Set(raw.keys) == ["devices", "ssh", "ssh_key", "config_home", "resolver", "hub_port", "hub_token_file", "key_fingerprint", "host_fingerprint", "resolver_over_ssh", "auto"] && isPhoneKeys(raw) && isBool(raw["auto"]) && isBool(raw["resolver_over_ssh"])
                           && doc.iosLogin?.devices.keys.allSatisfy { e in doc.accountList.contains { $0.email == e } } == true)
                 }
+                if let e = doc.entries {
+                    check("\(f) entries（入口）：地址不空不重复，状态都认识，不超过上限，这台设备最多经一个走", entriesSane(e))
+                }
             }
             tolerance(TeamDevicesDoc.self, f, d) { [$0.devices.count, $0.accountList.count] }
+        case "team_entries":
+            // cca team entry <Team> ls --json（PROTOCOL 4.14「入口」）：和 team devices --json 的 entries 一个样子，外面多 team、name、role
+            if let e = try? JSONDecoder().decode(TeamEntries.self, from: d), let obj = jsonObject(d) as? [String: Any] {
+                check("\(f) version 1，有 Team 的编号，角色是认识的", (obj["version"] as? Int) == 1 && (obj["team"] as? String)?.count == 32
+                      && ["owner", "admin", "member"].contains(obj["role"] as? String ?? ""))
+                check("\(f) 入口的地址不空不重复，状态都认识，不超过上限，这台设备最多经一个走", entriesSane(e))
+            } else {
+                check("\(f) 解码了", false)
+            }
         case "team_list":
             // cca team ls --json：teams[] 和 state 的 config.teams 一个样子
             if let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any], let rows = obj["teams"] as? [[String: Any]] {
@@ -2367,6 +2379,15 @@ func runGeneric() -> (hello: [String: HelloDoc], state: [String: StateDoc]) {
         eventsTolerance(f, d)
     }
     return (hellos, states)
+}
+
+/// 入口的那一份（`team devices --json` 的 entries、`team entry ls --json`）说得通：地址不空不重复、是 https 的，状态都认识，不超过上限，
+/// 这台设备直接连着服务器时没有哪个是「经它走」，不是时正好有一个
+func entriesSane(_ e: TeamEntries) -> Bool {
+    e.list.allSatisfy { !$0.host.isEmpty && $0.url.hasPrefix("https://") && $0.state.isKnown && $0.n > 0 }
+        && Set(e.list.map(\.host)).count == e.list.count && (e.max == 0 || e.list.count <= e.max)
+        && e.list.filter(\.using).count == (e.direct ? 0 : 1)
+        && e.leftovers.allSatisfy { !$0.target.isEmpty }
 }
 
 // MARK: 枚举值都认识（防漂移：cca 加了新值而 App 的已知列表没跟上时，这里先报出来）

@@ -14,6 +14,12 @@
                 "key_fingerprint": "SHA256:7r1Zq0mVnKcXo3TtB9yLw2HsUjEaFdGpRiQxCvN5bM8",
                 "host_fingerprint": "SHA256:Qe4WkT8uYpOzA1sDfGhJ6lKxC3vBnM0rIqLw9EtXyZ2", "resolver_over_ssh": false, "auto": true},
   "nodes": ["US-A", "US-C"],
+  "entries": {"server": "team.example.com:18445", "direct": true, "max": 8,
+              "entries": [{"n": 1, "host": "entry.example.com:18445", "url": "https://entry.example.com:18445", "id": "9f3c1a7be2d40586", "state": "ok",
+                           "seen_epoch": 1794041960, "using": false, "target": "root@entry.example.com", "stale": false},
+                          {"n": 2, "host": "198.51.100.7:18446", "url": "https://198.51.100.7:18446", "id": "41d0c2e89ab7f365", "state": "quiet",
+                           "seen_epoch": 1794040500, "using": false, "target": null, "stale": false}],
+              "leftovers": [], "notes": []},
   "devices": [
     {"dev": "0a1b2c3d4e5f6071", "label": "studio-mac", "name": "studio-mac", "state": "joined", "me": true, "grants": "all",
      "seq": 4, "have": 4, "seen_age": 12.0, "expires_epoch": null, "problem": null, "role": "owner"},

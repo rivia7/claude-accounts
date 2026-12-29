@@ -47,7 +47,7 @@ pub(in crate::server) fn relay_line(role: &str, ident: &str, key: &[u8], cn: &st
 }
 
 /// 等到 f 成立（最多 10 秒）
-pub(super) fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+pub(in crate::server) fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
     let t0 = Instant::now();
     while !f() {
         assert!(t0.elapsed() < Duration::from_secs(10), "等不到：{what}");
@@ -117,7 +117,7 @@ impl Drop for Net {
 }
 
 impl Net {
-    fn new() -> Net {
+    pub(in crate::server) fn new() -> Net {
         Net::with(Limits::DEFAULT, |_| {})
     }
 
@@ -194,7 +194,7 @@ impl Net {
     }
 
     /// 连上数据端口（读写都有时限：出了错是用例失败，不是卡住）
-    pub(super) fn dial(&self) -> TcpStream {
+    pub(in crate::server) fn dial(&self) -> TcpStream {
         let s = TcpStream::connect(self.addr).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         s.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -1035,7 +1035,8 @@ fn bare() -> (Relay, Arc<Shared>, TempDir) {
     let dir = TempDir::new().unwrap();
     let sh = Arc::new(Shared::new(Remote::open(Path::new(&format!("{}/remote.json", dir.path)), 18444, None, Limits::DEFAULT)));
     let (wake_r, wake_w) = UnixStream::pair().unwrap();
-    let handle = Arc::new(Handle { adopted: Mutex::new(Vec::new()), wake_w, probe: Mutex::new(Probe::default()) });
+    let handle =
+        Arc::new(Handle { api: Mutex::new(None), adopted: Mutex::new(Vec::new()), wake_w, probe: Mutex::new(Probe::default()) });
     let relay = Relay {
         lsock: TcpListener::bind("127.0.0.1:0").unwrap(),
         handle,
@@ -1045,6 +1046,7 @@ fn bare() -> (Relay, Arc<Shared>, TempDir) {
         per_ip: HashMap::new(),
         waiting: HashMap::new(),
         listeners: HashMap::new(),
+        entry_spent: entry::Spent::new(MAX_ENTRY_NONCES),
         knobs: Knobs::DEFAULT,
         scratch: vec![0; CHUNK],
     };
@@ -1227,4 +1229,201 @@ fn a_control_connection_is_not_buffered_for() {
     assert!(relay.conns.is_empty());
     let x = lz.get().sessions.get(&hex(50)).unwrap().clone();
     assert_eq!((x.conn, x.lost), (None, Some(102.0)));
+}
+
+// ---------------------------------------------------------------- 入口转来的连接（entry.rs）
+
+const TEAM: &str = "0123456789abcdef0123456789abcdef";
+
+/// 登记这几把密钥（种子）的入口
+fn entries(sh: &Shared, seeds: &[u8]) -> Vec<entry::Key> {
+    let keys: Vec<entry::Key> = seeds.iter().map(|seed| entry::Key::from_seed(*seed)).collect();
+    let listed: Vec<wire::EntryKey> = keys.iter().map(|k| wire::EntryKey { key: k.public(), name: "入口".into() }).collect();
+    sh.lock().set_entries(TEAM, &listed);
+    keys
+}
+
+fn pipe_line(key: &entry::Key, ip: &str) -> Vec<u8> {
+    key.hello(TEAM, entry::Kind::Pipe, ip, time::time()).unwrap()
+}
+
+/// 入口说的那一行在开场白前面：验得过的，这条连接照常说开场白；问一声的回 OK；不对的各回各的原因、断开
+#[test]
+fn an_entry_line_comes_before_the_preamble() {
+    let net = Net::new();
+    let keys = entries(&net.sh, &[7, 8]);
+    let (b, c) = (&keys[0], &keys[1]);
+    // 问一声：回 OK、断开；记下这个入口刚来过
+    assert_eq!(net.say(&b.hello(TEAM, entry::Kind::Ping, "0.0.0.0", time::time()).unwrap()), b"CCA-ENTRY/1 OK\n");
+    let seen = net.sh.lock().entries_seen();
+    assert_eq!(seen.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), [b.id.as_str(), c.id.as_str()]);
+    assert!((seen[0].1 - time::time()).abs() < 60.0 && seen[1].1 == 0.0, "{seen:?}");
+    // 转来的连接：入口的那一行和设备的开场白一起到，照常进来、照常用
+    let pid = net.pair(1, 2, 1);
+    let sid = hex(50);
+    let (tid, tkey) = net.host_ticket(1, &sid, &[&pid]);
+    let (line, ok) = relay_line("host", &tid, &tkey, CN);
+    let mut host = net.dial();
+    host.write_all(&[pipe_line(b, "203.0.113.9"), line.into_bytes()].concat()).unwrap();
+    assert_eq!(read_line(&mut host), ok.as_bytes());
+    host.write_all(&frame(F_PING, b"12345678")).unwrap();
+    assert_eq!(read_ctl(&mut host), (F_PONG, b"12345678".to_vec()));
+    // 入口后面还是入口（两行，各是各的密钥），一个字节一个字节地到也行
+    let (vt, vkey) = net.view_ticket(2, &sid, &pid);
+    let (line, ok) = relay_line("view", &vt, &vkey, CN);
+    let mut view = net.dial();
+    view.set_nodelay(true).unwrap();
+    for byte in [pipe_line(b, "198.51.100.3"), pipe_line(c, "203.0.113.9"), line.into_bytes()].concat() {
+        view.write_all(&[byte]).unwrap();
+    }
+    let mut join = net.join(&mut host, &tkey, &pid);
+    assert_eq!(read_line(&mut view), ok.as_bytes());
+    view.write_all(b"keys").unwrap();
+    assert_eq!(read_n(&mut join, 4), b"keys");
+    // 名单换了：不在里面的不认了，留下的那个记着的时间不动
+    net.sh.lock().set_entries(TEAM, &[wire::EntryKey { key: b.public(), name: "入口".into() }]);
+    assert_eq!(net.say(&pipe_line(c, "203.0.113.9")), b"CCA-ENTRY/1 ERR unknown\n");
+    assert!(net.sh.lock().entries_seen()[0].1 > 0.0);
+
+    // 不对的
+    assert_eq!(net.say(&pipe_line(&entry::Key::from_seed(9), "203.0.113.9")), b"CCA-ENTRY/1 ERR unknown\n", "没登记过的密钥");
+    let other_team = b.hello(&"f".repeat(32), entry::Kind::Pipe, "203.0.113.9", time::time()).unwrap();
+    assert_eq!(net.say(&other_team), b"CCA-ENTRY/1 ERR denied\n", "给别的 Team 签的");
+    let forged = String::from_utf8(pipe_line(b, "203.0.113.9")).unwrap().replace("203.0.113.9", "203.0.113.8");
+    assert_eq!(net.say(forged.as_bytes()), b"CCA-ENTRY/1 ERR denied\n", "改过地址的");
+    for off in [-400.0, 400.0] {
+        let stale = b.hello(TEAM, entry::Kind::Pipe, "203.0.113.9", time::time() + off).unwrap();
+        assert_eq!(net.say(&stale), b"CCA-ENTRY/1 ERR clock\n");
+    }
+    let once = b.hello(TEAM, entry::Kind::Ping, "0.0.0.0", time::time()).unwrap();
+    assert_eq!(net.say(&once), b"CCA-ENTRY/1 OK\n");
+    assert_eq!(net.say(&once), b"CCA-ENTRY/1 ERR replay\n", "同一行再来一次");
+    // 经入口问一声（安装脚本装好入口以后经它自己问服务器）：转连接的那一行后面跟着问的那一行，照样回 OK；转的那个入口
+    // 服务器不认的，回的是它的原因
+    let ask = |via: &entry::Key| {
+        [pipe_line(via, "203.0.113.9"), b.hello(TEAM, entry::Kind::Ping, "0.0.0.0", time::time()).unwrap()].concat()
+    };
+    assert_eq!(net.say(&ask(b)), b"CCA-ENTRY/1 OK\n");
+    assert_eq!(net.say(&ask(&entry::Key::from_seed(9))), b"CCA-ENTRY/1 ERR unknown\n");
+    assert_eq!(net.say(b"CCA-ENTRY/1 pipe x\n"), b"CCA-ENTRY/1 ERR bad\n");
+    assert_eq!(net.say(b"CCA-ENTRY/2 pipe x\n"), b"CCA-RELAY/1 ERR bad\n", "别的版本：当成不对的开场白");
+    // 入口接得太多层
+    let hops: Vec<u8> = (0..=MAX_ENTRY_HOPS).flat_map(|_| pipe_line(b, "203.0.113.9")).collect();
+    assert_eq!(net.say(&hops), b"CCA-ENTRY/1 ERR hops\n");
+    // 发给接口的请求（TLS 的握手）：这台服务器没有处理它的那一头
+    assert_eq!(net.say(&[pipe_line(b, "203.0.113.9"), vec![0x16, 3, 1]].concat()), b"CCA-ENTRY/1 ERR noapi\n");
+    // 没经入口的 TLS 握手：照旧是不对的开场白
+    assert_eq!(net.say(&[0x16, 3, 1, b'\n']), b"CCA-RELAY/1 ERR bad\n");
+    // 网页端交过来的那种连接上说入口的话：不认
+    let (mine, theirs) = UnixStream::pair().unwrap();
+    net.handle.adopt(theirs, "198.51.100.7".to_string());
+    let mut mine = mine;
+    mine.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    mine.write_all(&pipe_line(b, "203.0.113.9")).unwrap();
+    assert_eq!(read_line(&mut mine), b"CCA-ENTRY/1 ERR bad\n");
+}
+
+impl Relay {
+    /// 收下一条真的 TCP 连接（入口的那一行只在 TCP 的连接上认）：它的编号和测试手里的那一头
+    fn plug_tcp(&mut self, now: f64) -> (u64, TcpStream) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mine = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        mine.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let (theirs, addr) = l.accept().unwrap();
+        self.admit(Sock::Tcp(theirs), addr.ip().to_string(), now);
+        (self.last_id, mine)
+    }
+}
+
+/// 入口转来的连接算在它报的设备的地址上：同一个 IP 的上限照那个地址算，入口自己的地址腾出来；开场白的时限从这一行起重新算
+#[test]
+fn an_entry_moves_the_connection_to_the_devices_address() {
+    let (mut relay, sh, _dir) = bare();
+    relay.knobs.conn_ip = 2;
+    let key = entries(&sh, &[7]).remove(0);
+    let count = |relay: &Relay, ip: &str| relay.per_ip.get(ip).copied().unwrap_or(0);
+    let (a, mut mine_a) = relay.plug_tcp(100.0);
+    assert_eq!(count(&relay, "127.0.0.1"), 1);
+    // 那一行分两次到
+    let line = pipe_line(&key, "203.0.113.9");
+    relay.received(&mut Lazy::new(&sh), a, &line[..40], 101.0).unwrap();
+    assert_eq!((relay.conns[&a].via, count(&relay, "127.0.0.1")), (0, 1));
+    relay.received(&mut Lazy::new(&sh), a, &line[40..], 103.0).unwrap();
+    let c = &relay.conns[&a];
+    assert_eq!((c.ip.as_str(), c.via, c.born, c.state), ("203.0.113.9", 1, 103.0, State::Pre));
+    assert_eq!((count(&relay, "127.0.0.1"), count(&relay, "203.0.113.9")), (0, 1));
+    // 同一个设备的地址：第二条进得来，第三条不行（入口的地址上一条都不占）
+    let (b, _mine_b) = relay.plug_tcp(100.0);
+    relay.received(&mut Lazy::new(&sh), b, &pipe_line(&key, "203.0.113.9"), 100.0).unwrap();
+    let (over, mut mine_over) = relay.plug_tcp(100.0);
+    relay.received(&mut Lazy::new(&sh), over, &pipe_line(&key, "203.0.113.9"), 100.0).unwrap();
+    assert_eq!(read_line(&mut mine_over), b"CCA-ENTRY/1 ERR busy\n");
+    assert!(closed(&mut mine_over) && !relay.conns.contains_key(&over));
+    assert_eq!((count(&relay, "127.0.0.1"), count(&relay, "203.0.113.9")), (0, 2));
+    // 别的地址照常；IPv6 写法的 IPv4 地址照 IPv4 的算
+    let (d, _mine_d) = relay.plug_tcp(100.0);
+    relay.received(&mut Lazy::new(&sh), d, &pipe_line(&key, "::ffff:203.0.113.10"), 100.0).unwrap();
+    assert_eq!((relay.conns[&d].ip.as_str(), count(&relay, "203.0.113.10")), ("203.0.113.10", 1));
+    // 开场白的时限（5 秒）从入口的那一行起算：a 是 103 秒时说的，b、d 是 100 秒
+    relay.sweep(&mut Lazy::new(&sh), 105.5);
+    assert!(relay.conns.contains_key(&a) && !relay.conns.contains_key(&b) && !relay.conns.contains_key(&d));
+    relay.sweep(&mut Lazy::new(&sh), 108.5);
+    assert_eq!(read_line(&mut mine_a), b"CCA-RELAY/1 ERR slow\n");
+    // 关掉以后名额还给设备的那个地址
+    assert!(relay.conns.is_empty() && relay.per_ip.is_empty(), "{:?}", relay.per_ip);
+}
+
+/// 记着的随机数有上限：满了以后经入口来的连接先不认（busy）；用过的那一行还是说用过了
+#[test]
+fn the_entry_nonces_are_capped() {
+    let (mut relay, sh, _dir) = bare();
+    relay.entry_spent = entry::Spent::new(2);
+    let key = entries(&sh, &[7]).remove(0);
+    let ping = || key.hello(TEAM, entry::Kind::Ping, "0.0.0.0", time::time()).unwrap();
+    let mut say = |line: &[u8]| {
+        let (id, mut mine) = relay.plug_tcp(100.0);
+        relay.received(&mut Lazy::new(&sh), id, line, 100.0).unwrap();
+        let said = read_line(&mut mine);
+        assert!(closed(&mut mine) && !relay.conns.contains_key(&id));
+        said
+    };
+    let first = ping();
+    assert_eq!(say(&first), b"CCA-ENTRY/1 OK\n");
+    assert_eq!(say(&ping()), b"CCA-ENTRY/1 OK\n");
+    assert_eq!(say(&ping()), b"CCA-ENTRY/1 ERR busy\n", "第三个：记不下了");
+    assert_eq!(say(&first), b"CCA-ENTRY/1 ERR replay\n", "用过的还是用过的");
+    assert!(relay.conns.is_empty() && relay.per_ip.is_empty());
+}
+
+/// 入口的那一行后面是 TLS 的握手：这条连接连同已经读到的字节交给处理请求的那一头，中转不再管它
+#[test]
+fn a_tls_handshake_behind_an_entry_goes_to_the_api() {
+    let (mut relay, sh, _dir) = bare();
+    let key = entries(&sh, &[7]).remove(0);
+    type Got = Arc<Mutex<Vec<(TcpStream, IpAddr, Vec<u8>)>>>;
+    let got: Got = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&got);
+    relay.handle.set_api(Arc::new(move |sock, ip, early| sink.lock().unwrap().push((sock, ip, early))));
+    // 握手的开头和那一行一起到
+    let (a, mut mine) = relay.plug_tcp(100.0);
+    relay.received(&mut Lazy::new(&sh), a, &[pipe_line(&key, "203.0.113.9"), vec![0x16, 3, 1, 2]].concat(), 100.0).unwrap();
+    assert!(relay.conns.is_empty() && relay.per_ip.is_empty());
+    // 握手晚一点才到
+    let (b, _mine_b) = relay.plug_tcp(100.0);
+    relay.received(&mut Lazy::new(&sh), b, &pipe_line(&key, "2001:db8::7"), 100.0).unwrap();
+    assert_eq!(relay.conns[&b].state, State::Pre);
+    relay.received(&mut Lazy::new(&sh), b, &[0x16], 100.0).unwrap();
+    assert!(relay.conns.is_empty() && relay.per_ip.is_empty());
+    let mut handed = got.lock().unwrap();
+    assert_eq!(handed.len(), 2);
+    assert_eq!((handed[0].1.to_string(), handed[0].2.as_slice()), ("203.0.113.9".to_string(), &[0x16u8, 3, 1, 2][..]));
+    assert_eq!((handed[1].1.to_string(), handed[1].2.as_slice()), ("2001:db8::7".to_string(), &[0x16u8][..]));
+    // 交出去的就是那条连接：那一头写的，测试手里的这一头读得到
+    handed[0].0.write_all(b"hi").unwrap();
+    assert_eq!(read_n(&mut mine, 2), b"hi");
+    // 没经入口的连接上来的 0x16 不交：等它的开场白
+    drop(handed);
+    let (c, _mine_c) = relay.plug_tcp(100.0);
+    relay.received(&mut Lazy::new(&sh), c, &[0x16, 3, 1], 100.0).unwrap();
+    assert_eq!((relay.conns[&c].state, got.lock().unwrap().len()), (State::Pre, 2));
 }

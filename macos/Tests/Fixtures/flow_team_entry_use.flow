@@ -1,0 +1,2 @@
+{"v":1,"ev":"ask","seq":1,"q":"team.entry_use","title":"手动添加入口地址","message":"这台设备连不上这个 Team 的服务器、手里的配置里又还没有入口时用：填管理员告诉你的入口地址。cca 先经它连一次服务器，连得上才记下，然后马上同步一次配置。","fields":[{"id":"url","kind":"text","label":"入口地址","default":"","value":"","error":"","hint":"https://地址:端口","optional":false}]}
+{"v":1,"ev":"result","code":"team_entry_used","message":"加上了入口 entry.example.com:18445"}

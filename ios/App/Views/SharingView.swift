@@ -152,7 +152,7 @@ private struct TeamCard: View {
     }
 }
 
-/// 一台电脑在这个 Team 里：名字和是不是管理员，状态（同步了没有）、服务器要不要更新、在里面叫什么和分给它几个账号，它上面所有账号的浏览器
+/// 一台电脑在这个 Team 里：名字和是不是管理员，状态（同步了没有）、服务器要不要更新、在里面叫什么和分给它几个账号、入口，它上面所有账号的浏览器
 /// （代理中转那一段长，排在它后面就要往下滚两屏才看得到），代理中转（Team 定了的）
 private struct MachineInTeam: View {
     let machine: TeamMachine
@@ -173,6 +173,10 @@ private struct MachineInTeam: View {
                 InfoLine(text: u, systemImage: "arrow.up.circle", tint: .orange)
             }
             InfoLine(text: Texts.teamSummary(t, host: false), systemImage: "person.crop.circle")
+            if let entries = Texts.teamEntries(t) {
+                // 入口（服务器之外的地址）：有几个、这台电脑现在经哪条路连服务器
+                InfoLine(text: entries, systemImage: "arrow.triangle.branch")
+            }
             MachineBrowsers(peer: machine.peer)
             if !machine.relays.isEmpty { RelaySection(peer: machine.peer, relays: machine.relays, explained: explainsRelay) }
         }

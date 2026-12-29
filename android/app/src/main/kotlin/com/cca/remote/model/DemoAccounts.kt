@@ -58,6 +58,7 @@ object DemoAccounts {
         )
         val doc = linkedMapOf<String, Any?>("v" to 1, "machine" to machine, "accounts" to accounts, "at" to now - 180)
         val host = "team.example.com:18445"
+        val entry = "entry.example.com:18445"
         if (first) {
             // 这台电脑在设备列表里的编号、它自己认不出是哪个账号的用量（「无法识别账号」那一组；unattributed 是它近 30 天的）
             val o = orphan(now, "studio-mac")
@@ -65,9 +66,10 @@ object DemoAccounts {
                 "prices_date" to "2026-11-01", "updated" to roundAway(now - 240), "unattributed" to ((o["sum"] as? List<*>)?.lastOrNull() ?: 0),
                 "me" to STUDIO, "orphan" to o, "removed" to removed(now), "sessions" to sessions(pid, now), "sessions_by_usd" to sessionsByUSD(pid, now),
             )
+            // Team 有一个入口：这台直接连着服务器，另一台经入口连
             doc["team"] = mapOf(
                 "name" to "示例 Team", "role" to "admin", "state" to "ok", "seq" to 12, "accounts" to 3, "device" to "studio-mac", "host" to host,
-                "joined" to roundAway(now - 40 * 86400), "plan" to plan(now),
+                "joined" to roundAway(now - 40 * 86400), "plan" to plan(now), "entries" to listOf(entry),
             )
             // 电脑上 cca 的版本、「远程会话」的开关开着、这台手机能操作、能远程管理
             doc["cca"] = "3.8.1"
@@ -106,7 +108,7 @@ object DemoAccounts {
             )
             doc["team"] = mapOf(
                 "name" to "示例 Team", "role" to "member", "state" to "pending", "seq" to 11, "accounts" to 3, "device" to "macbook-air",
-                "host" to host, "joined" to roundAway(now - 9 * 86400), "plan" to plan(now),
+                "host" to host, "joined" to roundAway(now - 9 * 86400), "plan" to plan(now), "entries" to listOf(entry), "via" to entry,
             )
             // 旧一点的 cca（有新版本：总览上一条提示）；「远程会话」的开关关着（之前起的会话照样接得上）；共享设置里有一项会盖掉账号的
             // 接口、后台刷新 ChatGPT 的用量失败了（各在那个工具的总览上一条提示）

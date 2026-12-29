@@ -11,6 +11,14 @@
 #       装在 /opt/<服务名>，端口没写时从 18445 起找一个空着的——所以一台服务器上能装几个 Team，互不相干。装好了打出管理员接上它的那一行
 #       （cca team attach …）。再运行（带 --team-root，或者 --dir 那个目录）是更新：数据、证书、端口都不变
 #   sudo sh cca-hub-install.sh --uninstall --dir 目录    停掉、删掉那一个 Team 的（连同数据）
+#   sudo sh cca-hub-install.sh --team-root 'ssh-ed25519 AAAA…' --entry-to 服务器:数据端口 [--host 公网地址] [--port 端口]
+#                              [--docker | --systemd] [--dir 目录]
+#       不装同步服务器，装这个 Team 的一个入口（cca-core team-entry，docs/dev/team.md「入口」）：有的设备连不上 Team 的服务器、却连得上
+#       这台机器时，它们改连这台机器，入口把连接原样转到 Team 的服务器的数据端口上（--entry-to：这台机器要连得上它）。入口手里只有它
+#       自己的一把密钥（data/entry.key，在这台机器上生成、不离开它）：设备、配置、证书都还在 Team 的服务器上，经它过的是密文。服务名
+#       cca-entry-<Team 编号的前 8 位>，装在 /opt/<服务名>，端口没写时从 18445 起找一个空着的。装好了打出管理员登记它的那一行
+#       （cca team entry … attach）：登记以前服务器不认它转来的连接。再运行（带 --team-root 和 --entry，或者 --dir 那个目录）是更新：
+#       密钥、端口、转到哪里都不变；卸载是 --uninstall --dir 目录
 #
 # 同时给这个 Team 的远程会话（cca remote，docs/dev/remote.md）做中转：另开一个数据端口（普通的 TCP，上面是两台设备之间端到端加密的内容），
 # 没写时从 HTTPS 那个端口的下一个起找一个空着的；--relay-port 端口 指定，--no-relay 不开。
@@ -55,6 +63,9 @@ TEAMROOT=${CCA_HUB_TEAM_ROOT:-}
 HOSTHINT=${CCA_HUB_HOST_HINT:-}
 DIRSET=""                  # 命令里写了 --dir
 NAME=""                    # Team 的名字（--name；cca team deploy 放进的）：写进 app/name，网页的标题、手机主屏幕上的名字用它
+# 装的是这个 Team 的入口，不是同步服务器（--entry-to 主机:端口：把连接转到 Team 的服务器的数据端口；--entry：照上次的更新、卸载）
+ENTRY="" ENTRYTO=""
+EKEY="" ECHECK=""          # 入口的公钥（要登记到 Team 的服务器上的那一行）；问服务器认不认这个入口的结果（ok | unknown）
 CUID=10001                 # 容器里运行服务端、证书助手的用户（compose.yaml 的 user）
 DEF_PORT=18445
 # 这台服务器上几个 Team 共用的证书助手：服务名（systemd 的服务名和系统用户、Docker 的容器名和 compose 的项目名）、目录（固定的：
@@ -92,6 +103,8 @@ usage() {
 用法: sudo sh cca-hub-install.sh --team-root 'ssh-ed25519 AAAA…' [--host 公网地址] [--port 端口] [--relay-port 端口 | --no-relay]
                                  [--web-port 端口 | --no-web] [--push 网关 --push-pin 公钥 | --no-push] [--docker | --systemd]
                                  [--dir 目录] [--name Team的名字]
+      sudo sh cca-hub-install.sh --team-root 'ssh-ed25519 AAAA…' --entry-to 服务器:数据端口 [--host 公网地址] [--port 端口]
+                                 [--docker | --systemd] [--dir 目录]      装这个 Team 的一个入口（把连接转到 Team 的服务器）
       sudo sh cca-hub-install.sh --dir 目录 [选项…]      更新装在这个目录里的那一个
       sudo sh cca-hub-install.sh --uninstall --dir 目录
 EOF
@@ -142,10 +155,10 @@ port_busy() {   # 有程序在这个 TCP 端口上监听（ss、netstat 都没�
 	elif command -v netstat >/dev/null 2>&1; then netstat -ltn 2>/dev/null
 	fi | awk '{ print $4 }' | grep -Eq "[:.]$1\$"
 }
-port_taken() {   # 自动挑端口时：有程序在听，或者这台服务器上别的同步服务器（默认目录里的）记着用它（没有 ss、netstat 时只看得到这个）
+port_taken() {   # 自动挑端口时：有程序在听，或者这台服务器上别的同步服务器、入口（默认目录里的）记着用它（没有 ss、netstat 时只看得到这个）
 	port_busy "$1" && return 0
 	# 先接起来再找：有的文件不在时 grep 的退出码是 2（找到了也是），接起来就只看找没找到
-	cat "$ROOT"/opt/cca-team-*/.env "$ROOT/opt/cca-hub/.env" 2>/dev/null | grep -Eqx "CCA_HUB_(PORT|RELAY|WEB)=$1"
+	cat "$ROOT"/opt/cca-team-*/.env "$ROOT"/opt/cca-entry-*/.env "$ROOT/opt/cca-hub/.env" 2>/dev/null | grep -Eqx "CCA_HUB_(PORT|RELAY|WEB)=$1"
 }
 lan_host() {   # 只在内网里连得上的地址：私有地址、本机、链路本地、运营商级 NAT（100.64.0.0/10），IPv6 的 ::1、fc00::/7、fe80::/10
 	case "$1" in
@@ -210,7 +223,7 @@ team_setup() {   # 每个 Team 一个服务（名字里带 Team 编号的前 8 �
 	[ ${#TEAMROOT} -eq 68 ] || die usage "Team 的根公钥不对（要 cca team new 给的那一行：ssh-ed25519 AAAA…）"
 	TID=$(printf '%s' "$TEAMROOT" | openssl base64 -d -A 2>/dev/null | openssl dgst -sha256 -binary 2>/dev/null | hexof | cut -c1-8)
 	[ ${#TID} -eq 8 ] || die install "算不出 Team 的编号（openssl）"
-	SVC=cca-team-$TID
+	if [ -n "$ENTRY" ]; then SVC=cca-entry-$TID WHAT="Team 的入口"; else SVC=cca-team-$TID; fi   # 入口是另一个服务，目录也是它自己的
 	UNIT=/etc/systemd/system/$SVC.service
 	DCP="-p $SVC"
 	[ -n "$DIRSET" ] || D=/opt/$SVC
@@ -222,6 +235,7 @@ team_here() {   # 没写 --team-root：照这个目录里装的（上次写的 .
 	case "$TEAMROOT" in *[!A-Za-z0-9+/]*) TEAMROOT="" ;; esac
 	[ ${#TEAMROOT} -eq 68 ] || TEAMROOT=""
 	if [ -n "$TEAMROOT" ]; then
+		[ -z "$(env_get CCA_ENTRY_TO)" ] || ENTRY=1   # 这个目录里装的是入口
 		team_setup   # DIRSET 是 1：目录就是读到它的这一个
 		return 0
 	fi
@@ -231,6 +245,9 @@ team_here() {   # 没写 --team-root：照这个目录里装的（上次写的 .
 		cca-team-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
 			[ -n "$UNINSTALL" ] || die usage "${D} 里装的是 Team 的同步服务器，它的 .env 不见了：带上 --team-root '根公钥' 再运行"
 			DCP="-p $s" ;;
+		cca-entry-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
+			[ -n "$UNINSTALL" ] || die usage "${D} 里装的是 Team 的入口，它的 .env 不见了：带上 --team-root '根公钥' --entry-to 服务器:数据端口 再运行"
+			ENTRY=1 WHAT="Team 的入口" DCP="-p $s" ;;
 		cca-hub)
 			[ -n "$UNINSTALL" ] ||
 				die usage "${D} 里装的是以前的自己的同步服务器（cca hub，3.5.3 起没有了，改成建一个 Team）：先卸掉它（--uninstall --dir ${D}），Team 的装在别的目录"
@@ -246,13 +263,18 @@ dir_ours() {   # 能装在这个目录：还没有、空的，或者是以前装
 other_dir() {   # 这台服务器上别的目录里装着的这一个（systemd 的 unit 里写着）
 	[ -f "$ROOT$UNIT" ] && sed -n 's/^EnvironmentFile=\(.*\)\/\.env$/\1/p' "$ROOT$UNIT" | grep -vxF "$D" | head -n 1
 }
-other_kind() {   # 写了 --team-root，这个目录里装着的却是另一个 Team 的、或者以前的自己的同步服务器：说是什么；不是返回 1。
-	              # .env 不见了时照 .cca-hub 里记的服务名认
+other_kind() {   # 这个目录里装着的不是这一次要装（卸载）的那一个——另一个 Team 的、这个 Team 的另一样（同步服务器、入口）、以前的自己的同步
+	              # 服务器：说是什么；就是这一个（或者什么都没装）返回 1。.env 不见了时照 .cca-hub 里记的服务名认
 	t=$(env_get CCA_TEAM_ROOT)
 	s=$(sed -n 's/^# svc=\(cca-[a-z0-9-]*\)$/\1/p' "$ROOT$D/.cca-hub" 2>/dev/null | head -n 1)
-	if [ -n "$t" ] && [ "$t" != "$TEAMROOT" ]; then printf '另一个 Team 的同步服务器'
+	e=$(env_get CCA_ENTRY_TO)
+	case "$s" in cca-entry-*) e=1 ;; esac
+	if [ -n "$e" ]; then k=入口; else k=同步服务器; fi
+	if [ -n "$t" ] && [ "$t" != "$TEAMROOT" ]; then printf '另一个 Team 的%s' "$k"
 	elif [ -z "$t" ] && { [ -n "$(env_get CCA_HUB_ADMIT_HASH)" ] || [ "$s" = cca-hub ]; }; then printf '以前的自己的同步服务器（cca hub）'
-	elif [ -z "$t" ] && [ -n "$s" ] && [ "$s" != "$SVC" ]; then printf '另一个 Team 的同步服务器'
+	elif [ -z "$t" ] && [ -n "$s" ] && [ "${s#cca-*-}" != "${SVC#cca-*-}" ]; then printf '另一个 Team 的%s' "$k"
+	elif [ -n "$t$s" ] && [ -n "$e" ] && [ -z "$ENTRY" ]; then printf '这个 Team 的入口'
+	elif [ -n "$t$s" ] && [ -z "$e" ] && [ -n "$ENTRY" ]; then printf '这个 Team 的同步服务器'
 	else return 1; fi
 }
 
@@ -282,6 +304,14 @@ pick_port() {   # PORT：--port，没写时照上次的，第一次装从 18445 
 		i=0
 		while port_taken "$PORT" && [ $i -lt 50 ]; do PORT=$((PORT + 1)); i=$((i + 1)); done
 	fi
+}
+pick_entry() {   # ENTRYTO：入口把连接转到哪里——Team 的服务器的 主机:数据端口（--entry-to；没写时照上次的）。写法照 cca-core team-entry 的 --to
+	[ -n "$ENTRYTO" ] || ENTRYTO=$(env_get CCA_ENTRY_TO)
+	[ -n "$ENTRYTO" ] || die usage "要给 --entry-to（Team 的服务器的 主机:数据端口：部署它时说的「数据端口」）"
+	printf '%s\n' "$ENTRYTO" | grep -Eqx '([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\]):[0-9]{1,5}' ||
+		die usage "--entry-to 要写成 主机:端口（IPv6 的地址放在方括号里）：${ENTRYTO}"
+	p=${ENTRYTO##*:}
+	[ "$p" -ge 1 ] && [ "$p" -le 65535 ] || die usage "--entry-to 的端口不对：${ENTRYTO}"
 }
 pick_relay() {   # RELAY：给这个 Team 的远程会话做中转的数据端口；off 不开。--relay-port / --no-relay 照说的，没说时照上次的，
 	             # 第一次从 HTTPS 那个端口的下一个起找一个空着的
@@ -424,6 +454,7 @@ core_put() {   # 服务端程序（安装脚本里带着的 cca-core，core_pick
 }
 prepare() {   # 目录（.cca-hub 记着是这里装的）、服务端程序、Team 的名字（--name；没写时留着上次的）、证书（没有才生成：
 	           # NEWCERT）；PIN 是证书公钥的指纹。证书助手不在这里了（共用的那一个：acme_dirs）；以前的 webcert/、acme/ 留到 acme_start 搬走
+	[ -z "$ENTRY" ] || { prepare_entry; return; }
 	mkdir -p "$ROOT$D/app" "$ROOT$D/certs" "$ROOT$D/data" || die install "建不了 ${D}"
 	printf '# cca 的同步服务器（%s）装在这个目录：安装脚本认这个文件（再运行是更新，--uninstall 删掉它装的那些）\n# svc=%s\n' "$WHAT" "$SVC" > "$ROOT$D/.cca-hub" ||
 		die install "写不了 ${D}/.cca-hub"
@@ -444,9 +475,25 @@ prepare() {   # 目录（.cca-hub 记着是这里装的）、服务端程序、T
 	case "$PIN" in *[!A-Za-z0-9+/=]*|'') die install "算不出证书公钥的指纹（openssl）" ;; esac
 	[ ${#PIN} -eq 44 ] || die install "算不出证书公钥的指纹（openssl）"
 }
+prepare_entry() {   # 入口的目录（.cca-hub 记着是这里装的）、程序、密钥：没有才生成——在起服务以前、在这里生成好（EKEY 是它的公钥：要登记到
+	                 # Team 的服务器上的那一行），再运行不换（换了要重新登记）。没有证书、没有数据：经入口过的都是密文
+	mkdir -p "$ROOT$D/app" "$ROOT$D/data" || die install "建不了 ${D}"
+	printf '# cca 的 Team 的入口装在这个目录：安装脚本认这个文件（再运行是更新，--uninstall 删掉它装的那些）\n# svc=%s\n' "$SVC" > "$ROOT$D/.cca-hub" ||
+		die install "写不了 ${D}/.cca-hub"
+	chmod 755 "$ROOT$D" "$ROOT$D/app" && chmod 700 "$ROOT$D/data" || die install "改不了 ${D} 的权限"
+	core_put
+	newkey=""
+	[ -s "$ROOT$D/data/entry.key" ] || { rm -f "$ROOT$D/data/entry.key"; newkey=1; }
+	EKEY=$("$ROOT$D/app/cca-core" team-entry --pubkey --key "$ROOT$D/data/entry.key" 2>/dev/null </dev/null | head -n 1)
+	case "$EKEY" in *[!A-Za-z0-9+/=]*|'') die install "入口的密钥用不了（${D}/data/entry.key）" ;; esac
+	[ ${#EKEY} -eq 44 ] || die install "入口的密钥用不了（${D}/data/entry.key）"
+	chmod 600 "$ROOT$D/data/entry.key" || die install "改不了入口的密钥的权限"
+	[ -z "$newkey" ] || say "生成了入口的密钥（${D}/data/entry.key；私钥不出这台机器）"
+}
 env_file() {
 	printf '# %s的设置：安装脚本写的，改了以后再运行一次安装脚本\n' "$WHAT"
-	printf 'CCA_HUB_MODE=%s\nCCA_HUB_PORT=%s\nCCA_TEAM_ROOT=%s\nCCA_HUB_RELAY=%s\nCCA_HUB_WEB=%s\n' "$MODE" "$PORT" "$TEAMROOT" "$RELAY" "$WEB"
+	if [ -n "$ENTRY" ]; then printf 'CCA_HUB_MODE=%s\nCCA_HUB_PORT=%s\nCCA_TEAM_ROOT=%s\nCCA_ENTRY_TO=%s\n' "$MODE" "$PORT" "$TEAMROOT" "$ENTRYTO"
+	else printf 'CCA_HUB_MODE=%s\nCCA_HUB_PORT=%s\nCCA_TEAM_ROOT=%s\nCCA_HUB_RELAY=%s\nCCA_HUB_WEB=%s\n' "$MODE" "$PORT" "$TEAMROOT" "$RELAY" "$WEB"; fi
 	[ -z "$HOST" ] || printf 'CCA_HUB_HOST=%s\n' "$HOST"
 	[ -z "$WEBON" ] || printf 'CCA_HUB_WEB_URL=%s\n' "$WEBURL"
 	[ -z "$PUSH" ] || printf 'CCA_PUSH_URL=%s\nCCA_PUSH_PIN=%s\n' "$PUSH" "$PUSHPIN"
@@ -512,6 +559,7 @@ tasks() { if [ -n "$WEBON" ]; then printf 512; else printf 64; fi; }   # 服务�
 named() { [ -s "$ROOT$D/app/name" ]; }   # 记着 Team 的名字（网页的标题用它）
 compose_yaml() {   # @SVC@ 换成服务名（容器名）、@AD@ 换成证书助手的目录。中转、网页端开着：带着 @RELAY@、@WEB@ 记号的那几处留下（去掉记号）；
 	               # 没开：整个去掉（不占端口）。网页端的证书是共用的证书助手放进 @AD@/webcert/<服务名>/ 的（只读挂进来）
+	[ -z "$ENTRY" ] || { entry_compose; return; }
 	if relay_on; then relay='s/@RELAY@\([^@]*\)@@/\1/g'; else relay='/^@RELAY@[^@]*@@$/d;s/@RELAY@[^@]*@@//g'; fi
 	if [ -n "$WEBON" ]; then web='s/@WEB@\([^@]*\)@@/\1/g'; else web='/^@WEB@[^@]*@@$/d;s/@WEB@[^@]*@@//g'; fi
 	if [ -n "$WEBON" ] && named; then name='s/@NAME@\([^@]*\)@@/\1/g'; else name='s/@NAME@[^@]*@@//g'; fi
@@ -556,7 +604,69 @@ services:
         max-file: "3"
 EOF
 }
+entry_compose() {   # 入口的 compose.yaml：容器里听 18445，对外是 .env 里的 CCA_HUB_PORT，转到 .env 里的 CCA_ENTRY_TO；密钥在挂进去的 data/ 里。
+	                 # 镜像、用户和同步服务器的一样（假服务器的 docker 照这个样子查：一起改）
+	sed -e "s/@SVC@/$SVC/g" <<'EOF'
+# cca 的 Team 的入口（@SVC@）：安装脚本写的，再运行安装脚本时会换掉。设置在 .env 里
+services:
+  @SVC@:
+    image: cca-team-runtime:1
+    container_name: @SVC@
+    restart: unless-stopped
+    user: "10001:10001"
+    command: ["/app/cca-core", "team-entry", "--listen", "0.0.0.0:18445", "--to", "${CCA_ENTRY_TO:?}", "--key", "/data/entry.key"]
+    ports:
+      - "${CCA_HUB_PORT:?}:18445"
+    environment:
+      CCA_TEAM_ROOT: ${CCA_TEAM_ROOT:?}
+    volumes:
+      - ./app:/app:ro,z
+      - ./data:/data:z
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "3"
+EOF
+}
+entry_unit() {   # 入口的 unit：和同步服务器的一样关着（没有多余的权限、看不到 /home），最多 128 个线程（一条正在连服务器的连接一个）
+	cat <<EOF
+# cca 的 Team 的入口（${SVC}）：安装脚本写的，再运行安装脚本时会换掉。设置在 $D/.env 里
+[Unit]
+Description=cca Team 的入口（${SVC}）
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$SVC
+EnvironmentFile=$D/.env
+ExecStart=$D/app/cca-core team-entry --listen 0.0.0.0:\${CCA_HUB_PORT} --to \${CCA_ENTRY_TO} --key $D/data/entry.key
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=full
+ProtectHome=yes
+CapabilityBoundingSet=
+TasksMax=128
+MemoryMax=256M
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
 unit_file() {
+	[ -z "$ENTRY" ] || { entry_unit; return; }
 	extra=""
 	! relay_on || extra=" --relay-listen 0.0.0.0:${RELAY} --relay-port ${RELAY}"
 	[ -z "$WEBON" ] || extra="${extra} --web-url ${WEBURL} --web-listen 0.0.0.0:${WEB} --web-cert $AD/webcert/$SVC/fullchain.pem --web-key $AD/webcert/$SVC/privkey.pem"
@@ -698,7 +808,8 @@ acme_dirs() {   # 网页端开着：共用的证书助手的目录（第一次�
 }
 start_docker() {   # Docker compose 起服务。起不来时把 compose 说的打出来（缩进，写 stderr），返回 1
 	put "$ROOT$D/compose.yaml" 644 compose_yaml
-	chown -R "$CUID:$CUID" "$ROOT$D/certs" "$ROOT$D/data" || die install "chown 失败"
+	if [ -n "$ENTRY" ]; then chown -R "$CUID:$CUID" "$ROOT$D/data" || die install "chown 失败"
+	else chown -R "$CUID:$CUID" "$ROOT$D/certs" "$ROOT$D/data" || die install "chown 失败"; fi
 	[ -z "$WEBON" ] || acme_dirs
 	stop_systemd
 	out=$(dc up -d --force-recreate --remove-orphans 2>&1) && return 0
@@ -707,7 +818,8 @@ start_docker() {   # Docker compose 起服务。起不来时把 compose 说的�
 }
 start_systemd() {
 	id "$SVC" >/dev/null 2>&1 || useradd -r -M -d "$D" -s "$(nologin)" "$SVC" </dev/null >/dev/null 2>&1 || die install "建不了系统用户 ${SVC}（useradd）"
-	chown -R "$SVC" "$ROOT$D/certs" "$ROOT$D/data" || die install "chown 失败"
+	if [ -n "$ENTRY" ]; then chown -R "$SVC" "$ROOT$D/data" || die install "chown 失败"
+	else chown -R "$SVC" "$ROOT$D/certs" "$ROOT$D/data" || die install "chown 失败"; fi
 	[ -z "$WEBON" ] || acme_dirs
 	stop_docker
 	put "$ROOT$UNIT" 644 unit_file
@@ -784,6 +896,36 @@ wait_served() {   # 等它在 127.0.0.1:PORT 上用这张证书回话（最多 3
 		sleep 1
 	done
 }
+entry_ask() {   # entry_ask 主机:端口：拿入口的密钥问那一头认不认这个入口（cca-core team-entry --check），打出它说的那一行：ok（认）、unknown（连上了，
+	             # 还没登记）、old（服务器太旧）、clock（时间差太多）、upstream（经入口问的：入口连不上服务器）、unreachable 原因（连不上、没回话）……
+	tmo 20 "$ROOT$D/app/cca-core" team-entry --check --to "$1" --key "$ROOT$D/data/entry.key" --team-root "$TEAMROOT" 2>/dev/null </dev/null | head -n 1
+}
+entry_reach() {   # 起入口以前：这台机器连得上 Team 的服务器的数据端口吗、那台服务器认入口吗（ECHECK：ok | unknown）。不行的什么服务都还没动就停下
+	ECHECK=$(entry_ask "$ENTRYTO")
+	case "$ECHECK" in
+		ok|unknown) ;;
+		old) die entry_old "Team 的服务器（${ENTRYTO}）太旧，不认入口：先在管理员的设备上更新它（cca team deploy），再装入口" ;;
+		clock) die entry_clock "这台机器的时间和 Team 的服务器差了 5 分钟以上：先把这台机器的时间对好，再装入口" ;;
+		unreachable*) die entry_to "这台机器连不上 Team 的服务器的数据端口 ${ENTRYTO}（${ECHECK#unreachable }）：入口要连得上它（服务器那边的安全组里放行这个端口；地址不对的话换 --entry-to）" ;;
+		*) die entry_to "Team 的服务器（${ENTRYTO}）不让这个入口转连接（${ECHECK:-没回话}）" ;;
+	esac
+}
+wait_entry() {   # 等入口在 127.0.0.1:PORT 上转得了连接（最多 30 秒）：经它自己再问服务器一声，回的和直接问的一样（ok | unknown）才算好。
+	              # 入口起来了、它自己却连不上服务器（upstream；Docker 方式的容器里 127.0.0.1 是容器自己）：再试几次就停下
+	i=0 up=0
+	while :; do
+		w=$(entry_ask "127.0.0.1:$PORT")
+		case "$w" in
+			ok|unknown) ECHECK=$w; return 0 ;;
+			upstream)
+				up=$((up + 1))
+				[ $up -lt 4 ] || { logs; die entry_to "入口起来了，它自己却连不上 Team 的服务器的数据端口 ${ENTRYTO}（上面是它的日志；Docker 方式的容器里 127.0.0.1 是容器自己，要写这台机器别的地址）"; } ;;
+		esac
+		i=$((i + 1))
+		[ $i -lt 30 ] || { logs; die start "入口起来了，30 秒里却没在 127.0.0.1:${PORT} 上转连接（上面是它的日志）"; }
+		sleep 1
+	done
+}
 cert_ok() {   # 网页端的证书（共用的证书助手放给这个 Team 的那一份）在、还没过期
 	[ -s "$ROOT$AD/webcert/$SVC/fullchain.pem" ] && [ -s "$ROOT$AD/webcert/$SVC/privkey.pem" ] &&
 		openssl x509 -in "$ROOT$AD/webcert/$SVC/fullchain.pem" -noout -checkend 0 >/dev/null 2>&1
@@ -806,6 +948,18 @@ wait_cert() {   # 等证书助手拿到网页端的证书（最多 CERT_WAIT 秒
 # --- 说结果 ------------------------------------------------------------------------------------------------------------------
 how() { if [ "$MODE" = docker ]; then printf 'Docker compose'; else printf 'systemd'; fi; }
 report_managed() {   # 给 cca team deploy：一行一项（deploy.rs 的 report 读）。host 是这次定下的地址（pick_host；认不出时不说）
+	if [ -n "$ENTRY" ]; then   # 入口：它的公钥、服务器认不认它（管理员的设备照着登记：cmd/team/admin/entry.rs）
+		say "${WHAT}在运行（${D}，$(how)，端口 ${PORT}，把连接转到 ${ENTRYTO}）"
+		fw_hint
+		note "mode $MODE"
+		note "port $PORT"
+		[ -z "$HOST" ] || note "host $HOST"
+		note "entry_key $EKEY"
+		note "entry_check $ECHECK"
+		note "state $STATE"
+		note ok
+		return 0
+	fi
 	say "${WHAT}在运行（${D}，$(how)，端口 ${PORT}）"
 	fw_hint
 	note "mode $MODE"
@@ -871,6 +1025,25 @@ report() {   # 直接在服务器上运行的：打出管理员接上它的那�
 	say "云服务商的安全组（或轻量应用服务器的防火墙）里要放行 $(ports_say)。"
 }
 
+report_entry() {   # 直接在这台机器上运行的：打出管理员登记这个入口的那一行（地址和公钥都是公开的）
+	say "✓ Team 的入口在运行（${D}，$(how)，端口 ${PORT}，服务名 ${SVC}），把连接转到 ${ENTRYTO}"
+	[ "$STATE" != update ] || say "  更新了程序，密钥没变"
+	if [ "$ECHECK" = ok ] && [ "$STATE" = update ] && [ "$PORT" = "$OLDPORT" ]; then
+		say "  Team 的服务器认这个入口：不用再登记"
+		fw_hint
+		return 0
+	fi
+	[ -n "$HP" ] || HP=这台机器的地址
+	say ""
+	if [ "$ECHECK" = ok ]; then say "Team 的服务器认这个入口；端口变了：在管理员的设备上重新登记（Team 写名字或者编号）："
+	else say "Team 的服务器还不认它：在管理员的设备上登记（Team 写名字或者编号）："; fi
+	say ""
+	say "  cca team entry Team attach https://${HP}:${PORT} ${EKEY}"
+	say ""
+	fw_hint
+	say "云服务商的安全组（或轻量应用服务器的防火墙）里要放行 $(ports_say)。"
+}
+
 uninstall() {   # 停掉、删掉这个目录里装的（只认装过的目录：有 .cca-hub 或者 .env）和系统用户
 	[ -f "$ROOT$D/.cca-hub" ] || [ -f "$ROOT$D/.env" ] || die none "${D} 里没有装${WHAT}"
 	o=$(other_dir)
@@ -883,7 +1056,9 @@ uninstall() {   # 停掉、删掉这个目录里装的（只认装过的目录�
 	[ -n "$o" ] || ! id "$SVC" >/dev/null 2>&1 || userdel "$SVC" >/dev/null 2>&1
 	# Docker 方式用的空镜像：还有容器用着它（别的 Team、证书助手）时 Docker 不让删，最后一个卸载的才真的删掉
 	! command -v docker >/dev/null 2>&1 || docker image rm "$RIMG" >/dev/null 2>&1 || :
-	if [ "$SVC" = cca-hub ]; then say "✓ 卸载了以前的自己的同步服务器（${D} 里的程序、证书、数据都删了）"
+	if [ -n "$ENTRY" ] && [ -n "$MANAGED" ]; then say "✓ 卸载了 Team 的入口（${D} 里的程序、密钥都删了）"
+	elif [ -n "$ENTRY" ]; then say "✓ 卸载了 Team 的入口（${D} 里的程序、密钥都删了）。在管理员的设备上去掉它的登记：cca team entry Team rm 这台机器的地址"
+	elif [ "$SVC" = cca-hub ]; then say "✓ 卸载了以前的自己的同步服务器（${D} 里的程序、证书、数据都删了）"
 	elif [ -n "$MANAGED" ]; then say "✓ 卸载了 Team 的同步服务器（${D} 里的程序、证书、数据都删了）"   # 删除 Team（cca team leave）时：接着删的就是这个 Team
 	else say "✓ 卸载了 Team 的同步服务器（${D} 里的程序、证书、数据都删了）。管理员要换一台接上（cca team attach），或者各台设备退出（cca team leave）"; fi
 	[ -z "$ACMEGONE" ] || say "  这台服务器上没有别的 Team 用网页端了：共用的证书助手（${AD}，连同证书、账户）也删掉了"
@@ -901,16 +1076,17 @@ main() {
 	trap interrupted HUP INT TERM PIPE
 	while [ $# -gt 0 ]; do
 		case "$1" in
-			--host|--port|--dir|--team-root|--relay-port|--web-port|--name|--push|--push-pin)
+			--host|--port|--dir|--team-root|--relay-port|--web-port|--name|--push|--push-pin|--entry-to)
 				[ $# -ge 2 ] || { usage >&2; exit 2; }
 				case "$1" in
 					--host) HOST=$2 ;; --port) PORT=$2 ;; --team-root) TEAMROOT=$2 ;; --relay-port) RELAY=$2 ;;
-					--web-port) WEB=$2 WEBSET=1 ;; --name) NAME=$2 ;; --push) PUSH=$2 ;; --push-pin) PUSHPIN=$2 ;; *) D=$2 DIRSET=1 ;;
+					--web-port) WEB=$2 WEBSET=1 ;; --name) NAME=$2 ;; --push) PUSH=$2 ;; --push-pin) PUSHPIN=$2 ;; --entry-to) ENTRYTO=$2 ENTRY=1 ;; *) D=$2 DIRSET=1 ;;
 				esac
 				shift ;;
 			--no-relay) RELAY=off ;;
 			--no-web) WEB=off WEBSET=1 ;;
 			--no-push) NOPUSH=1 ;;
+			--entry) ENTRY=1 ;;
 			--docker) MODE=docker ;;
 			--systemd) MODE=systemd ;;
 			--reset) die usage "Team 的同步服务器没有 --reset：设备、邀请都由管理员的设备管（cca team）" ;;
@@ -929,6 +1105,11 @@ main() {
 	fi
 	dir_check
 	team_here   # 没写 --team-root：照这个目录里装的那个 Team（更新、卸载）
+	if [ -n "$ENTRY" ]; then   # 入口只转连接：同步服务器的那些选项它没有
+		[ -z "$RELAY$WEB$PUSH$PUSHPIN$NOPUSH$NAME" ] ||
+			die usage "入口只转连接：没有 --relay-port、--no-relay、--web-port、--no-web、--push、--push-pin、--no-push、--name 这些选项"
+		RELAY=off WEB=off
+	fi
 	case "$NAME" in *'
 '*) die usage "--name 不能有换行" ;; esac
 	[ ${#NAME} -le 256 ] || die usage "--name 太长了"
@@ -955,17 +1136,16 @@ main() {
 	dir_ours || die usage "${D} 里已经有别的东西（不是装过的${WHAT}）：换一个新的目录（--dir）"
 	o=$(other_kind) && die taken "${D} 里装着的是${o}：换一个目录（--dir），或者先卸载它（--uninstall --dir ${D}）"
 	o=$(other_dir)
-	[ -z "$o" ] || die usage "这台服务器上已经在 ${o} 装了这个 Team 的同步服务器：照旧用 --dir ${o}，或者先卸载它（--uninstall --dir ${o}）"
+	[ -z "$o" ] || die usage "这台服务器上已经在 ${o} 装了这个 ${WHAT}：照旧用 --dir ${o}，或者先卸载它（--uninstall --dir ${o}）"
 	pick_mode
 	pick_state
 	pick_port
-	pick_relay
-	pick_push
+	if [ -n "$ENTRY" ]; then pick_entry; else pick_relay; pick_push; fi
 	# 直接在服务器上运行的，要打出管理员接上它的那一行时一定要有地址：第一次装、换了端口（证书重新生成时没有地址也行：说「这台服务器的地址」）
 	need=""
 	[ -n "$MANAGED" ] || { [ "$STATE" = update ] && [ "$PORT" = "$OLDPORT" ]; } || need=1
 	pick_host "$need"
-	pick_web
+	[ -n "$ENTRY" ] || pick_web
 	# Docker 方式：先有容器用的空镜像。建不了时没指定 --docker 的改用 systemd
 	if [ "$MODE" = docker ] && ! rimg; then
 		[ -n "$AUTO" ] && have_systemd || die image "Docker 建不了 cca 的运行环境（docker import 没成）：看看 Docker，或者换 --systemd"
@@ -978,6 +1158,7 @@ main() {
 
 	save_prev   # 从这里起动手：原来的留一份，没装完时换回去
 	prepare
+	[ -z "$ENTRY" ] || entry_reach   # 入口：起它以前先看这台机器连得上 Team 的服务器不（连不上的不动服务，换回原来的程序）
 	STARTED=1   # 从这里起动服务（停原来的、起这一次的）：没装完时 rollback 停掉这一次起的，原来的重新起来
 	if [ "$MODE" = docker ]; then
 		write_env
@@ -991,15 +1172,16 @@ main() {
 		write_env
 		start_systemd
 	fi
-	wait_served
+	if [ -n "$ENTRY" ]; then wait_entry; else wait_served; fi
 	# 服务用这一次的起来了：之后再断（打结果时 SSH 断了是 SIGPIPE）、被打断也不换回，不然跑着的服务和 .env 对不上
 	ROLLBACK=""
 	drop_prev
 	# 以前的版本装的 Python 的服务端、网页端的文件：新的服务在回话了才删（没换成时 rollback 换回去的 unit / compose.yaml 还用着它们）
 	rm -rf "$ROOT$D/app/cca-presence.py" "$ROOT$D/app/cca-acme.py" "$ROOT$D/app/web" "$ROOT$D/app/web.new" "$ROOT$D/app/web.old"
 	# 共用的证书助手：网页端开着就登记（以前它自己的证书助手的证书、账户搬过去）、起它；没开就去掉登记（没有 Team 用了就停掉它）
-	if [ -n "$WEBON" ]; then acme_start; wait_cert; else acme_leave; fi
-	if [ -n "$MANAGED" ]; then report_managed; else report; fi
+	if [ -n "$ENTRY" ]; then :   # 入口没有网页端：不碰证书助手
+	elif [ -n "$WEBON" ]; then acme_start; wait_cert; else acme_leave; fi
+	if [ -n "$MANAGED" ]; then report_managed; elif [ -n "$ENTRY" ]; then report_entry; else report; fi
 }
 
 main "$@"

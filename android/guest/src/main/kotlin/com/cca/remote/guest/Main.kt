@@ -193,6 +193,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         mapOf(
             "name" to t.name, "role" to t.role, "coadmin" to t.coadmin, "state" to t.state, "error" to t.error, "seq" to t.seq, "accounts" to t.accounts,
             "device" to t.device, "host" to t.host, "joined" to t.joinedEpoch, "update" to t.update,
+            "entries" to t.entries, "via" to t.via,
             "plan" to t.plan?.let {
                 mapOf("id" to it.id, "label" to it.label, "tier" to it.tier, "used" to it.used, "max" to it.max, "exp" to it.expiresEpoch, "expired" to it.expired,
                     "then" to it.laterLabel)
@@ -640,6 +641,13 @@ fun main(argv: Array<String>) {
             }
             val peer = peerOf(args[1])
             put(if (client.unpair(peer)) "unpaired" else "told-no")
+            finish(0)
+        }
+        "paths" -> {
+            for (s in client.servers()) {
+                val p = client.paths(s)
+                put(jsonLine(mapOf("server" to s.url, "entries" to p.entries, "api" to p.api, "relay" to p.relay)))
+            }
             finish(0)
         }
         "push-set" -> {

@@ -5,7 +5,7 @@
 //! - pair_list_attach_type、wrong_pin_and_used_code、session_ends、a_phone_renames_and_pastes、a_phone_decides_review_findings、
 //!   lan_direct_from_the_phone、
 //!   a_phone_launches_a_session、
-//!   a_phone_manages_the_host、a_phone_manages_team_things、pushes_reach_the_phone、accounts_reach_the_phone：整条路，手机那一头是 ios/tools/ccaguest（和 App 用的是同一份 CcaRemoteKit）
+//!   a_phone_manages_the_host、a_phone_manages_team_things、pushes_reach_the_phone、accounts_reach_the_phone、a_phone_behind_an_entry：整条路，手机那一头是 ios/tools/ccaguest（和 App 用的是同一份 CcaRemoteKit）
 //! - in_the_simulator：模拟器里真的 App（要 Xcode；先跑 `bash ios/test.sh`，再带 CCA_IOS_SIM=1）：配对、接入、敲键（按键条、
 //!   「快捷键」菜单：传统的写法、kitty 键盘协议，收起键盘以后按键条上的回车）、通知、滚动，
 //!   登记推送、通知密钥在共用的钥匙串分组里、推来的那一份解得开，写给小组件的那一份（box 放上来的账号）在共用的分组里读得到，
@@ -60,6 +60,7 @@ pub const MODULE: Module = Module {
         case!(a_phone_manages_team_things).needs(SWIFT).timeout(600),
         case!(pushes_reach_the_phone).needs(SWIFT).timeout(600),
         case!(accounts_reach_the_phone).needs(SWIFT).timeout(600),
+        case!(a_phone_behind_an_entry).needs(SWIFT).timeout(600),
         case!(in_the_simulator).needs(&[Need::MacOs]).timeout(600),
         case!(back_from_the_background).needs(&[Need::MacOs]).timeout(600),
         case!(login_script).needs(&[Need::Bin("node")]),
@@ -181,6 +182,10 @@ fn pushes_reach_the_phone(t: &mut Ctx) {
 
 fn accounts_reach_the_phone(t: &mut Ctx) {
     phone::accounts_reach_the_phone(t, &guest());
+}
+
+fn a_phone_behind_an_entry(t: &mut Ctx) {
+    phone::a_phone_behind_an_entry(t, &guest());
 }
 
 // ---- 在 iPhone 上登录账号的脚本 ----

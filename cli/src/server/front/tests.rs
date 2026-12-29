@@ -375,7 +375,7 @@ fn io_errors_are_logged_once() {
         let (sock, peer) = l.accept().unwrap();
         client.join().unwrap(); // 对方做完它的事（发、重置、关）再处理：读到的就是那个结果
         assert!(lock(&f.slots).take("127.0.0.1", false));
-        f.connection(sock, peer.ip(), Slot { slots: &f.slots, ip: "127.0.0.1" }, Instant::now());
+        f.connection(sock, peer.ip(), Slot { slots: &f.slots, ip: "127.0.0.1" }, Instant::now(), Vec::new());
         assert_eq!(used(&f), 0);
         said()
     };
@@ -557,4 +557,114 @@ fn a_browser_attaches_through_the_websocket() {
     assert_eq!(read_all(&mut c), b"");
     wait("名额都还了", || web.conns() == 0 && used(&f) == 0 && net.conns() == 1);
     drop(host);
+}
+
+/// 入口转来的连接（entry.rs）：数据端口认过入口说的那一行，后面是 TLS 的握手就交到这里，和这个端口上接进来的一样处理——
+/// 证书还是这台服务器的那一张；同时几个连接照入口报的设备的地址算
+#[test]
+fn requests_arrive_through_an_entry() {
+    use crate::server::entry;
+    use crate::server::relay::tests::Net;
+    let net = Net::new();
+    let dir = TempDir::new().unwrap();
+    let root = std::path::Path::new(&dir.path);
+    let key = new_key();
+    let cert = self_signed(&key, Some(&[San::Ip("127.0.0.1".into())]));
+    let put = |name: &str, text: String| {
+        let path = root.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let config = tls::load_pair(&put("cert.pem", pem("CERTIFICATE", &cert)), &put("key.pem", pem("PRIVATE KEY", &key))).unwrap();
+    let cfg = StoreCfg {
+        path: root.join("state.json"),
+        ttl: 150.0,
+        idle: 600.0,
+        retain: 30.0 * 86400.0,
+        keys_path: None,
+        cost_path: None,
+        cost_keep: 100.0 * 86400.0,
+    };
+    let admin = Signer::new(200);
+    let store = Store::open(&cfg, &admin.line, Limits::DEFAULT, 0.0).unwrap();
+    let team = store.team_id().to_string();
+    let ctx = Arc::new(Ctx {
+        store: Mutex::new(store),
+        remote: Some(Arc::clone(&net.sh)),
+        relay: Some(Arc::clone(&net.handle)),
+        web: None,
+        guards: Mutex::new(Guards::new()),
+        sig_ok: true,
+    });
+    let f = front(Tls::Fixed(config), false, Arc::clone(&ctx), timing(4000, 4000, 4000));
+    let weak = Arc::downgrade(&f);
+    net.handle.set_api(Arc::new(move |sock, ip, early| {
+        if let Some(f) = weak.upgrade() {
+            f.accept_via(sock, ip, early);
+        }
+    }));
+    // 根密钥登记一个入口（这一个请求不经连接，直接交给处理请求的那一步）
+    let ekey = entry::Key::from_seed(7);
+    let set = format!(
+        r#"{{"v":1,"op":"team_entries","key":"{}","ts":{},"nonce":"{}","entries":[{{"key":"{}","name":"入口"}}]}}"#,
+        admin.fp,
+        time::time(),
+        "cd".repeat(16),
+        ekey.public()
+    );
+    let req = signed("team_entries", &admin, &set);
+    let peer: IpAddr = "192.0.2.7".parse().unwrap();
+    let Ok(n) = handler::admit(&ctx, peer, false, &req) else { panic!("登记入口的请求没过") };
+    assert!(matches!(handler::answer(&ctx, peer, false, &req, n), Outcome::Json(200, _)));
+    // 设备那一头：连的是数据端口（入口替它连的），先是入口的那一行，然后照常握手——钉的还是服务器的证书
+    let via = |ip: &str| {
+        let mut sock = net.dial();
+        sock.write_all(&ekey.hello(&team, entry::Kind::Pipe, ip, time::time()).unwrap()).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(rustls::pki_types::CertificateDer::from(cert.to_vec())).unwrap();
+        let config = tls::client_config(roots).unwrap();
+        let name = rustls::pki_types::ServerName::try_from("127.0.0.1").unwrap();
+        rustls::StreamOwned::new(rustls::ClientConnection::new(config, name).unwrap(), sock)
+    };
+    let mut c = via("203.0.113.5");
+    c.write_all(b"GET /v1/version HTTP/1.1\r\nHost: entry.example.com\r\n\r\n").unwrap();
+    let mut got = Vec::new();
+    c.read_to_end(&mut got).unwrap();
+    let got = text(&got);
+    assert!(got.starts_with("HTTP/1.0 200 OK\r\n") && got.ends_with(r#"{"v":1,"level":5}"#), "{got}");
+    // 签了名的请求也一样：根密钥看入口的名单，这个入口刚来过
+    let body = format!(r#"{{"v":1,"op":"team_entries","key":"{}","ts":{},"nonce":"{}"}}"#, admin.fp, time::time(), "ab".repeat(16));
+    let req = signed("team_entries", &admin, &body);
+    let head = format!(
+        "POST /v1/team_entries HTTP/1.1\r\nContent-Length: {}\r\nX-Cca-Sig: {}\r\n\r\n",
+        body.len(),
+        req.header("X-Cca-Sig").unwrap()
+    );
+    let mut c = via("203.0.113.5");
+    c.write_all(head.as_bytes()).unwrap();
+    c.write_all(body.as_bytes()).unwrap();
+    let mut got = Vec::new();
+    c.read_to_end(&mut got).unwrap();
+    let got = text(&got);
+    assert!(got.starts_with("HTTP/1.0 200 OK\r\n") && got.contains(&format!(r#""id":"{}""#, ekey.id)), "{got}");
+    assert!(!got.contains(r#""seen":0}"#), "{got}");
+    wait("名额还回来", || used(&f) == 0 && net.conns() == 0);
+    // 同一个设备的地址占满了它的名额（握完手不说话）：再来一条握不成；别的地址照常——入口自己的地址不算
+    let mut held = Vec::new();
+    for _ in 0..MAX_CONN_IP {
+        let mut c = via("203.0.113.6");
+        c.conn.complete_io(&mut c.sock).unwrap();
+        held.push(c);
+    }
+    wait("都占上了", || used(&f) == MAX_CONN_IP);
+    let mut over = via("203.0.113.6");
+    assert!(over.write_all(b"GET /v1/version HTTP/1.0\r\n\r\n").is_err() || over.read_to_end(&mut Vec::new()).is_err());
+    let mut other = via("203.0.113.7");
+    other.write_all(b"GET /v1/version HTTP/1.0\r\n\r\n").unwrap();
+    let mut got = Vec::new();
+    other.read_to_end(&mut got).unwrap();
+    assert!(text(&got).starts_with("HTTP/1.0 200 OK\r\n"));
+    drop(held);
+    wait("名额都还了", || used(&f) == 0);
+    said();
 }

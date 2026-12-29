@@ -15,6 +15,7 @@ use super::relay::{self, Server};
 use crate::cmd::arity;
 use crate::cmd::hub::{HubKind, TeamTag};
 use crate::cmd::secrets::keystore_name;
+use crate::cmd::team::route::{host_port, ALT_MAX};
 use crate::core::base::Lock;
 use crate::core::team::teams;
 use crate::dict;
@@ -394,28 +395,52 @@ pub fn cmd_remote_hubs(args: &[String]) -> R<()> {
     Ok(())
 }
 
-/// 给手机扫的二维码（iOS 上的 cca App 认它）：
-/// `cca-remote://pair?v=1&u=服务器的地址&p=证书公钥的指纹（0～4 个）&c=配对码&n=这台机器的名字[&t=Team 的名字]`，
+/// 给手机扫的二维码（iPhone、Android 上的 cca App 认它）：
+/// `cca-remote://pair?v=1&u=服务器的地址&p=证书公钥的指纹（0～4 个）&c=配对码&n=这台机器的名字[&t=Team 的名字][&a=入口]`，
 /// 每一项都百分号转义过。配对码本来就显示在同一页上：扫二维码和照着输入是一回事（服务器见不到它：只在手机和这台机器之间）。
-/// 没有 p 时（托管平台：证书是证书机构签的）App 照系统的证书机构验。地址、指纹不像样（要画进二维码）时是 None
+/// 没有 p 时（托管平台：证书是证书机构签的）App 照系统的证书机构验。a 是这台服务器的入口（team/route.rs：手机连不上服务器自己的
+/// 地址时经它们走），`主机:端口` 用逗号隔开写成一项（同一项写两次的链接 App 不认），只在钉着证书的服务器上有；旧版的 App 不认
+/// 这一项、照旧只连服务器自己的地址。地址、指纹不像样（要画进二维码）时是 None
 fn app_link(srv: &Server, code: &str) -> Option<String> {
     let cfg = srv.cfg();
-    let url = cfg.at("url").py_str();
+    let pins: Vec<String> = cfg.list("pins").map(|p| p.items().iter().map(|x| x.py_str()).collect()).unwrap_or_default();
+    let alt: Vec<String> = cfg.list("alt").map(|l| l.items().iter().map(|x| x.py_str()).collect()).unwrap_or_default();
+    link_of(&cfg.at("url").py_str(), &pins, &alt, code, &peers::machine_name(), &relay::team_name(srv.kind))
+}
+
+/// 链接里的入口最多写这么长（转义以前）：二维码太密了不好扫，App 认的链接也有上限（2048 个字符）。放不下的不写——手机配好以后
+/// 电脑放上来的 Team 状态里还有整份
+const LINK_ALT: usize = 400;
+
+/// `app_link` 的那一行：地址、指纹、入口（`https://主机:端口`，样子不对的、和服务器自己的地址一样的、重复的不写）、配对码、
+/// 这台机器的名字、Team 的名字
+fn link_of(url: &str, pins: &[String], alt: &[String], code: &str, machine: &str, team: &str) -> Option<String> {
     let url = url.trim_end_matches('/');
     if !web_url_ok(&format!("{url}/")) || url.starts_with("http://") {
         return None;
     }
-    let pins: Vec<String> = cfg.list("pins").map(|p| p.items().iter().map(|x| x.py_str()).collect()).unwrap_or_default();
     if pins.len() > 4 || !pins.iter().all(|p| pin_ok(p)) {
         return None;
     }
     let mut q = format!("v=1&u={}", pct(url));
-    for p in &pins {
+    for p in pins {
         q += &format!("&p={}", pct(p));
     }
-    q += &format!("&c={}&n={}", code.replace('-', ""), pct(&clean(&peers::machine_name(), 48)));
+    q += &format!("&c={}&n={}", code.replace('-', ""), pct(&clean(machine, 48)));
     // Team 的名字（App 里给这台电脑标上是哪个 Team 的）
-    q += &format!("&t={}", pct(&clean(&relay::team_name(srv.kind), 64)));
+    q += &format!("&t={}", pct(&clean(team, 64)));
+    let mut entries: Vec<String> = Vec::new();
+    for u in alt.iter().filter(|u| !pins.is_empty() && u.as_str() != url) {
+        let Some((host, port)) = host_port(u) else { continue };
+        let e = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
+        let room = entries.iter().map(|x| x.len() + 1).sum::<usize>() + e.len() <= LINK_ALT;
+        if entries.len() < ALT_MAX && room && !entries.contains(&e) {
+            entries.push(e);
+        }
+    }
+    if !entries.is_empty() {
+        q += &format!("&a={}", pct(&entries.join(",")));
+    }
     Some(format!("cca-remote://pair?{q}"))
 }
 
@@ -625,6 +650,50 @@ mod tests {
         ] {
             assert!(!pin_ok(bad), "{bad:?}");
         }
+    }
+
+    /// 给手机的链接：没有入口的和以前一个样；有入口的多一项 a（主机:端口，逗号隔开，一项）
+    #[test]
+    fn the_link_for_phones() {
+        let pin = "sha256//47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=".to_string();
+        let url = "https://team.example.com:18443";
+        let head = "cca-remote://pair?v=1&u=https%3A%2F%2Fteam.example.com%3A18443&p=sha256%2F%2F47DEQpj8HBSa%2B%2FTImW%2B5JCeuQeRkm5NMpJWZG3hSuFU%3D\
+                    &c=ABCDEFGHJKMNPQRS&n=studio&t=%E4%B9%A6%E6%88%BF%E7%BB%84";
+        let link = |pins: &[String], alt: &[&str]| {
+            let alt: Vec<String> = alt.iter().map(|a| a.to_string()).collect();
+            link_of(&format!("{url}/"), pins, &alt, "ABCD-EFGH-JKMN-PQRS", "studio", "书房组")
+        };
+        assert_eq!(link(std::slice::from_ref(&pin), &[]).as_deref(), Some(head));
+        let alt = [
+            "https://entry.example.com:18445",
+            "https://[2001:db8::1]:443",
+            url,
+            "http://x.example.com:1",
+            "https://entry.example.com:18445",
+        ];
+        assert_eq!(
+            link(std::slice::from_ref(&pin), &alt),
+            Some(format!("{head}&a=entry.example.com%3A18445%2C%5B2001%3Adb8%3A%3A1%5D%3A443")),
+            "样子不对的、服务器自己的地址、重复的不写"
+        );
+        // 照证书机构验的服务器（没有指纹）没有入口
+        let ca = link(&[], &alt).unwrap();
+        assert!(!ca.contains("&a=") && !ca.contains("&p="), "{ca}");
+        // 最多 ALT_MAX 个；太长的放不下就不写（二维码太密不好扫）
+        let many: Vec<String> = (0..12).map(|i| format!("https://192.0.2.{i}:18445")).collect();
+        let many: Vec<&str> = many.iter().map(|s| s.as_str()).collect();
+        let got = link(std::slice::from_ref(&pin), &many).unwrap();
+        assert_eq!(got.matches("%3A18445").count(), ALT_MAX, "{got}");
+        let long: Vec<String> = (0..8).map(|i| format!("https://{}{i}.example.com:18445", "e".repeat(60))).collect();
+        let long: Vec<&str> = long.iter().map(|s| s.as_str()).collect();
+        let got = link(std::slice::from_ref(&pin), &long).unwrap();
+        let a = got.split("&a=").nth(1).unwrap();
+        assert_eq!(a.matches("%2C").count() + 1, 5, "{a}");
+        assert!(got.len() < 2048, "{}", got.len());
+        assert!(
+            link(&[pin.clone(), "sha256//x".into()], &[]).is_none()
+                && link_of("http://team.example.com/", &[], &[], "A", "m", "t").is_none()
+        );
     }
 
     #[test]

@@ -29,6 +29,7 @@
 //! - `http`、`front`、`handler`：读请求写回应、接连接起线程、一个请求怎么处理
 //! - `ws`、`web`：网页端——WebSocket、页面的文件
 //! - `cli`：`team-server` 的参数和启动
+//! - `entry`：入口（`cca-core team-entry`）——Team 的服务器前面只转连接的机器，和数据端口怎么认它转来的连接
 //! - `acme`：证书助手
 
 #![deny(
@@ -45,6 +46,7 @@ pub mod acme;
 pub mod cli;
 pub mod commercial;
 pub mod disk;
+pub mod entry;
 pub mod front;
 pub mod gateway;
 pub mod handler;
@@ -75,8 +77,10 @@ pub const API: i64 = 1;
 /// 2：3.7.5 起（手机上看账号的状态、收额度的通知：status_put、push_note，relay_list 的 have / status，push_set 的 usage）；
 /// 3：3.7.10 起（一台设备同时 101 个可以接入的会话：100 个远程会话加上启动器；票据、数据端口的连接、限流跟着放宽）；
 /// 4：直推（没有推送服务的手机——Android 上的 cca App——自己连着数据端口收通知：push_set 的 env 是 direct、push_listen、数据端口的
-/// listen）。cca 自己不靠它：`team::SERVER_NEED` 还是 3；手机照 push_set 回的 `direct` 知道这台服务器推得了
-pub const LEVEL: i64 = 4;
+/// listen）。cca 自己不靠它：`team::SERVER_NEED` 还是 3；手机照 push_set 回的 `direct` 知道这台服务器推得了；
+/// 5：入口（设备连不上这台服务器时经另一台机器转过来：team_entries、数据端口认 `CCA-ENTRY/1` 那一行，entry.rs）。cca 平常不靠它：
+/// `team::SERVER_NEED` 还是 3，只有 `cca team entry` 要它（服务器不认 `team_entries` 时 `admin/entry.rs` 的 `post` 说先更新服务器）
+pub const LEVEL: i64 = 5;
 /// 设备给请求签名用的命名空间（Py:68）
 pub const NS_REPORT: &str = "cca-presence";
 /// 一个请求的内容最多这么大（Py:69）
@@ -126,10 +130,10 @@ pub const TEAM_DOCS_BYTES: usize = 16 << 20;
 /// 管理员的 op：Team 的根密钥，或者根密钥签过的管理员名单里的一把密钥签名（Py:109；后两个是 3.6.15 起的）
 pub const TEAM_ADMIN_OPS: [&str; 7] =
     ["team_enroll", "team_invite", "team_put", "team_members", "team_revoke", "team_astate_get", "team_astate_put"];
-/// 只认根密钥签名的 op：换管理员名单（3.6.15 起）
-pub const TEAM_ROOT_OPS: [&str; 1] = ["team_admins"];
-/// 只有 Team 的服务器有的 op：管理员的那几个、只认根密钥的那一个，加上设备的三个（Py:110）
-pub const TEAM_OPS: [&str; 11] = [
+/// 只认根密钥签名的 op：换管理员名单（3.6.15 起）、换入口的名单（级别 5 起）
+pub const TEAM_ROOT_OPS: [&str; 2] = ["team_admins", "team_entries"];
+/// 只有 Team 的服务器有的 op：管理员的那几个、只认根密钥的那两个，加上设备的三个（Py:110）
+pub const TEAM_OPS: [&str; 12] = [
     "team_enroll",
     "team_invite",
     "team_put",
@@ -138,6 +142,7 @@ pub const TEAM_OPS: [&str; 11] = [
     "team_astate_get",
     "team_astate_put",
     "team_admins",
+    "team_entries",
     "team_join",
     "team_get",
     "team_leave",
@@ -148,6 +153,13 @@ pub const MAX_TEAM_ADMINS: usize = 16;
 pub const MAX_ADMIN_LIST: usize = 8192;
 /// 几位管理员共用的状态（密文，base64）最长多少个字符
 pub const MAX_ASTATE: usize = 524_288;
+/// 一个 Team 最多登记几个入口（entry.rs）
+pub const MAX_TEAM_ENTRIES: usize = 8;
+/// 入口后面最多再接几层入口（一条连接上最多认几行入口说的话）
+pub const MAX_ENTRY_HOPS: u8 = 3;
+/// 数据端口最多记这么多个入口说的那一行里用过的随机数（entry.rs 的 `Spent`：一条经入口来的连接一个，记 5～10 分钟；一个十几个字节）。
+/// 满了以后经入口来的连接先不认（busy）：有人对着入口不停地连，占不满服务器的内存，也拖不住直接连进来的
+pub const MAX_ENTRY_NONCES: usize = 200_000;
 
 // ---- 远程会话的中转、网页端（Py:901-941） ----
 
@@ -281,11 +293,12 @@ pub struct Ctx {
     pub sig_ok: bool,
 }
 
-/// 这三条子命令
+/// 这几条子命令
 pub const CMDS: &[Cmd] = &[
     Cmd::all("team-server", cli::cmd_team_server),
     Cmd::all("team-acme", acme::cmd_team_acme),
     Cmd::all("team-push", gateway::cmd_team_push),
+    Cmd::all("team-entry", entry::cmd_team_entry),
     Cmd::all("commercial-server", commercial::cmd_commercial_server),
 ];
 
@@ -304,8 +317,8 @@ mod tests {
     #[test]
     fn op_lists_match_python() {
         assert_eq!(&TEAM_OPS[..7], &TEAM_ADMIN_OPS[..]);
-        assert_eq!(&TEAM_OPS[7..8], &TEAM_ROOT_OPS[..]);
-        assert_eq!(&TEAM_OPS[8..], &["team_join", "team_get", "team_leave"]);
+        assert_eq!(&TEAM_OPS[7..9], &TEAM_ROOT_OPS[..]);
+        assert_eq!(&TEAM_OPS[9..], &["team_join", "team_get", "team_leave"]);
         assert!(GUEST_OPS.iter().all(|op| RELAY_OPS.contains(op)));
         assert!(!GUEST_OPS.contains(&"pair_open") && !GUEST_OPS.contains(&"relay_host"));
         assert_eq!((MAX_AGE, SEQ_MAX, INVITE_TTL), (315_360_000, 9_007_199_254_740_992, (60, 2_592_000)));

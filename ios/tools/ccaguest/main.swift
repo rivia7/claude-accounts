@@ -25,6 +25,8 @@
 //                           stdout：launched 新会话的编号，没起是 refused 原因码
 //                           原因、没问到是 fail 原因（退出码 1）
 //   unpair 配对编号          取消配对；stdout：unpaired（服务器没问到也删本地的：told-no）
+//   paths                   这台手机到配对的机器所在的每台服务器现在怎么走（RemoteClient.paths），一台一行 JSON：{"server": 服务器的地址,
+//                           "entries": [入口 主机:端口…], "api": 请求经哪个入口发（直接连服务器的是 null）, "relay": 远程会话的连接经哪个入口}
 //   push-set 令牌 环境 [--only 会话编号,…] [--usage]   在配对的机器所在的每台服务器上登记推送（令牌空的是拿掉；--only：只推这几个
 //                           会话，空的是一个都不推；--usage：也推额度的通知）；stdout 一台一行：push 服务器 ok|fail 原因（带了 --only 时
 //                           ok 后面是 only：服务器认了，all：旧的服务器不认、照旧都推；带了 --usage 时再跟 usage：服务器认了，no-usage：不认）
@@ -135,6 +137,7 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
     let team: Any = s.team.map { t -> [String: Any] in
         ["name": t.name, "role": t.role, "coadmin": t.coadmin, "state": t.state, "error": t.error, "seq": t.seq, "accounts": t.accounts,
          "device": t.device, "host": t.host, "joined": t.joinedEpoch ?? NSNull(), "update": t.update ?? NSNull(),
+         "entries": t.entries ?? NSNull(), "via": t.via ?? NSNull(),
          "plan": t.plan.map { ["id": $0.id, "label": $0.label, "tier": $0.tier, "used": $0.used, "max": $0.max, "exp": $0.expiresEpoch ?? NSNull(),
                                "expired": $0.expired, "then": $0.laterLabel ?? NSNull()] as [String: Any] } ?? NSNull()]
     } ?? NSNull()
@@ -470,6 +473,13 @@ case "unpair":
         print(await client.unpair(peer) ? "unpaired" : "told-no")
         finish(0)
     }
+case "paths":
+    for s in client.servers() {
+        let p = client.paths(on: s)
+        let j: [String: Any] = ["server": s.url, "entries": p.entries, "api": p.api ?? NSNull(), "relay": p.relay ?? NSNull()]
+        print(String(decoding: try! JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]), as: UTF8.self))
+    }
+    finish(0)
 case "push-set":
     let usage = args.last == "--usage"
     if usage { args.removeLast() }

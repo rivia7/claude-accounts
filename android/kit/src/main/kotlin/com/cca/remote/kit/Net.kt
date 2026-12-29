@@ -15,7 +15,9 @@ import java.security.KeyStore
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.Executor
+import java.util.concurrent.Future
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
@@ -81,10 +83,10 @@ fun pinOf(certificate: ByteArray): String? = spki(certificate)?.let { "sha256//"
  * TLS 至少 1.2（和 iPhone 的 App 一样：照 ATS 的下限）
  */
 class PinnedTrust(val pins: List<String>) {
-    /** 上一次握手时证书对不上（给出 pin 这个原因，不笼统地说连不上） */
-    @Volatile
-    var pinFailed: Boolean = false
-        private set
+    /** 握手时证书对不上过几次：一个请求前后比一比，多了就是这一次对不上（给出 pin 这个原因，不笼统地说连不上） */
+    private val mismatch = AtomicInteger(0)
+
+    val mismatches: Int get() = mismatch.get()
 
     val socketFactory: SSLSocketFactory
     val hostnameVerifier: HostnameVerifier
@@ -100,7 +102,7 @@ class PinnedTrust(val pins: List<String>) {
                     override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                         val pin = chain?.firstOrNull()?.let { pinOf(it.encoded) }
                         if (pin == null || pin !in pins) {
-                            pinFailed = true
+                            mismatch.incrementAndGet()
                             throw CertificateException("pin")
                         }
                     }
@@ -148,14 +150,96 @@ private class Tls12(private val base: SSLSocketFactory) : SSLSocketFactory() {
 }
 
 /** 发签了名的请求（POST /v1/<op>，格式见 server/README.md「请求」） */
-class Requester(val server: ServerRef, val identity: Identity) {
+class Requester(val server: ServerRef, val identity: Identity, private val book: Book? = null) {
+    /** 服务器有别的地址（入口，Route.kt）时这一次照什么先后试、试完记一笔：RemoteClient 给的。没给的只有服务器自己的地址 */
+    class Book(val order: () -> List<String>, val settle: (good: String?, failed: List<String>) -> Unit)
+
     private val trust = PinnedTrust(server.pins)
     private val lock = Any()
 
     /** 这台设备的钟和服务器差多少秒（服务器说钟不准时照它的时间再发一次） */
     private var skew = 0.0
 
-    /** 回服务器的 JSON；不是 200 抛 RemoteFailure */
+    /** 后面还有别的地址时连接的那一段等多久（秒；测试里调短） */
+    @Volatile
+    var connectWait: Double = CONNECT_WAIT
+
+    /** 只有测试给：地址可以是 http 的（真的地址都是 https：ServerRef、Routes.entryURL 只出这一种） */
+    @Volatile
+    var plain: Boolean = false
+
+    /** 一个地址上试一次的结果 */
+    private sealed class Sent {
+        /** 服务器回了话：内容、HTTP 状态码 */
+        class Reply(val data: ByteArray?, val status: Int) : Sent()
+
+        /** 请求没发出去（握手都没完成：连不上、太久、证书不是钉住的那张）：原因是 unreachable、pin。可以换个地址 */
+        class Unsent(val why: String) : Sent()
+
+        /** 发出去了、没等到回话：说不准服务器收没收到 */
+        data object Lost : Sent()
+    }
+
+    /** 往一个地址发一次。connectWait：连接的那一段（TCP、TLS 的握手）最多等多久（秒；后面还有别的地址时才给） */
+    private fun once(base: String, op: String, body: ByteArray, sig: String, connectWait: Double?): Sent {
+        if (!base.startsWith("https://") && !plain) return Sent.Unsent("unreachable")
+        val url = try {
+            URL(base + "/v1/" + op)
+        } catch (e: MalformedURLException) {
+            return Sent.Unsent("unreachable")
+        }
+        val before = trust.mismatches
+        // 0：还在连（TCP、TLS 的握手）；1：连上了，请求交给连接了；2：连得太久，叫停了
+        val stage = AtomicInteger(0)
+        var watch: Future<*>? = null
+        // 没成：证书不是钉住的那张、请求没发出去的可以换个地址；交给连接以后才出的事说不准服务器收没收到
+        fun missed(): Sent =
+            if (trust.mismatches != before) {
+                Sent.Unsent("pin")
+            } else if (stage.get() == 1) {
+                Sent.Lost
+            } else {
+                Sent.Unsent("unreachable")
+            }
+        try {
+            val c = url.openConnection(Proxy.NO_PROXY) as HttpURLConnection // 和 cca 的 --noproxy 一样：不经系统设置的代理（中转是端到端加密的）
+            if (c is HttpsURLConnection) {
+                c.sslSocketFactory = trust.socketFactory
+                c.hostnameVerifier = trust.hostnameVerifier
+            }
+            // 服务器替 pair_get 最多等 10 秒：给得比它长；手机的网络半死不活时不一直挂着
+            c.connectTimeout = connectWait?.let { (it * 1000).toInt().coerceIn(1, TIMEOUT_MS) } ?: TIMEOUT_MS
+            c.readTimeout = TIMEOUT_MS
+            c.useCaches = false
+            c.instanceFollowRedirects = false
+            c.requestMethod = "POST"
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            c.setRequestProperty("X-Cca-Sig", utf8(sig).b64)
+            c.setFixedLengthStreamingMode(body.size)
+            // connectTimeout 只管 TCP 的那一段，握手也要算上：到点了还没连上就断开这条连接（下面拿 outputStream 的那一句抛出来）
+            if (connectWait != null) watch = watchdog.after(connectWait) { if (stage.compareAndSet(0, 2)) c.disconnect() }
+            val out = c.outputStream
+            if (!stage.compareAndSet(0, 1)) throw IOException("连得太久")
+            out.use { it.write(body) }
+            val status = c.responseCode
+            val data = (if (status >= HttpURLConnection.HTTP_BAD_REQUEST) c.errorStream else c.inputStream)?.use { readAll(it) }
+            return Sent.Reply(data, status)
+        } catch (e: IOException) {
+            return missed()
+        } catch (e: RuntimeException) {
+            // 叫停的那一下正好撞上还在连的（系统的 HTTP 连接不是为了别的线程断开它写的）：照没成算
+            return missed()
+        } finally {
+            watch?.cancel(false)
+        }
+    }
+
+    /**
+     * 回服务器的 JSON；不是 200 抛 RemoteFailure。服务器有别的地址（入口）时照记着的先后一个个试：只有请求确实没发出去的
+     * （连不上、握手没完成、证书不是钉住的那张）才换下一个地址；发出去了、没等到回话的不换地址重发（说不准服务器收没收到：
+     * 配对码只能用一次，签过名的请求再发一遍是重放）。几个地址合起来不比一个请求能等的久——和 cca 的 hub_curl 一样
+     */
     fun post(op: String, extra: Map<String, Any?>, again: Boolean = true): Map<String, Any?> {
         val ts = nowEpoch() + synchronized(lock) { skew }
         val obj = LinkedHashMap(extra)
@@ -166,33 +250,34 @@ class Requester(val server: ServerRef, val identity: Identity) {
         obj["nonce"] = random(16).hex
         val body = Json.bytes(obj)
         val sig = identity.sign(body)
-        val url = try {
+        try {
             URL(server.url + "/v1/" + op)
         } catch (e: MalformedURLException) {
             throw RemoteFailure("error")
         }
-        val status: Int
-        val data: ByteArray?
-        try {
-            val c = url.openConnection(Proxy.NO_PROXY) as HttpsURLConnection // 和 cca 的 --noproxy 一样：不经系统设置的代理（中转是端到端加密的）
-            c.sslSocketFactory = trust.socketFactory
-            c.hostnameVerifier = trust.hostnameVerifier
-            c.connectTimeout = TIMEOUT_MS // 服务器替 pair_get 最多等 10 秒：给得比它长；手机的网络半死不活时不一直挂着
-            c.readTimeout = TIMEOUT_MS
-            c.useCaches = false
-            c.instanceFollowRedirects = false
-            c.requestMethod = "POST"
-            c.doOutput = true
-            c.setRequestProperty("Content-Type", "application/json")
-            c.setRequestProperty("X-Cca-Sig", utf8(sig).b64)
-            c.setFixedLengthStreamingMode(body.size)
-            c.outputStream.use { it.write(body) }
-            status = c.responseCode
-            data = (if (status >= HttpURLConnection.HTTP_BAD_REQUEST) c.errorStream else c.inputStream)?.use { readAll(it) }
-        } catch (e: IOException) {
-            throw RemoteFailure(if (trust.pinFailed) "pin" else "unreachable")
+        val urls = book?.order?.invoke() ?: listOf(server.url)
+        val begin = monotonic()
+        val failed = ArrayList<String>()
+        var why = "unreachable"
+        var reply: Sent.Reply? = null
+        var good: String? = null
+        for ((i, base) in urls.withIndex()) {
+            if (i > 0 && TIMEOUT_MS / 1000.0 - (monotonic() - begin) < 2) break
+            val sent = once(base, op, body, sig, if (i + 1 < urls.size) connectWait else null)
+            if (sent is Sent.Reply) {
+                reply = sent
+                good = base
+                break
+            }
+            if (sent !is Sent.Unsent) break
+            // 证书不对比连不上要紧：有一个地址是这样就照它说
+            if (sent.why != "unreachable") why = sent.why
+            failed.add(base)
         }
-        val j = data?.let { jsonObject(Json.parse(it)) }
+        if (urls.size > 1) book?.settle?.invoke(good, failed)
+        val got = reply ?: throw RemoteFailure(why)
+        val status = got.status
+        val j = got.data?.let { jsonObject(Json.parse(it)) }
         if (status == 200 && j != null && j["ok"] == true) return j
         val err = (j?.get("error") as? String)?.takeIf { ERROR_WORD.matches(it) } ?: "error"
         if (err == "clock" && again) {
@@ -208,8 +293,15 @@ class Requester(val server: ServerRef, val identity: Identity) {
     private fun readAll(s: InputStream): ByteArray = s.readBytes()
 
     companion object {
+        /** 一个请求最多等这么久（毫秒） */
         const val TIMEOUT_MS = 25_000
+
+        /** 后面还有别的地址时，连接的那一段（TCP、TLS 的握手）最多等这么久（秒）就换（cca 的 curl --connect-timeout 5） */
+        const val CONNECT_WAIT = 5.0
         private val ERROR_WORD = Regex("^[a-z_]{1,32}$")
+
+        /** 到点了叫停还在连的请求（一条线，闲了自己退掉） */
+        private val watchdog = SerialQueue("cca.http.watch")
     }
 }
 

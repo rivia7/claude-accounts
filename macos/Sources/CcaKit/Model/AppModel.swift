@@ -1451,6 +1451,8 @@ final class AppModel {
         // 经提问会话恢复了一个账号的默认别名、换了键：读新的 state 时改名还算在进行（fixSelection 不会因为旧键没了就回总览），读完换成新键
         let resetting = aliasResetFlow.flatMap { $0.flow === flow ? $0.ref : nil }
         aliasResetFlow = nil
+        // 入口的流程（添加、更新、去掉）成没成都算：登记去掉了、那台机器上的没卸成也是失败收场，名单已经变了
+        let entryFlow = flow?.handoff.arguments.starts(with: ["team", "entry"]) == true
         let renamed: (from: AccountRef, to: String)? = {
             guard let ref = resetting, let r = result, r.code == .aliasReset, let key = nonEmpty(r.key), key != ref.key else { return nil }
             return (ref, key)
@@ -1463,8 +1465,8 @@ final class AppModel {
         if result?.code == .remotePaired { refreshRemote(manual: true) }   // 配好了：马上列出那台机器和它上面的会话
         if result?.code == .teamActivated, let t = activatingTeam { teamBrowserOpen.insert(t) }   // 激活好了：接着给账号启用
         activatingTeam = nil
-        // 给一个账号设好了收登录邮件的 Gmail、登录密码、登录用的 iPhone：展开着的 Team 再问一次（那一块照它列）
-        if result?.code == .teamMail || result?.code == .teamPassword || result?.code == .teamIOS {
+        // 给一个账号设好了收登录邮件的 Gmail、登录密码、登录用的 iPhone，动过入口：展开着的 Team 再问一次（那一块照它列）
+        if result?.code == .teamMail || result?.code == .teamPassword || result?.code == .teamIOS || entryFlow {
             for t in teams where t.isAdmin && teamExpanded.contains(t.id) { refreshTeamDevices(t, manual: true) }
         }
         Task { [weak self] in
@@ -3000,6 +3002,28 @@ final class AppModel {
     func deployTeam(_ t: TeamEntry) {
         guard phase == .ready, teamAvailable, t.isAdmin else { return }
         run(.teamDeploy(team: t.id))
+    }
+
+    /// 「添加入口…」和入口那一行的「更新…」（PROTOCOL 4.14「入口」）：提问会话（`cca team entry <Team> add [用户@主机]`：和部署一样问那台机器的
+    /// 地址、SSH 用户和端口，登录不了时问密码；target 是这台 Mac 上次把它装到的那台，预填它，再装一次就是更新）。只有建 Team 的设备能；
+    /// cca 没给 `entries`（旧版，或者这个 Team 用不了入口）时不做
+    func addTeamEntry(_ t: TeamEntry, target: String? = nil) {
+        guard phase == .ready, teamAvailable, t.isOwner, t.entries != nil, !teamBusy else { return }
+        run(.teamEntryAdd(team: t.id, target: target))
+    }
+
+    /// 入口那一行的「去掉…」「卸载…」：提问会话（`cca team entry <Team> rm <主机:端口>`：cca 先问同意 `consent.team_entry_rm`，这台 Mac 装的
+    /// 接着经 SSH 卸载，登录不了时问密码）。只有建 Team 的设备能
+    func removeTeamEntry(_ t: TeamEntry, host: String) {
+        guard phase == .ready, teamAvailable, t.isOwner, t.entries != nil, !teamBusy, !host.isEmpty else { return }
+        run(.teamEntryRemove(team: t.id, host: host))
+    }
+
+    /// 「手动添加入口地址…」：提问会话（`cca team entry <Team> use`，`team.entry_use` 问地址；经它连得上服务器才记下、马上同步一次）。
+    /// 这台 Mac 连不上服务器、手里的配置里又还没有入口时用，谁都能用
+    func useTeamEntry(_ t: TeamEntry) {
+        guard phase == .ready, teamAvailable, t.entries != nil, !teamBusy else { return }
+        run(.teamEntryUse(team: t.id))
     }
 
     /// 「导出配置…」：保存面板选好文件（面板问过要不要换掉已有的），`cca team export <Team> <文件> --force`。文件里有节点的密钥：

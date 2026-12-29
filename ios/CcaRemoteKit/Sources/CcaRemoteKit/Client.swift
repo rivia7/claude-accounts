@@ -114,6 +114,8 @@ public final class RemoteClient: @unchecked Sendable {
     private var lans = [String: [String: [String]]]()
     /// 直接连没成的电脑（配对编号 → 什么时候，单调时钟）：Lan.skipAfterMiss 里不再试
     private var lanMissed = [String: Double]()
+    /// 各台服务器的入口和记着的先后（服务器的地址 → 存着的那一份，Route.swift）：读过一次就留在这里
+    private var nets = [String: ServerNet]()
     /// 配对时告诉对方这台设备叫什么
     public var deviceName: String
 
@@ -126,6 +128,7 @@ public final class RemoteClient: @unchecked Sendable {
 
     private func idKey(_ s: ServerRef) -> String { "id " + s.url }
     private func pKey(_ pid: String) -> String { "p " + pid }
+    private func netKey(_ s: ServerRef) -> String { "net " + s.url }
 
     /// 这台设备在这台服务器上的身份：第一次用时生成。每台服务器一把（几台服务器之间认不出是同一台手机）
     func identity(for server: ServerRef) throws -> Identity {
@@ -144,9 +147,89 @@ public final class RemoteClient: @unchecked Sendable {
         if let r = requesters[server.url], r.server == server {
             return r
         }
-        let r = Requester(server: server, identity: try identity(for: server))
+        let book = Requester.Book(order: { [weak self] in self?.routeOrder(server, .api) ?? [server.url] },
+                                  settle: { [weak self] good, failed in self?.routeSettle(server, .api, good: good, failed: failed) })
+        let r = Requester(server: server, identity: try identity(for: server), book: book)
         requesters[server.url] = r
         return r
+    }
+
+    // MARK: 入口（Route.swift）
+
+    /// 这台服务器记着的那一份（在 lock 里调）
+    private func netLocked(_ s: ServerRef) -> ServerNet {
+        if let n = nets[s.url] { return n }
+        let n = ServerNet(data: store.secret(netKey(s)))
+        nets[s.url] = n
+        return n
+    }
+
+    /// 存下（在 lock 里调）：什么都没记的不留。存不成不算错（只是下次再试一遍）
+    private func saveLocked(_ s: ServerRef, _ net: ServerNet) {
+        nets[s.url] = net
+        try? store.setSecret(netKey(s), net.isEmpty ? nil : net.data)
+    }
+
+    /// 这台服务器的几个地址（在 lock 里调）：第一个是它自己的；没有指纹的（照证书机构验的）没有入口
+    private func urlsLocked(_ s: ServerRef) -> [String] {
+        s.pins.isEmpty ? [s.url] : [s.url] + netLocked(s).alt.filter { $0 != s.url }
+    }
+
+    /// 这一次照什么先后试
+    func routeOrder(_ s: ServerRef, _ lane: RouteLane) -> [String] {
+        lock.withLock {
+            let urls = urlsLocked(s)
+            return urls.count > 1 ? Routes.order(urls, netLocked(s)[lane], now: Int(Date().timeIntervalSince1970)) : urls
+        }
+    }
+
+    /// 试完了：good 是通了的那个（没有是 nil），failed 是连不上的那几个。变了才存
+    func routeSettle(_ s: ServerRef, _ lane: RouteLane, good: String?, failed: [String]) {
+        lock.withLock {
+            let urls = urlsLocked(s)
+            guard urls.count > 1 else { return }
+            var net = netLocked(s)
+            guard let new = Routes.settled(urls, net[lane], good: good, failed: failed, now: Int(Date().timeIntervalSince1970)) else { return }
+            net[lane] = new
+            saveLocked(s, net)
+        }
+    }
+
+    /// 这台服务器的入口换成这一份（https://主机:端口）。merge：二维码里的（可能放不下整份）排在前面、手里原来的接在后面；
+    /// 不是 merge 的（电脑放上来的 Team 状态里的整份）就照它。没变不存
+    func setEntries(_ s: ServerRef, _ urls: [String], merge: Bool = false) {
+        guard !s.pins.isEmpty else { return }
+        lock.withLock {
+            var net = netLocked(s)
+            var alt = [String]()
+            for u in urls + (merge ? net.alt : []) where u != s.url && !alt.contains(u) && alt.count < Routes.altMax {
+                alt.append(u)
+            }
+            guard alt != net.alt else { return }
+            // 一个入口都没有了：记着的先后也不留
+            if alt.isEmpty { net = ServerNet() }
+            net.alt = alt
+            saveLocked(s, net)
+        }
+    }
+
+    /// 这台手机到这台服务器现在怎么走：有哪些入口，请求、远程会话的连接各经哪个（设置页里说；直接连的是 nil）
+    public func paths(on server: ServerRef) -> ServerPaths {
+        lock.withLock {
+            let net = netLocked(server)
+            let alt = server.pins.isEmpty ? [] : net.alt.filter { $0 != server.url }
+            let via = { (r: RouteRec) in alt.contains(r.url) ? Routes.entryText(r.url) : nil }
+            return ServerPaths(entries: alt.map(Routes.entryText), api: via(net.api), relay: via(net.relay))
+        }
+    }
+
+    /// 这台服务器上一个配对都没有了：入口、记着的先后不留
+    private func forgetNet(_ s: ServerRef) {
+        guard !peers().contains(where: { $0.server.url == s.url }) else { return }
+        lock.withLock {
+            nets[s.url] = nil
+            try? store.setSecret(netKey(s), nil)
+        }
     }
 
     public func peers() -> [Peer] {
@@ -196,6 +279,18 @@ public final class RemoteClient: @unchecked Sendable {
 
     /// 扫到的二维码（或者粘贴的链接）里的配对码：和那台机器配对。回配对表里新的那一项
     public func pair(_ invite: PairInvite, progress: @Sendable (PairStep) -> Void = { _ in }) async throws -> Peer {
+        // 二维码里的入口先记下：这台手机连不上服务器自己的地址时，配对的请求就经它们走
+        setEntries(invite.server, invite.entries, merge: true)
+        do {
+            return try await pairing(invite, progress: progress)
+        } catch {
+            // 没配成：这台服务器上一个配对都没有的话，入口也不留
+            forgetNet(invite.server)
+            throw error
+        }
+    }
+
+    private func pairing(_ invite: PairInvite, progress: @Sendable (PairStep) -> Void) async throws -> Peer {
         let req = try requester(invite.server)
         let me = req.identity
         progress(.deriving)
@@ -269,6 +364,7 @@ public final class RemoteClient: @unchecked Sendable {
         }
         try? setPeers(peers().filter { $0.pid != peer.pid })
         try? store.setSecret(pKey(peer.pid), nil)
+        forgetNet(peer.server)
         return told
     }
 
@@ -311,7 +407,7 @@ public final class RemoteClient: @unchecked Sendable {
         let served = j["status"] is [String: Any]
         let status = j["status"] as? [String: Any] ?? [:]
         let now = Date().timeIntervalSince1970
-        return ps.map { peer in
+        let listed = ps.map { peer in
             guard let p = store.secret(pKey(peer.pid)) else {
                 return PeerListing(peer: peer, gone: known[peer.pid] == nil, sessions: [], failure: RemoteFailure("no_key"), statusServed: served)
             }
@@ -338,6 +434,15 @@ public final class RemoteClient: @unchecked Sendable {
             return PeerListing(peer: peer, gone: known[peer.pid] == nil, sessions: sessions, failure: nil, status: st, statusServed: served,
                                launcher: launcher)
         }
+        // 这台服务器的入口：照各台电脑放上来的 Team 状态里配置最新的那一份（一样新的照配对表的先后）；都没说的（旧版的 cca）留着手里的
+        var newest: HostTeam?
+        for t in listed.compactMap({ $0.status?.team }) where t.entries != nil && t.seq > (newest?.seq ?? -1) {
+            newest = t
+        }
+        if let e = newest?.entries {
+            setEntries(server, Routes.entryURLs(e, primary: server.url))
+        }
+        return listed
     }
 
     /// relay_list 回的一个配对的状态（`{"blob", "age"}`，和手里那一份一样的是 `{"same": true, "age"}`）：解开、记下；没有的（还没放过、
@@ -379,8 +484,20 @@ public final class RemoteClient: @unchecked Sendable {
               let tkey = Bytes.unb64(ts), tkey.count == 32, let port = jsonInt(t["port"]), (1...65535).contains(port),
               let channel = Channel(p: p, pid: peer.pid, sid: sid, fpH: peer.fp, fpV: req.identity.fp)
         else { throw RemoteFailure("error") }
-        let link = Link(host: peer.server.host, port: UInt16(port), route: .relay(tid: tid, tkey: tkey), channel: channel, cols: cols,
-                        rows: rows, readOnly: readOnly, first: first, queue: queue, events: events)
+        // 服务器自己的地址：数据端口是票据里说的；入口只有一个端口，接口和数据都走它。照记着的先后一个个试（Link）
+        let server = peer.server
+        var targets = [Link.Target]()
+        for u in routeOrder(server, .relay) {
+            if u == server.url {
+                targets.append(Link.Target(host: server.host, port: UInt16(port), url: u))
+            } else if let hp = Routes.hostPort(u) {
+                targets.append(Link.Target(host: hp.host, port: hp.port, url: u))
+            }
+        }
+        let link = Link(targets: targets, route: .relay(tid: tid, tkey: tkey), channel: channel, cols: cols, rows: rows, readOnly: readOnly,
+                        first: first, queue: queue, events: events) { [weak self] good, failed in
+            self?.routeSettle(server, .relay, good: good, failed: failed)
+        }
         link.start()
         return link
     }

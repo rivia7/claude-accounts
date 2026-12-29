@@ -1,5 +1,5 @@
 // Mac 上「和手机配对…」那个二维码里的链接（PairInvite.swift；cca remote pair --web 给的）：
-// cca-remote://pair?v=1&u=服务器的地址&p=证书公钥的指纹（0～4 个）&c=配对码&n=机器名[&t=Team 的名字]
+// cca-remote://pair?v=1&u=服务器的地址&p=证书公钥的指纹（0～4 个）&c=配对码&n=机器名[&t=Team 的名字][&a=入口]
 // 格式见 docs/dev/ios.md「二维码里的链接」，出它的是 cli/src/cmd/remote/pair.rs 的 app_link
 package com.cca.remote.kit
 
@@ -57,9 +57,15 @@ class PairInvite(
     val machine: String,
     /** 配对记在哪个 Team 的服务器上（Team 的名字，给人看的；维护者的服务器没有） */
     val team: String?,
+    /**
+     * 这台服务器的入口（Route.kt；https://主机:端口）：链接里的 a（主机:端口，逗号隔开的一项）。写法不对的、重复的不要，最多 8 个；
+     * 没有指纹的服务器（照证书机构验的）没有入口。连不上服务器自己的地址时配对的请求就经它们走
+     */
+    val entries: List<String> = emptyList(),
 ) {
     override fun equals(other: Any?): Boolean =
-        other is PairInvite && server == other.server && code.contentEquals(other.code) && machine == other.machine && team == other.team
+        other is PairInvite && server == other.server && code.contentEquals(other.code) && machine == other.machine && team == other.team &&
+            entries == other.entries
 
     override fun hashCode(): Int = server.hashCode() * 31 + code.contentHashCode()
 
@@ -89,7 +95,8 @@ class PairInvite(
             if (one["v"] != "1") return null
             val server = ServerRef.of(one["u"] ?: return null, pins) ?: return null
             val code = codeBytes(one["c"] ?: return null) ?: return null
-            return PairInvite(server, code, clean(one["n"], 48), one["t"]?.let { clean(it, 64) }?.takeIf { it.isNotEmpty() })
+            val entries = if (server.pins.isEmpty()) emptyList() else Routes.entryURLs((one["a"] ?: "").split(','), server.url)
+            return PairInvite(server, code, clean(one["n"], 48), one["t"]?.let { clean(it, 64) }?.takeIf { it.isNotEmpty() }, entries)
         }
     }
 }

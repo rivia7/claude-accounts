@@ -294,6 +294,11 @@ A6：照 iPhone 的 `TabView`，底下五个标签：总览、用量统计、折
   字在 `ui/ActualTexts.kt`（和 iPhone、Mac App 一字不差）。TestDriver 的 `account-actual` 一打开就滚到这一节（`actualIndex`，和 iPhone 的 `-screen account-actual` 一样）。
   `bash android/box.sh test` 过了（2026-12-29）：单元测试 253 个（多了 `ActualModelsTest` 的 4 个）、截图 131 张（多了 `api37-account-actual`，和 iPhone 的同一张对着看过）；
   `bash android/box.sh e2e` 的 `android_kit` 通过 23 个（对照两边都是 610 项：多了实际模型的 2 项；跳过的一个是 `term_page`）
+- 入口（2026-12-30，和命令行、Mac App、iPhone 同一次：team.md「入口」）：`:kit` 的 `Route.kt`（iPhone 的 `Route.swift`：服务器有几个地址时的先后和记性，记在 `RemoteStore` 的 `net <地址>`）、`PairInvite` 的 `a`、
+  `HostTeam.entries` / `via`，`Requester.post`、`Link` 和直推的 `Listener` 照先后换地址，`RemoteClient.paths`；`ccaguest` 的 `paths`、`statusJSON` 的 `entries` / `via`。界面：「共享与同步」里每台电脑在 Team 里
+  多一行入口（`ui/Sharing.kt`，`Texts.teamEntries`），设置里配对的电脑下面在经入口连着时说一句（`Texts.peerEntry`；`Backend.paths`、`AppModel.paths` 在 IO 线程上读）；演示的两台电脑带着一个入口
+  （一台直接连、一台经它）；`AccountPagesTest` 多了 `teamEntriesSayWhichWay`。2026-12-30 在测试机上 `test`（单元测试 254 个；`api37-sharing.png`、`api26-sharing.png` 里有入口那一行）、
+  `e2e`（android_kit 24 个：多了 `a_phone_behind_an_entry`，对照两边都是 626 项；`term_page` 照例跳过）都过了。设置里那一句要真的经入口连着才有，演示的数据里没有，截图里看不到
 
 ### 远程启动、远程管理
 A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账号页上的那几个按钮做，样子、口径、说法照它（iPhone 照 Mac App）。请电脑做的都经那台电脑的启动器
@@ -693,9 +698,10 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   用不了的那一项 App 不该说），再开着动画进出一次全屏（`motion_check`：系统的动画时长放回 1 倍，按两下 Ctrl+Alt+Enter，每按一下动画开始过、挪完了（TestDriver
   `--ez sizes true` 的 `glide`、`glide end`），框挪完了是最后的大小（没有 `glide stuck`），每一格的终端只改一次大小（`view`），api37 的整页终端也这样看一遍）。回归不跑它（要测试机）：动了 `android/`，提交前跑一遍、看截图
 - 端到端：`bash android/box.sh e2e`（几分钟）。这台 Mac 上照测试机的芯片交叉编好辅助程序、`cca-test`、`suite`（musl，和 `tests/linux.sh` 一样的编法），连同源码送过去；
-  那头编 `ccaguest`（`:guest:installDist`），在临时容器里跑 `suite --module android_kit`：`kit::phone` 里和 iPhone 共用的 10 个（对照 `kit::spec`，两份通过的项数都要正好是 `KIT_CHECKS`；配对、列会话、接入、敲键、只看、
-  结束会话、改名和贴图片、局域网直连、远程启动、远程管理（含普通屏幕、局域网直连的开关）、推送、账号的状态（Android 的另查新版本的那一项 `android`）），Android 才有的直推 `direct_pushes_reach_the_phone`（写在 `tests/android_kit.rs` 里，用 `kit::phone` 的 `Guest`）；
-  真的 cca（送去的辅助程序）、真的服务器（`kit::relay`），手机那一头是 `ccaguest`（`CCA_ANDROID_GUEST` 指给它；没有时这 11 个跳过，所以这台 Mac 上的回归里它们是跳过的）。
+  那头编 `ccaguest`（`:guest:installDist`），在临时容器里跑 `suite --module android_kit`：`kit::phone` 里和 iPhone 共用的 13 个（对照 `kit::spec`，两份通过的项数都要正好是 `KIT_CHECKS`；配对、列会话、接入、敲键、只看、
+  配对码不对和用过的（`wrong_pin_and_used_code`）、结束会话、改名和贴图片、评审找到的在手机上定（`a_phone_decides_review_findings`）、局域网直连、远程启动、远程管理（含普通屏幕、局域网直连的开关）、
+  远程管理里 Team 的几样（`a_phone_manages_team_things`）、推送、账号的状态（Android 的另查新版本的那一项 `android`）、服务器有入口时手机经它连（`a_phone_behind_an_entry`）），Android 才有的直推 `direct_pushes_reach_the_phone`（写在 `tests/android_kit.rs` 里，用 `kit::phone` 的 `Guest`）；
+  真的 cca（送去的辅助程序）、真的服务器（`kit::relay`），手机那一头是 `ccaguest`（`CCA_ANDROID_GUEST` 指给它；没有时这 14 个跳过，所以这台 Mac 上的回归里它们是跳过的）。
   再加模拟器里真的 App：`in_the_emulator`（`CCA_ANDROID_APK` 指着调试版，没有时跳过）。suite 的容器和模拟器的容器共用网络（`--network container:`），`adb` 连得上它；App 经 `adb reverse` 连 suite 在 127.0.0.1 上起的服务器。
   每次先卸载再装；配对链接像别的 App 那样打开（系统照清单交给 App，停在「先问一句」，问的是链接里写的那台电脑），再经 TestDriver 配对、
   列会话（电脑上记着的是 App 的默认名字；box 把会话的说明封给新配的手机要一会儿，重开 App 查到为止，最多 30 秒），

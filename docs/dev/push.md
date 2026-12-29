@@ -97,7 +97,7 @@ Mac 上的 cca App 不经推送：自己照同一个规则在本机弹（usage.m
    服务器没接推送网关也行
 2. 宿主、电脑那头什么都不变：照旧发 `PUSH`、`push_note`、`status_put` 的 `later`。服务器挑出要推给这台手机的（规则和推送服务的一样：`sids`、`usage`），
    不转网关，放进它的信箱（`remote.rs` 的 `route` → `box_put`：只在内存里，`BOX_MAX`、`BOX_TOTAL`、`BOX_TTL`）
-3. App 发 `push_listen` 换票据，连数据端口（角色 `listen`，`relay.rs` 的 `listen`）：服务器先说信箱里有几条，再一条一帧发过来，之后来了马上发；
+3. App 发 `push_listen` 换票据，连数据端口（角色 `listen`，`relay.rs` 的 `listen`；服务器有入口时照先后换地址，和会话的连接一样：team.md「入口」）：服务器先说信箱里有几条，再一条一帧发过来，之后来了马上发；
    App 弹出来以后回执（ACK），服务器拿掉。没回执的换一条连接时再发，App 照通知的编号去重（和推送服务一样，同一条可能到两次）
 4. App 解开：和通知扩展同一份（`noteOpen`：配对的通知密钥），字也一样（`NoteCard`）
 5. 一直连着：App 隔 `LISTEN_PING`（240 秒）说一声 PING，服务器 `LISTEN_IDLE`（900 秒）没听到就断开；App 说了没回音就当断了、重新连。

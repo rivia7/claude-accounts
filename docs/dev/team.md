@@ -171,7 +171,7 @@
 
 ```
 {"v": 1, "at": 管理员发布的时间, "name": Team 的名字, "salt": 盐,
- "server": {"u": 地址, "p": [证书公钥的指纹…]},
+ "server": {"u": 地址, "p": [证书公钥的指纹…], "alt": [入口的地址…]（有入口时才有，下面「入口」）},
  "accounts": {"claude": {邮箱: 节点}, "codex": {…}, "agy": {…}},
  "aliases": {邮箱: 别名（3.5.3-beta.5 起每个账号都有：没起过的是默认编的「Team 的名字-N」，3.7.10 及以前是 team-N）},
  "tool_aliases": {"claude": {邮箱: 别名}, "codex": {…}, "agy": {…}}（3.5.3-beta.6 起）,
@@ -710,6 +710,85 @@ push.md「直推」）：只给手机用、cca 自己不靠它，所以 `SERVER_
 网页端、共用的证书助手、从各自的证书助手搬到共用的都在它上面做过），systemd 那一种只在假服务器（`tests/kit/hubbox.rs`）上跑过（证书助手换成假的；
 `tests/linux.sh` 会在各个发行版的容器里跑同一份测试）。`cca team deploy` 传不了 `--relay-port`、`--no-relay`（要换中转的端口、不开中转的，在服务器上直接运行安装脚本）。
 
+## 入口（服务器的别的地址）
+
+要解决的（用户 2026-12-29 提的）：机器 1 连不上服务器 A、连得上机器 B，机器 2 反过来，A 和 B 之间是通的——两台照样要同步配置和用量、互相接远程会话。
+做法是「一台服务器 + 几个入口」，不是几台服务器互相同步：Team 的状态（设备、邀请、配置、密文、配对、会话）还是只有服务器那一份，入口是另一台机器上
+只转连接的小程序（`cca-core team-entry`），连不上服务器、连得上它的设备经它走。这样序号、只能用一次的邀请、配对这些都不用在两台服务器之间对账，
+证书和各台设备钉着的指纹也不变（入口只转字节：发给接口的请求在它上面还是 TLS 的密文，远程会话本来就是端到端加密的）。线上的格式（入口对服务器说的
+那一行、`team_entries`）在 server/README.md「入口」。
+
+做不了、不做的：
+
+- 照证书机构验证书的服务器（托管平台、反向代理后面的：没有指纹）没有入口——入口不换证书，地址又和证书对不上；没开中转的服务器也没有（入口转到的是数据端口）
+- 手机的网页端不经入口（浏览器要的证书是给服务器自己的地址签的）；手机上的 App 经入口（下面「手机」）
+- 一个 Team 最多 8 个（`route::ALT_MAX` ↔ 服务端的 `MAX_TEAM_ENTRIES` ↔ 两个手机协议核心的 `Routes.altMax`）；入口后面再接入口最多 3 层
+- 服务器本身停了，入口什么都转不了：它不存东西，不是备份
+
+### 服务端
+
+`cli/src/server/entry.rs`（那一行怎么写、怎么验，入口的密钥，`team-entry` 的参数、`--check`）、`entry/pipe.rs`（转连接的循环：一个线程 `poll` 着所有连接，
+连服务器在另起的线程里做；隔 60 秒问服务器一声）。服务器这一头在 `relay.rs` 的 `entry_line` / `entry_check` / `hand_api`：数据端口上先认入口的那一行，
+连接从此算在入口报的设备的地址上（同一个 IP 的连接数、限流照它），后面是 TLS 的握手就交给处理请求的那一头（`front.rs`），不然照旧是数据端口的开场白。
+名单由根密钥换（`team_entries`，`TEAM_ROOT_OPS`）；中转那一份记着各个入口最近一次连上来的时间。那一行里用过的随机数记在 `entry::Spent`：照那一行的时间分格子、
+认不了的整格扔掉，一共最多 `MAX_ENTRY_NONCES` 个，满了回 `busy`——入口谁都连得上、不限快慢，一条连接一个随机数，所以记一个不扫全部、总数有上限
+（有人对着入口猛连时挤掉的只是经入口来的连接，中转的线程和直接连进来的不受拖累）。服务端的级别升到 5（`server::LEVEL`），cca 平常不靠它：
+`SERVER_NEED` 还是 3（升上去所有 Team 都会提示「服务器要更新」），只有 `cca team entry` 的管理员那几样要——服务器不认 `team_entries`（404）时说先更新服务器。
+
+### 设备走哪个地址
+
+`cli/src/cmd/team/route.rs`（规矩和记性）。一台服务器的地址是它自己的那一个（team.json 的 `url`）加上入口（`alt`，`https://主机:端口`）：
+
+- 先后：服务器自己的排最前，然后是上次通的，然后是别的；试过连不上的歇一阵（30 分钟起、每次加倍、最多一天），歇着的排到最后——只是排到最后，
+  一个都不通时照样全试一遍。歇够了先试一次服务器自己的：能直连就不绕路
+- 记在 `teams/<编号>/route.json`（600）：`{"v": 1, "api": 记录, "relay": 记录}`，接口（HTTPS 的请求）和数据端口（远程会话）各记各的（防火墙可能只拦其中一个）；
+  记录是 `{"url": 上次通的, "at": 什么时候换成它的, "down": {地址: {"n": 连着几次没通, "at": 最近一次}}}`。只在变了的时候写；`CCA_RO` 下只看不写；
+  没有入口的 Team 不读也不写这个文件（和以前一次都不差）
+- 接口（`presence.rs` 的 `hub_curl`，同步配置、设备统计、折合金额、记下的 key、远程会话的请求都经它）：只有请求确实没发出去的（TLS 的握手都没完成：
+  连不上、超时、证书不是钉住的那张）才换下一个地址；发出去了、没等到回话的不换地址重发（说不准服务器收没收到：邀请只能用一次，签过名的请求再发一遍是重放）。
+  每个地址连接最多等 5 秒，几个地址合起来不比原来的时限长
+- 数据端口（`remote/relay.rs` 的 `dial`）：服务器自己的地址上是票据里说的端口，入口只有一个端口。连不上的、入口说它转不到服务器的（`CCA-ENTRY/1 ERR …`）
+  换下一个（每个最多等 6 秒，合起来 12 秒；每次重新出开场白的随机数），中转回了话（不让进、宿主不在）就是结果
+- 现在经哪个：`route::via`（接口那一条路上次通的是入口时给出它），给 `cca team entry`、`_gui state` 的 `config.teams[].via`、放给手机的 Team 状态用
+
+设备怎么知道入口：管理员发布的配置里的 `server.alt`（上面「设备拿到的配置」的 `server` 里多这一项；`doc_problems` 照 `route::alt_ok` 查，同步时整份换进
+team.json 的 `alt`，没有了就去掉）；邀请链接的 `a`（一开始就连不上服务器的设备经入口加入；这时还没有 route.json，不记）；已经连不上服务器、同步不到新配置的
+设备用 `cca team entry Team use https://入口:端口` 手动加上（谁都能用：先经它问一次服务器，证书照钉着的核对，通了才记下、马上同步一次）。
+
+### 命令（`cca team entry`）
+
+bash 的 `team_entry*` ↔ 辅助程序的 `team-entries`（`cli/src/cmd/team/admin/entry.rs`，各样的输出、原因码写在各自的函数上）。`ls`、`use` 谁都能用；
+`add`、`attach`、`rm` 只有建 Team 的设备能（名单要根密钥换）：
+
+- `cca team entry Team [ls [--json]]`：服务器有哪些地址、这台设备现在走哪一个。建 Team 的设备另问得到各个入口在不在转连接（3 分钟没连上服务器的说多久了）、
+  经 SSH 装在哪台；`--json` 是给 App 的那一份（PROTOCOL 4.14「入口」）
+- `add [用户@]主机 [-p] [-i] [--port] [--host] [--to 主机:端口] [--docker|--systemd] [--dir]`：经 SSH 在另一台 Linux 机器上装（安装脚本的入口模式，
+  `deploy.rs` 的 `entry_install`：服务名 `cca-entry-<编号的前 8 位>`，装在 `/opt/<服务名>`，密钥在那台机器上生成、不离开它；那台机器先 `--check` 问一声
+  连不连得上服务器的数据端口），装好了登记、发布。`--to` 是让它把连接转到哪里（两台之间走内网时写内网的；不写是服务器的地址和数据端口）。再运行是更新
+- `attach https://入口:端口 公钥`：登记一个自己装好的（在那台机器上运行安装脚本的 `--entry-to`，装好了它说地址和公钥）；这把公钥已经登记着的是改它的地址
+- `rm 入口 [--keep]`：先问同意（`team_entry_rm`，范围 `<编号>:<主机:端口>`：只连得上它的设备从此同步不到），去掉登记、发布，再经 SSH 卸掉那台机器上的
+  （这台设备装的照记着的；`--keep` 不卸）。没卸成：登记已经去掉了，那台机器上还装着的列出来时单说（「没登记」），再运行一次就只卸载
+- 登记的先后：先在服务器上换名单，再存 admin.json、发布各台的配置。倒过来的话没登记上时各台设备已经拿到服务器不认的地址。管理员自己的设备不等同步，
+  名单换了就改自己的 team.json
+
+admin.json 里：`entries`（`[{"u", "key", "id", "name"}…]`，照加的先后，几位管理员共用：别的管理员发布配置时也带得上 `server.alt`）、`entry_deploy`
+（`{编号: {"target", "ssh_port", "dir", "identity", "host", "to", "auto"}}`，只在这台设备上：经 SSH 装到了哪台、怎么登录的；去掉入口、删除 Team 时照它卸载）。
+换了一台服务器（`cca team attach` 到别的地址）：名单登记到新的那一台上（`after_move`），这台设备装的、没写 `--to` 的入口还指着原来那台——列出来时说
+「还指着原来的服务器」（`team_entries_stale`），再运行一次 `add` 就转到新的。删除 Team 时这台设备装的入口先一起卸掉，卸不成不拦着。
+
+### App 和手机
+
+- Mac App（PROTOCOL 4.14「入口」）：Team 的卡片上一行「入口 N 个 · 这台 Mac 现在经 … 连接服务器 / 直接连接服务器」（`Texts.teamEntries`）；建 Team 的设备展开
+  「设备和账号」有「入口」一块（`TeamEntriesBlock`：每个入口一行，「添加入口…」「更新…」「去掉…」、留在那台机器上的「卸载…」），别的设备「更多」里有
+  「手动添加入口地址…」。都是提问会话（`hub.deploy` 这一页和部署服务器共用、`team.entry_use`、`consent.team_entry_rm`）
+- 手机（iPhone、Android 一样；协议核心的 `Route.swift` / `Route.kt` 和 `route.rs` 是同一套规矩、同一组对照数据）：入口的地址从两处来——配对链接的 `a=`
+  （docs/dev/ios.md「二维码里的链接」，连不上服务器的手机经入口配对）和配对的电脑放上来的 Team 状态（`status.rs` 的 `team_of`：`entries`、`via`，
+  docs/dev/remote.md「手机上的账号」；手机照它整份换）。记在钥匙串里那台服务器名下（`net <地址>`：`{"v": 1, "alt": […], "api": 记录, "relay": 记录}`）。
+  请求（`Requester.post`）和会话的连接（`Link`，Android 直推的 `Listener`）照和电脑一样的规矩换地址。界面：「共享与同步」里每台电脑在 Team 里的那几行
+  多一行入口（说法照 Mac 的，只是「这台电脑」），「设置」里配对的电脑下面在经入口连着时说「这台手机现在经入口 … 连接服务器」
+- 手机上不能加、去掉入口，也不能手动添加地址（Team 的操作都在电脑上，docs/dev/ios.md「做不了、不做的」）；记着的地址一个都连不上时重新配对一次（新的二维码里带着现在的入口）
+- 放给手机的 Team 状态里带着入口的地址，是「状态里不放服务器地址」的例外：那一块本来就有服务器自己的 `host`，入口是同一台服务器的别的地址，手机要靠它才连得上
+
 ## 界面（M5）
 
 接口（PROTOCOL 2.1 的 `hello.team`，2.2 的 `config.teams`、账号的 `team`，4.14）：
@@ -783,7 +862,7 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
 
 `~/.cca/teams/`（目录 700，密钥、配置、状态文件 600，`ssh-keygen` 生成的 `.pub` 是 644；整个在 `CCA_DIR_PRIVATE` 里；布局在 `cli/src/core/team.rs` 开头）：`index.json` 是加入的先后，每个 Team 一个目录
 （名字是编号）：`team.json`（名字、服务器、根公钥、角色、这台设备的编号和它在服务器上的名字、`gen`）、`id_ed25519`（这台设备在这个 Team 里的密钥）、
-`secret`（邀请里那串随机数）、`doc.json`（验过、解开的配置和它的序号）、`sync.json`（最近一次同步配置的结果，变了才写）、`lock`；管理员的另有
+`secret`（邀请里那串随机数）、`doc.json`（验过、解开的配置和它的序号）、`sync.json`（最近一次同步配置的结果，变了才写）、`route.json`（服务器有入口时：这台设备现在走哪个地址，「入口」）、`lock`；管理员的另有
 `root_ed25519`（根密钥）和 `admin.json`。index.json 里没有、目录在的也算（排在后面：建到一半、加入到一半被打断留下的，`teams()`）。
 **一个 Team 一把锁**（`team_lock`：`flock` 那个 `lock` 文件）：同步配置、管理员的每条命令整条拿着——读 admin.json、联网、写回这一段别的命令插不进来，
 不然两个邀请会用同一个序数、算出同一把密钥。锁着的时候会联网，所以不用全局的 `Lock`（index.json 才用它）；同一个进程里不能拿两次（已经拿着的调 `sync_locked`）。分层：`core/team.rs` 只读文件（以后对账用它，不碰密钥、不联网），格式和密码学在 `cmd/team/doc.rs`，
@@ -1420,6 +1499,12 @@ Mac 上各自 `cca ios setup`、`cca ios bind`。admin.json 的 `config.ios_logi
     `ssh_and_cert`（ssh 连不上、登录不了；服务器上的证书没了重新生成时照新的重新接上）、`undeploy`（删除 Team 时卸载：记下了装到哪、`-i` 记成绝对路径（相对的、`~/` 的）；
     目录里装的是别的 Team 的 `taken`、没装的 `install`，都不动；`--check` 什么都不动；卸好了 stdout 是目录、同一台上别的 Team 照旧）、`recorded_host`（服务器上直接装好、记着地址的 Team，这台设备经内网地址的 ssh 再部署：
     各台设备连的还是服务器上记着的那个地址）。
+- 入口（上面「入口」）：服务端的单元测试 `cli/src/server/entry/tests.rs`（那一行、密钥文件、参数、两头对接、上限、`--check`）、`relay/tests.rs` 的三个 `…entry…`、
+  `front/tests.rs` 的 `requests_arrive_through_an_entry`、`handler/tests.rs` 的 `team_entries`；辅助程序的 `cmd/team/route.rs`（先后、歇多久、文件：那一组数两个手机的协议核心也照着测）、
+  `admin/entry.rs`、`presence.rs` 的 `sent_of`；`tests/hub_deploy.rs` 的 `entry_systemd`、`entry_docker`、`entry_refused`、`entry_deploy`、`entry_moves`（安装脚本的入口模式、
+  `team-entries`、换服务器以后）；`tests/remote_relay.rs` 的 `a_computer_behind_an_entry`（电脑连不上服务器、连得上入口：配对、列会话、接入都经它，route.json）、
+  `the_entry_line_by_the_spec`（`tests/kit/spec.rs` 照 server/README.md 独立写的那一行对着真的服务器，真的入口说的照它验）；`tests/kit/phone.rs` 的
+  `a_phone_behind_an_entry`（`ios_kit`、`android_kit` 共用）；回归 11b3d「入口」那一段（bash 的那一层、给 App 的夹具）；Mac 的契约测试 `TeamTests.swift`
 - 服务端的托管预设、`--behind-proxy` 在 `tests/presence.rs` 的 `cli`、`behind_proxy`；不写指纹的服务器（托管平台上的）
   照证书机构验在 `tests/team.rs` 的 `ca_mode`。
 - 回归 11b3d 的部署（`hubbox`：`cca-test hub-box` 建的假服务器（`tests/kit/hubbox.rs`），假 ssh 认得 `hubbox`、`*@hubbox`，交给它的 `enter`；`$T/hubbox/ssh_denied` 时

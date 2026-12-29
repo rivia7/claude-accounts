@@ -6,6 +6,7 @@
 //! teams/<编号>/team.json   这个 Team：名字、服务器、根公钥、这台设备的角色和编号（见 Team）
 //! teams/<编号>/doc.json    {"v": 1, "seq": 序号, "at": 什么时候同步到的, "doc": 验过签名、解开的配置}
 //! teams/<编号>/sync.json   {"v": 1, "state": ok | removed | lost | error, "error": 原因, "at"}：最近一次同步配置的结果（变了才写）
+//! teams/<编号>/route.json  服务器有别的地址（入口）时记着走哪一个（cmd/team/route.rs）；没有入口的 Team 没有这个文件
 //! teams/<编号>/id_ed25519  这台设备在这个 Team 里的密钥；secret 是邀请里那串随机数（配置的密钥由它派生）
 //! teams/<编号>/root_ed25519、admin.json  只有管理员的设备有：Team 的根密钥、管理员的状态（cmd/team/admin.rs）
 //! teams/<编号>/admins.json  验过根密钥签名的管理员名单（3.6.15 起）：{"v": 1, "list", "sig", "epoch", "floor": 根密钥签的配置里说过的最大纪元}
@@ -61,7 +62,8 @@ impl Role {
 }
 
 /// team.json：{"v": 1, "id", "name", "url": 服务器（管理员还没接上服务器时是空的）, "pins", "root": 根公钥（ssh-ed25519 AAAA…）,
-/// "role": admin | member, "dev": 这台设备在 Team 里的编号, "device": 它在服务器上的名字, "joined_at", "gen": 服务器上这一份记录的编号}
+/// "role": admin | member, "dev": 这台设备在 Team 里的编号, "device": 它在服务器上的名字, "joined_at", "gen": 服务器上这一份记录的编号,
+/// "alt": [服务器别的地址…]（入口，docs/dev/team.md「入口」；没有时没有这一项）}
 #[derive(Clone, Debug)]
 pub struct Team {
     pub id: String,
@@ -84,6 +86,11 @@ impl Team {
     /// 接上服务器了没有（管理员刚建的 Team 还没有）
     pub fn attached(&self) -> bool {
         !self.url.is_empty()
+    }
+
+    /// 服务器别的地址（入口：这台设备连不上服务器时经它们走，cmd/team/route.rs）；没有是空的
+    pub fn alt(&self) -> Vec<String> {
+        self.raw.list("alt").map(|l| l.strs().iter().map(|u| u.to_string()).collect()).unwrap_or_default()
     }
 
     /// 是别的管理员（3.6.15 起）：这台设备是成员，建 Team 的设备经根密钥签的配置给了它管理员的密钥。没有根密钥：换不了管理员名单，

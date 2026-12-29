@@ -246,6 +246,11 @@ struct TeamEntry: Decodable, Sendable, Equatable, Identifiable {
     var serverUpdate: TeamServerUpdate?
     /// 浏览器服务：哪一档、给了多少、用了多少；没激活过、旧版 cca 是 nil
     var browserPlan: TeamBrowserPlan?
+    /// 入口（PROTOCOL 4.14「入口」）：这台设备记着的服务器之外的地址（主机:端口，照配置里的先后），空的是还没有。nil：这个 Team 用不了入口
+    /// （还没接上服务器、服务器的证书是照证书机构验的），或者 cca 太旧——App 都不给入口的那几样
+    var entries: [String]?
+    /// 这台设备现在经哪个入口连服务器（上一次是经它连上的）；直接连着、没有入口、旧版 cca 是 nil
+    var via: String?
 
     /// 身份牌上画哪一档：激活着的照它的套餐，到期了的按免费版，没激活的是 nil
     var liveTier: PlanTier? { browserPlan.flatMap { $0.activated ? ($0.expired ? .entry : $0.tier) : nil } }
@@ -256,7 +261,7 @@ struct TeamEntry: Decodable, Sendable, Equatable, Identifiable {
     var isOwner: Bool { role == .admin }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, role, host, device, state, error, seq, accounts, coadmin
+        case id, name, role, host, device, state, error, seq, accounts, coadmin, entries, via
         case serverUpdate = "server_update"
         case joinedEpoch = "joined_epoch"
         case browserPlan = "browser_plan"
@@ -277,6 +282,119 @@ struct TeamEntry: Decodable, Sendable, Equatable, Identifiable {
         coadmin = c.bool(.coadmin) ?? false
         serverUpdate = try? c.decodeIfPresent(TeamServerUpdate.self, forKey: .serverUpdate)
         browserPlan = try? c.decodeIfPresent(TeamBrowserPlan.self, forKey: .browserPlan)
+        entries = c.lossyArray(String.self, .entries)
+        via = nonEmpty(c.string(.via))
+    }
+}
+
+/// 一个入口现在在不在转连接（`team devices --json` 的 `entries.entries[].state`，PROTOCOL 4.14「入口」）。不认识的值照 `unknown` 显示
+struct TeamEntryState: KnownValues {
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    /// 在转连接（刚连上过服务器）
+    static let ok = TeamEntryState(rawValue: "ok")
+    /// 有一阵没连上服务器了
+    static let quiet = TeamEntryState(rawValue: "quiet")
+    /// 服务器启动以来还没连上来过
+    static let never = TeamEntryState(rawValue: "never")
+    /// 这台设备问不到（只有建 Team 的设备问得到）、这一次没问到
+    static let unknown = TeamEntryState(rawValue: "unknown")
+    static let allKnown: [TeamEntryState] = [.ok, .quiet, .never, .unknown]
+}
+
+/// 一个入口（`entries.entries[]`）：另一台机器上只转连接的小程序，连不上服务器、连得上它的设备经它走
+struct TeamEntryPoint: Decodable, Equatable, Sendable, Identifiable {
+    /// 序号（1 起）
+    var n: Int
+    /// 主机:端口（显示用；`cca team entry <Team> rm` 也认它）
+    var host: String
+    var url: String
+    /// 入口的密钥的编号（成员的设备不知道：nil）
+    var key: String?
+    var state: TeamEntryState
+    /// 最近一次连上服务器（没有、不知道是 nil）
+    var seenEpoch: Double?
+    /// 这台设备现在经它连服务器
+    var using: Bool
+    /// 这台设备经 SSH 把它装在了哪台（用户@主机）；不是这台设备装的是 nil
+    var target: String?
+    /// 它还指着换服务器以前的那台：要再装一次（`cca team entry <Team> add`）
+    var stale: Bool
+
+    var id: String { host }
+
+    enum CodingKeys: String, CodingKey {
+        case n, host, url, state, using, target, stale
+        case key = "id"
+        case seenEpoch = "seen_epoch"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        n = c.int(.n) ?? 0
+        host = c.string(.host) ?? ""
+        url = c.string(.url) ?? ""
+        key = nonEmpty(c.string(.key))
+        state = c.lossy(TeamEntryState.self, .state) ?? .unknown
+        seenEpoch = c.double(.seenEpoch)
+        using = c.bool(.using) ?? false
+        target = nonEmpty(c.string(.target))
+        stale = c.bool(.stale) ?? false
+    }
+}
+
+/// 已经不是入口、这台设备装的程序还留在那台机器上的（`entries.leftovers[]`）
+struct TeamEntryLeftover: Decodable, Equatable, Sendable, Identifiable {
+    var host: String
+    /// 入口的密钥的编号
+    var key: String
+    /// 经 SSH 装在了哪台（用户@主机）
+    var target: String
+
+    var id: String { key.isEmpty ? host : key }
+
+    enum CodingKeys: String, CodingKey {
+        case host, target
+        case key = "id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        host = c.string(.host) ?? ""
+        key = c.string(.key) ?? ""
+        target = c.string(.target) ?? ""
+    }
+}
+
+/// 入口（`team devices --json` 的 `entries`；`team entry ls --json` 是同一份，PROTOCOL 4.14「入口」）
+struct TeamEntries: Decodable, Equatable, Sendable {
+    /// 服务器的主机:端口
+    var server: String?
+    /// 这台设备现在直接连着服务器（不经哪个入口）
+    var direct: Bool
+    /// 最多几个入口
+    var max: Int
+    var list: [TeamEntryPoint]
+    var leftovers: [TeamEntryLeftover]
+    /// cca 给的提醒（照原样显示）
+    var notes: [String]
+
+    /// 加满了
+    var full: Bool { max > 0 && list.count >= max }
+
+    enum CodingKeys: String, CodingKey {
+        case server, direct, max, leftovers, notes
+        case list = "entries"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        server = nonEmpty(c.string(.server))
+        direct = c.bool(.direct) ?? true
+        max = c.int(.max) ?? 0
+        list = (c.lossyArray(TeamEntryPoint.self, .list) ?? []).filter { !$0.host.isEmpty }
+        leftovers = (c.lossyArray(TeamEntryLeftover.self, .leftovers) ?? []).filter { !$0.host.isEmpty }
+        notes = (c.lossyArray(String.self, .notes) ?? []).filter { !$0.isEmpty }
     }
 }
 
@@ -362,10 +480,12 @@ struct TeamDevicesDoc: CcaDocument, Equatable {
     var browserPlan: TeamBrowserPlan?
     /// 配置里带着定义的节点的名字
     var nodes: [String]
+    /// 入口（cca 新加的；以前的 cca 没有这一项、这个 Team 用不了入口：nil，App 不给「入口」这一块）
+    var entries: TeamEntries?
     var devices: [TeamDevice]
 
     enum CodingKeys: String, CodingKey {
-        case version, kind, team, name, accounts, aliases, nodes, devices
+        case version, kind, team, name, accounts, aliases, nodes, devices, entries
         case toolAliases = "tool_aliases"
         case aliasLock = "alias_lock"
         case mailForwarders = "mail_forwarders"
@@ -395,6 +515,7 @@ struct TeamDevicesDoc: CcaDocument, Equatable {
         iosLogin = c.lossy(TeamIOSLogin.self, .iosLogin)
         browserPlan = try? c.decodeIfPresent(TeamBrowserPlan.self, forKey: .browserPlan)
         nodes = c.lossyArray(String.self, .nodes) ?? []
+        entries = c.lossy(TeamEntries.self, .entries)
         devices = c.lossyArray(TeamDevice.self, .devices) ?? []
     }
 

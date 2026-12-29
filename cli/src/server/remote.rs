@@ -446,6 +446,20 @@ pub struct Remote {
     pub(super) boxes: HashMap<String, VecDeque<Boxed>>,
     /// 信箱里来了新的、还没发给它连着的那条连接的访客（中转的线程拿走：`take_dirty`）
     dirty: Vec<String>,
+    /// Team 的编号、登记了的入口（entry.rs）：数据端口照它们认入口转来的连接。存在 state.json 里，这里是拷来的一份
+    /// （启动时、名单换了时 `set_entries`）
+    team: String,
+    entries: Vec<Entry>,
+}
+
+/// 登记了的一个入口
+struct Entry {
+    /// 编号（公钥的 SHA-256 的前 16 个十六进制字符）
+    id: String,
+    /// 公钥（Ed25519 的 32 个字节）
+    key: [u8; 32],
+    /// 最近一次验过它说的那一行是什么时候（只在内存里；重启以后、还没来过是 0）
+    seen: f64,
 }
 
 /// 几个线程共用的那一份：处理请求的线程、中转的线程都经它
@@ -528,6 +542,8 @@ impl Remote {
             later_done: HashMap::new(),
             boxes: HashMap::new(),
             dirty: Vec::new(),
+            team: String::new(),
+            entries: Vec::new(),
         };
         let Some(doc) = load_doc(path, &["edges"], say) else { return r };
         for (k, v) in doc.items() {
@@ -558,6 +574,40 @@ impl Remote {
         }
         r.prune_guests();
         r
+    }
+
+    /// 登记了的入口换成这一份（team 是 Team 的编号）。留下来的入口记着的“最近一次连上来”不动
+    pub fn set_entries(&mut self, team: &str, keys: &[wire::EntryKey]) {
+        let mut next = Vec::new();
+        for k in keys {
+            let Some(key) = super::entry::key_bytes(&k.key) else { continue };
+            let id = super::entry::key_id(&key);
+            let seen = self.entries.iter().find(|e| e.id == id).map_or(0.0, |e| e.seen);
+            next.push(Entry { id, key, seen });
+        }
+        (self.team, self.entries) = (team.to_string(), next);
+    }
+
+    /// Team 的编号（入口签的那一段里有它）
+    pub(super) fn team(&self) -> &str {
+        &self.team
+    }
+
+    /// 这个编号的入口的公钥；没登记过是 None
+    pub(super) fn entry_key(&self, id: &str) -> Option<[u8; 32]> {
+        self.entries.iter().find(|e| e.id == id).map(|e| e.key)
+    }
+
+    /// 这个入口刚说了一行验得过的
+    pub(super) fn entry_seen(&mut self, id: &str, now: f64) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.id == id) {
+            e.seen = now;
+        }
+    }
+
+    /// 各个入口最近一次连上来是什么时候：(编号, 时间)
+    pub fn entries_seen(&self) -> Vec<(String, f64)> {
+        self.entries.iter().map(|e| (e.id.clone(), e.seen)).collect()
     }
 
     /// 客户端连数据端口用的端口

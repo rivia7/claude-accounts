@@ -40,6 +40,10 @@ struct SettingsView: View {
                                 Text(p.name).lineLimit(1)
                                 Text(Texts.peerDetail(p, now: Date().timeIntervalSince1970) + " · 经 " + p.server.host)
                                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                // 服务器有入口、这台手机现在经其中一个连它时说一句（直接连着的不说）
+                                if let line = Texts.peerEntry(model.backend.paths(on: p.server)) {
+                                    Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                }
                                 // 那台电脑上 cca 的版本（有新版本时写上）、让不让这台手机操作（电脑放上来的账号状态里有：旧版的 cca 不放，这一行就没有）
                                 if let line = Texts.peerHost(model.status(p)) {
                                     Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(2)

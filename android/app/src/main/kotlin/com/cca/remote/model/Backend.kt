@@ -17,6 +17,7 @@ import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.RemoteStore
 import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.SerialQueue
+import com.cca.remote.kit.ServerPaths
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SwarmReply
 
@@ -41,6 +42,9 @@ interface Backend {
 
     /** 这台手机在这台服务器上的指纹（电脑那头 cca remote peers 看得到同一个） */
     fun fingerprint(server: ServerRef): String?
+
+    /** 这台手机到这台服务器现在怎么走（kit 的 RemoteClient.paths：有哪些入口、现在经哪个；演示的、测试里假的直接连着）。头一次要读密钥库 */
+    fun paths(server: ServerRef): ServerPaths = ServerPaths()
 
     /** 接入一个会话（终端那一页头一次排好版时）：会话说了只让看的照只看接 */
     fun link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Boolean, fresh: Boolean): TerminalLink
@@ -100,6 +104,8 @@ class LiveBackend(store: RemoteStore, deviceName: String) : Backend {
     override fun unpair(peer: Peer): Boolean = client.unpair(peer)
 
     override fun fingerprint(server: ServerRef): String? = client.fingerprint(server)
+
+    override fun paths(server: ServerRef): ServerPaths = client.paths(server)
 
     override fun link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Boolean, fresh: Boolean): TerminalLink =
         AttachmentLink(Attachment(client, peer, session.sid, cols, rows, readOnly || session.info.viewOnly, fresh))

@@ -6,6 +6,8 @@
 //! - `team_install`（cca team deploy 经 cmd/team/admin.rs 调）：经 SSH 在服务器上运行同一个脚本（从 stdin 给过去，前面放进根公钥和参数）
 //! - `team_uninstall`（删除 Team：cca team leave 的管理员经 cmd/team/admin.rs 的 cmd_team_undeploy 调）：同样经 SSH 运行它的 --uninstall
 //!   （这一份不带服务端程序：卸载用不着，不白传几 MB）
+//! - `entry_install`、`entry_uninstall`（cca team entry … add / rm 经 cmd/team/admin/entry.rs 调）：同一个脚本的入口模式（--entry-to）——
+//!   在另一台机器上装（卸）这个 Team 的入口：只转连接的 `cca-core team-entry`，没有证书、没有数据
 
 use super::fail;
 use super::payload::{self, Core};
@@ -31,13 +33,21 @@ const USAGE: &str = "用法: py team-deploy Team [用户@]主机 [--ssh-port 端
                      [--batch] [--askpass] [--check]";
 const UNDEPLOY_USAGE: &str =
     "用法: py team-undeploy Team [用户@]主机 [--ssh-port 端口] [--identity 私钥] [--dir 目录] [--batch] [--askpass] [--check]";
+const ENTRY_USAGE: &str =
+    "用法: py team-entries Team add [用户@]主机 [--ssh-port 端口] [--identity 私钥] [--port 端口] [--host 地址] \
+                           [--to 主机:端口] [--mode docker|systemd] [--dir 目录] [--batch] [--askpass] [--check]";
+const ENTRY_RM_USAGE: &str =
+    "用法: py team-entries Team uninstall 编号 [用户@]主机 [--ssh-port 端口] [--identity 私钥] [--dir 目录] [--batch] [--askpass] [--check]";
 
-/// 经 SSH 在服务器上做的是哪一件：部署（装、更新：team_install）还是卸载（删除 Team 时：team_uninstall）。只是说给人听的话不一样
+/// 经 SSH 在服务器上做的是哪一件：部署（装、更新：team_install）、卸载（删除 Team 时：team_uninstall），装、卸这个 Team 的入口
+/// （entry_install、entry_uninstall）。说给人听的话不一样，收的选项也不一样（opts）
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 enum Job {
     #[default]
     Deploy,
     Undeploy,
+    Entry,
+    EntryRemove,
 }
 
 impl Job {
@@ -45,6 +55,8 @@ impl Job {
         match self {
             Job::Deploy => USAGE,
             Job::Undeploy => UNDEPLOY_USAGE,
+            Job::Entry => ENTRY_USAGE,
+            Job::EntryRemove => ENTRY_RM_USAGE,
         }
     }
     /// 「再部署」「SSH 登录不上……再卸载」里的那个词
@@ -52,13 +64,15 @@ impl Job {
         match self {
             Job::Deploy => "部署",
             Job::Undeploy => "卸载",
+            Job::Entry => "装入口",
+            Job::EntryRemove => "卸掉入口",
         }
     }
     /// 「服务器上没装完」「没卸载完」
     fn act(self) -> &'static str {
         match self {
-            Job::Deploy => "装",
-            Job::Undeploy => "卸载",
+            Job::Deploy | Job::Entry => "装",
+            Job::Undeploy | Job::EntryRemove => "卸载",
         }
     }
     /// 要输私钥的密码、密码时在终端里接着做的那一条，和 App 里的那一步
@@ -66,13 +80,21 @@ impl Job {
         match self {
             Job::Deploy => "cca team deploy",
             Job::Undeploy => "cca team leave",
+            Job::Entry => "cca team entry Team add",
+            Job::EntryRemove => "cca team entry Team rm",
         }
     }
     fn app(self) -> &'static str {
         match self {
             Job::Deploy => "部署",
             Job::Undeploy => "删掉这个 Team",
+            Job::Entry => "添加入口",
+            Job::EntryRemove => "去掉这个入口",
         }
+    }
+    /// 只是卸载：只收 SSH 的几项和 --dir
+    fn removes(self) -> bool {
+        matches!(self, Job::Undeploy | Job::EntryRemove)
     }
 }
 
@@ -150,7 +172,7 @@ struct Opts {
     job: Job,
 }
 
-/// 读参数、核对：不对的都是 usage，还没连服务器。def_dir：没写 --dir 时装在哪。卸载只收 SSH 的几项和 --dir
+/// 读参数、核对：不对的都是 usage，还没连服务器。def_dir：没写 --dir 时装在哪。卸载只收 SSH 的几项和 --dir；入口没有网页端、推送
 fn opts(args: &[String], def_dir: &str, job: Job) -> R<Opts> {
     let usage = job.usage();
     let mut o = Opts { dir: def_dir.into(), job, ..Default::default() };
@@ -161,11 +183,8 @@ fn opts(args: &[String], def_dir: &str, job: Job) -> R<Opts> {
             "--batch" => o.batch = true,
             "--askpass" => o.askpass = true,
             "--check" => o.check = true,
-            "--no-web" | "--port" | "--host" | "--web-port" | "--mode" | "--push" | "--push-pin" | "--no-push"
-                if job == Job::Undeploy =>
-            {
-                return fail("usage", usage)
-            }
+            "--port" | "--host" | "--mode" if job.removes() => return fail("usage", usage),
+            "--no-web" | "--web-port" | "--push" | "--push-pin" | "--no-push" if job != Job::Deploy => return fail("usage", usage),
             "--no-web" if web.is_none() => web = Some(String::new()),
             "--no-push" => o.no_push = true,
             f @ ("--ssh-port" | "--identity" | "--port" | "--host" | "--web-port" | "--mode" | "--dir" | "--push"
@@ -363,6 +382,9 @@ struct Report {
     web_off: String,
     /// 推送网关的地址（开着中转、用着推送时；旧的安装脚本不说这一项）
     push: String,
+    /// 装的是入口时：它的公钥（32 个字节的 base64）、Team 的服务器认不认它（ok | unknown：还没登记）
+    entry_key: String,
+    entry_check: String,
     pin: String,
     state: String,
     ok: bool,
@@ -383,6 +405,8 @@ fn report(stdout: &str) -> Report {
             "web_cert" => r.web_cert = v.to_string(),
             "web_off" => r.web_off = v.to_string(),
             "push" => r.push = v.to_string(),
+            "entry_key" => r.entry_key = v.to_string(),
+            "entry_check" => r.entry_check = v.to_string(),
             "pin" => r.pin = v.to_string(),
             "state" => r.state = v.to_string(),
             "ok" => r.ok = true,
@@ -407,6 +431,10 @@ fn fail_code(code: &str) -> &'static str {
         "usage" => "usage",
         "start" => "start",
         "host" => "host",
+        // 装入口：那台机器连不上 Team 的服务器的数据端口 / 服务器太旧、不认入口 / 那台机器的时间不对
+        "entry_to" => "entry_to",
+        "entry_old" => "old",
+        "entry_clock" => "clock",
         _ => "install",
     }
 }
@@ -560,6 +588,125 @@ pub fn team_uninstall(args: &[String], root: &str, svc: &str) -> R<Option<String
     // 卸载用不着服务端程序：这一份不带（安装脚本的 --uninstall 不看它）
     run_remote(&o, &uninstall_preamble(&key, &o.dir), &[])?;
     Ok(Some(o.dir))
+}
+
+/// 入口把连接转到哪里（主机:端口；IPv6 的地址放在方括号里）：和安装脚本的 pick_entry 查的一样
+static ENTRY_TO_RE: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\]):([0-9]{1,5})$"));
+
+/// --to 的样子对不对（端口 1～65535）
+pub fn entry_to_ok(to: &str) -> bool {
+    ENTRY_TO_RE.fullmatch(to).is_some_and(|m| matches!(m.g(1).parse::<u32>(), Ok(1..=65535)))
+}
+
+/// Team 的入口装好了（entry_install）
+pub struct EntryInstalled {
+    /// 这次定下的入口的地址（IPv6 不带方括号）：--host，没写时照安装脚本定下的（那台机器上记着的、ssh 的主机名、它看得到的公网 IP）
+    pub host: String,
+    /// 命令里写了 --host
+    pub host_given: bool,
+    pub port: i64,
+    /// 入口的公钥（32 个字节的 base64）：要登记到 Team 的服务器上
+    pub key: String,
+    pub mode: String,
+    pub dir: String,
+    /// 地址是内网的：别的网络里的设备连不上
+    pub lan: bool,
+    /// 经 SSH 装到的哪台、SSH 端口、写的私钥（和 TeamInstalled 的一样）：去掉这个入口时照它卸载
+    pub target: String,
+    pub ssh_port: String,
+    pub identity: String,
+}
+
+/// 在另一台机器上装这个 Team 的入口（cca team entry Team add：cmd/team/admin/entry.rs 调）：经 SSH 运行安装脚本的入口模式
+/// （--entry-to：只转连接的 cca-core team-entry，没有证书、没有数据；再运行是更新，密钥不变）。args 是 Opts 里 SSH 的几项和
+/// --port、--host、--mode、--dir（默认 /opt/<服务名>）；root 是 Team 的根公钥，svc 是服务名（cca-entry-<编号的前 8 位>），to 是它
+/// 把连接转到哪里（Team 的服务器的 主机:数据端口；调用方查过样子：entry_to_ok）。--check 只看登录得上不（返回 None）。
+/// 安装脚本先看那台机器连得上 to 不、服务器认不认入口（连不上是 entry_to，服务器太旧是 old，那台机器的时间不对是 clock），
+/// 装好了说它的公钥——还要登记到 Team 的服务器上，服务器才认它转来的连接
+pub fn entry_install(args: &[String], root: &str, svc: &str, to: &str) -> R<Option<EntryInstalled>> {
+    let o = opts(args, &format!("/opt/{svc}"), Job::Entry)?;
+    if o.check {
+        ssh_check(&o)?;
+        return Ok(None);
+    }
+    if !entry_to_ok(to) {
+        return fail("usage", "--to 要写成 主机:端口（Team 的服务器的数据端口；IPv6 的地址放在方括号里）");
+    }
+    let key = root_key(root)?;
+    let cores = match payload::linux_cores() {
+        Ok(c) => c,
+        Err(why) => return fail("install", &why),
+    };
+    // 没写 --host：ssh 照它的配置连的那台的地址给安装脚本当参考（那台机器上记着的优先，和 team_install 一样）
+    let hint = if o.host.is_none() { Some(ssh_host(&o)).filter(|h| HOST_RE.fullmatch(h).is_some()) } else { None };
+    let r = run_remote(&o, &entry_preamble(&key, &o, to, hint.as_deref()), &cores)?;
+    let said = crate::server::entry::key_bytes(&r.entry_key).is_some()
+        && (1..=65535).contains(&r.port)
+        && matches!(r.entry_check.as_str(), "ok" | "unknown");
+    if !said {
+        return fail("install", "那台机器没说清楚装好的入口用哪个端口、哪把密钥");
+    }
+    let host = match &o.host {
+        Some(h) => h.clone(),
+        None if !r.host.is_empty() => r.host.clone(),
+        None => ssh_host(&o),
+    };
+    if HOST_RE.fullmatch(&host).is_none() {
+        return fail("host", &format!("入口装好了，但认不出各台设备该连的地址（{host}）：加 --host 公网IP或域名，再运行一次"));
+    }
+    Ok(Some(EntryInstalled {
+        lan: lan_only(&host),
+        host,
+        host_given: o.host.is_some(),
+        port: r.port,
+        key: r.entry_key,
+        mode: r.mode,
+        dir: o.dir.clone(),
+        target: o.target.clone(),
+        ssh_port: o.ssh_port.clone().unwrap_or_default(),
+        identity: o.identity.as_deref().map(|k| abspath(&expanduser(k))).unwrap_or_default(),
+    }))
+}
+
+/// 去掉一个入口时卸掉那台机器上的（cmd/team/admin/entry.rs 调）：经 SSH 运行安装脚本的 --uninstall --entry --dir 目录——停掉这个
+/// Team 的入口、删掉它的程序、密钥和系统用户（带着根公钥：目录里装着的不是这个 Team 的入口就说 taken，什么都不动）。args 是 Opts 里
+/// SSH 的那几项和 --dir（默认 /opt/<服务名>）；--check 只看登录得上不（返回 None）。卸好了返回目录
+pub fn entry_uninstall(args: &[String], root: &str, svc: &str) -> R<Option<String>> {
+    let o = opts(args, &format!("/opt/{svc}"), Job::EntryRemove)?;
+    if o.check {
+        ssh_check(&o)?;
+        return Ok(None);
+    }
+    let key = root_key(root)?;
+    run_remote(&o, &entry_uninstall_preamble(&key, &o.dir), &[])?;
+    Ok(Some(o.dir))
+}
+
+/// 装入口时放进安装脚本的几项：根公钥（照它算服务名，那一行的签名也是给这个 Team 的）、没写 --host 时参考的地址、--entry-to 和
+/// 别的选项（值都核对过样子：opts、entry_to_ok）
+fn entry_preamble(key: &str, o: &Opts, to: &str, hint: Option<&str>) -> String {
+    let mut pre = format!("CCA_HUB_MANAGED=1\nCCA_HUB_TEAM_ROOT={}\n", sq(key));
+    if let Some(h) = hint {
+        pre.push_str(&format!("CCA_HUB_HOST_HINT={}\n", sq(h)));
+    }
+    pre.push_str(&format!("set -- --dir {} --entry-to {}", sq(&o.dir), sq(to)));
+    if let Some(p) = o.port {
+        pre.push_str(&format!(" --port {p}"));
+    }
+    if let Some(h) = o.host.as_ref().filter(|h| HOST_RE.fullmatch(h).is_some()) {
+        pre.push_str(&format!(" --host {}", sq(h)));
+    }
+    if let Some(m) = &o.mode {
+        pre.push_str(&format!(" --{m}"));
+    }
+    pre.push('\n');
+    pre
+}
+
+/// 卸掉入口时放进安装脚本的几项：--entry 是说目录里装着的该是这个 Team 的入口（不是的说 taken，什么都不动）
+fn entry_uninstall_preamble(key: &str, dir: &str) -> String {
+    format!("CCA_HUB_MANAGED=1\nCCA_HUB_TEAM_ROOT={}\nset -- --uninstall --entry --dir {}\n", sq(key), sq(dir))
 }
 
 /// --check：只看登录得上不（`ssh … true`，不运行安装脚本，什么都不动）。App 里部署前先查：成了退出码 0，没成见 ssh_trouble
@@ -984,6 +1131,111 @@ mod tests {
             assert!(o(only_deploy).is_err(), "卸载只收 SSH 的几项和 --dir：{only_deploy:?}");
         }
         assert!(o(&[]).is_err(), "要写服务器");
+    }
+
+    #[test]
+    fn entry_options() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let dir = "/opt/cca-entry-0123abcd";
+        let x = opts(
+            &args(&[
+                "root@192.0.2.20",
+                "--ssh-port",
+                "2222",
+                "--port",
+                "18445",
+                "--host",
+                "192.0.2.20",
+                "--mode",
+                "systemd",
+                "--batch",
+            ]),
+            dir,
+            Job::Entry,
+        )
+        .expect("装入口收地址、端口、怎么装");
+        assert_eq!(
+            (x.port, x.host.as_deref(), x.mode.as_deref(), x.dir.as_str()),
+            (Some(18445), Some("192.0.2.20"), Some("systemd"), dir)
+        );
+        // 放进安装脚本的几项：照这个先后
+        let key = "AAAAC3NzaC1lZDI1NTE5AAAAIExample";
+        assert_eq!(
+            entry_preamble(key, &x, "192.0.2.10:18446", None),
+            "CCA_HUB_MANAGED=1\nCCA_HUB_TEAM_ROOT='AAAAC3NzaC1lZDI1NTE5AAAAIExample'\n\
+             set -- --dir '/opt/cca-entry-0123abcd' --entry-to '192.0.2.10:18446' --port 18445 --host '192.0.2.20' --systemd\n"
+        );
+        let plain = opts(&args(&["vps"]), dir, Job::Entry).unwrap();
+        assert_eq!(
+            entry_preamble(key, &plain, "[2001:db8::1]:18446", Some("192.0.2.20")),
+            "CCA_HUB_MANAGED=1\nCCA_HUB_TEAM_ROOT='AAAAC3NzaC1lZDI1NTE5AAAAIExample'\nCCA_HUB_HOST_HINT='192.0.2.20'\n\
+             set -- --dir '/opt/cca-entry-0123abcd' --entry-to '[2001:db8::1]:18446'\n"
+        );
+        assert_eq!(
+            entry_uninstall_preamble(key, dir),
+            "CCA_HUB_MANAGED=1\nCCA_HUB_TEAM_ROOT='AAAAC3NzaC1lZDI1NTE5AAAAIExample'\n\
+             set -- --uninstall --entry --dir '/opt/cca-entry-0123abcd'\n"
+        );
+        // 入口没有网页端、推送
+        for no in [
+            &["root@192.0.2.20", "--no-web"][..],
+            &["root@192.0.2.20", "--web-port", "18448"],
+            &["root@192.0.2.20", "--no-push"],
+            &["root@192.0.2.20", "--push", "https://192.0.2.30:18460"],
+        ] {
+            assert!(opts(&args(no), dir, Job::Entry).is_err(), "{no:?}");
+            assert!(opts(&args(no), dir, Job::EntryRemove).is_err(), "{no:?}");
+        }
+        // 卸掉入口只收 SSH 的几项和 --dir
+        assert!(opts(&args(&["root@192.0.2.20", "--dir", "/srv/entry", "--batch"]), dir, Job::EntryRemove).is_ok());
+        for no in [
+            &["root@192.0.2.20", "--port", "18445"][..],
+            &["root@192.0.2.20", "--host", "192.0.2.20"],
+            &["vps", "--mode", "docker"],
+        ] {
+            assert!(opts(&args(no), dir, Job::Entry).is_ok(), "装入口收：{no:?}");
+            assert!(opts(&args(no), dir, Job::EntryRemove).is_err(), "{no:?}");
+        }
+        // 转到哪里：主机:端口（和安装脚本的 pick_entry 一样）
+        for ok in ["a.example.com:18446", "192.0.2.10:18446", "[2001:db8::1]:18446", "a:1", "a:65535"] {
+            assert!(entry_to_ok(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "a.example.com",
+            "a.example.com:",
+            ":18446",
+            "a.example.com:0",
+            "a.example.com:65536",
+            "2001:db8::1:18446",
+            "a b:1",
+            "a;b:1",
+            "a'b:1",
+            "-a:1",
+            "a-:1",
+            "https://a:1",
+        ] {
+            assert!(!entry_to_ok(bad), "{bad}");
+        }
+        // 安装脚本说的
+        let r = report(
+            "CCA-HUB mode systemd\nCCA-HUB port 18445\nCCA-HUB host 192.0.2.20\n\
+             CCA-HUB entry_key AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nCCA-HUB entry_check unknown\nCCA-HUB state new\nCCA-HUB ok\n",
+        );
+        assert_eq!(
+            (r.entry_key.len(), r.entry_check.as_str(), r.port, r.host.as_str(), r.ok),
+            (44, "unknown", 18445, "192.0.2.20", true)
+        );
+        assert_eq!(["entry_to", "entry_old", "entry_clock"].map(fail_code), ["entry_to", "old", "clock"]);
+        // 说给人听的
+        let o = Opts { target: "root@192.0.2.20".into(), batch: true, job: Job::Entry, ..Default::default() };
+        let (c, why) = ssh_trouble("root@192.0.2.20: Permission denied (publickey).\n", &o);
+        assert_eq!(c, "ssh_keyonly");
+        assert!(why.contains("在终端里运行 cca team entry Team add（在那里输私钥的密码）"), "{why}");
+        let (_, why) = ssh_trouble("Host key verification failed.\n", &o);
+        assert!(why.ends_with("再装入口"), "{why}");
+        assert_eq!(fail_why("install", "", &Opts { job: Job::EntryRemove, ..Default::default() }), "服务器上没卸载成");
+        assert_eq!(fail_why("install", "", &o), "服务器上没装成");
     }
 
     #[test]

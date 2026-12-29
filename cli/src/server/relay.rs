@@ -14,6 +14,10 @@
 //!   几条），再把信箱里的通知一条条用 NOTE 发给它（宿主交来、到点的、push_note 的），手机收到了说 ACK（拿掉）；没回执的换一条连接
 //!   再发一遍。手机隔一会儿说一声 PING
 //!
+//! 入口转来的连接（entry.rs；级别 5 起）：开场白前面先有入口说的一行（`CCA-ENTRY/1 …`，可以连着几行：入口后面还是入口）。
+//! 验过它的签名，这条连接就算在它报的设备的地址上（同一个 IP 的连接数照那个地址算），然后和直接连进来的一样等开场白；
+//! 后面跟着的是 TLS 的握手时（发给接口的请求：设备连不上主端口，也经入口来）把这条连接交给处理请求的那一头（`Handle::set_api`）。
+//!
 //! 和 Python 对着看：
 //! - Python 的连接是对象，互相拿着引用（`c.peer`、`x['conn'] is c`）；这里每条连接一个编号（从 1 起，用过的不再用），互相记编号。
 //! - Python 用 selectors（Linux 上是 epoll），不想看的连接从里面拿掉；这里每一轮照各条连接现在想看的重新排一遍 poll 的表，
@@ -29,19 +33,21 @@ mod replay;
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 pub(in crate::server) mod tests;
 
+use super::entry;
 use super::omap::OMap;
 use super::remote::{self, Remote, Role, Route, Session, Shared};
 use super::wire::{self, Blob, Cur};
 use super::{
     API, BOX_MAX, CTL_FRAME, DIR_BLOB, F_ACK, F_ANNOUNCE, F_BYE, F_JOIN, F_LISTEN, F_NOTE, F_PING, F_PONG, F_PUSH, JOIN_WAIT,
-    LISTEN_IDLE, PREAMBLE_WAIT, RELAY_CONN, RELAY_CONN_IP, RELAY_GRACE, RELAY_IDLE, RELAY_QUEUE,
+    LISTEN_IDLE, MAX_ENTRY_HOPS, MAX_ENTRY_NONCES, PREAMBLE_WAIT, RELAY_CONN, RELAY_CONN_IP, RELAY_GRACE, RELAY_IDLE, RELAY_QUEUE,
+    TS_WINDOW,
 };
 use crate::py::json::{self, Fmt};
 use crate::py::obj::V;
 use crate::py::{base64, hash, time, R};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -180,6 +186,8 @@ struct Conn {
     guest: Option<String>,
     /// 对面写不动：先不读这一头
     paused: bool,
+    /// 是经几层入口转来的（验过几行入口说的话）；直接连进来的是 0
+    via: u8,
 }
 
 impl Conn {
@@ -219,8 +227,13 @@ struct Probe {
     conns: usize,
 }
 
+/// 入口转来的、发给接口的请求交给谁：连接、入口报的设备的地址、已经读到的那几个字节（TLS 握手的开头）
+pub type Api = Arc<dyn Fn(TcpStream, IpAddr, Vec<u8>) + Send + Sync>;
+
 /// 中转的线程在外面的把手
 pub struct Handle {
+    /// 入口转来的、发给接口的请求交给谁（front.rs 的 `Front::accept_via`）；没登记（这台服务器不自己做 TLS）时这样的连接不收
+    api: Mutex<Option<Api>>,
     /// 等着交给中转的线程的连接（网页端的 WebSocket 那一头）和它的 IP
     adopted: Mutex<Vec<(UnixStream, String)>>,
     /// 叫醒中转的线程用的那一对的一头
@@ -241,6 +254,15 @@ impl Handle {
         let mut w = &self.wake_w;
         let _ = w.write(&[0]); // 叫醒用的那一对满了：已经有没读走的，照样会醒
     }
+
+    /// 登记：入口转来的、发给接口的请求交给谁
+    pub fn set_api(&self, api: Api) {
+        *self.api.lock().unwrap_or_else(PoisonError::into_inner) = Some(api);
+    }
+
+    fn api(&self) -> Option<Api> {
+        self.api.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
 }
 
 /// 起中转的线程（Py:1242-1259、1530-1569）。l 是已经绑好、在听的数据端口。线程起不来是 Err
@@ -254,6 +276,7 @@ fn start_with(l: TcpListener, sh: Arc<Shared>, knobs: Knobs) -> R<Arc<Handle>> {
     wake_r.set_nonblocking(true)?;
     wake_w.set_nonblocking(true)?;
     let handle = Arc::new(Handle {
+        api: Mutex::new(None),
         adopted: Mutex::new(Vec::new()),
         wake_w,
         #[cfg(test)]
@@ -268,6 +291,7 @@ fn start_with(l: TcpListener, sh: Arc<Shared>, knobs: Knobs) -> R<Arc<Handle>> {
         per_ip: HashMap::new(),
         waiting: HashMap::new(),
         listeners: HashMap::new(),
+        entry_spent: entry::Spent::new(MAX_ENTRY_NONCES),
         knobs,
         scratch: vec![0; CHUNK],
     };
@@ -312,6 +336,16 @@ fn pollfd(fd: RawFd, events: libc::c_short) -> libc::pollfd {
     libc::pollfd { fd, events, revents: 0 }
 }
 
+/// 这个 IP 少了一条连接
+fn drop_ip(per_ip: &mut HashMap<String, usize>, ip: &str) {
+    match per_ip.get_mut(ip) {
+        Some(n) if *n > 1 => *n -= 1,
+        _ => {
+            per_ip.remove(ip);
+        }
+    }
+}
+
 /// 中转的线程自己的东西（Python 的 `Relay`）
 struct Relay {
     lsock: TcpListener,
@@ -327,6 +361,8 @@ struct Relay {
     waiting: HashMap<String, (u64, Vec<u8>)>,
     /// 直推的手机收通知的那一条：访客的指纹 → 连接的编号
     listeners: HashMap<String, u64>,
+    /// 入口说的那一行里用过的随机数
+    entry_spent: entry::Spent,
     knobs: Knobs,
     /// 读连接用的那一块内存
     scratch: Vec<u8>,
@@ -453,6 +489,7 @@ impl Relay {
             ok: None,
             guest: None,
             paused: false,
+            via: 0,
         };
         self.conns.insert(self.last_id, conn);
     }
@@ -472,12 +509,7 @@ impl Relay {
         if let (Some(why), State::Pre | State::Wait) = (why, c.state) {
             let _ = c.sock.send(format!("CCA-RELAY/1 ERR {why}\n").as_bytes());
         }
-        match self.per_ip.get_mut(&c.ip) {
-            Some(n) if *n > 1 => *n -= 1,
-            _ => {
-                self.per_ip.remove(&c.ip);
-            }
-        }
+        drop_ip(&mut self.per_ip, &c.ip);
         if let (Some(sid), State::Ctl | State::Pipe) = (&c.sid, c.state) {
             if let Some(x) = lz.get().sessions.get_mut(sid) {
                 if c.state == State::Pipe {
@@ -783,6 +815,25 @@ impl Relay {
         }
         c.inb.extend_from_slice(data);
         if c.state == State::Pre {
+            self.opening(lz, id, now)?;
+        }
+        match self.conns.get(&id).map(|c| (c.state, c.inb.is_empty())) {
+            Some((State::Ctl | State::Listen, _)) => self.control(lz, id, now),
+            Some((State::Wait | State::Pipe, false)) => self.close(lz, id, None, now), // 回 OK 之前不该有别的话
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// 还没说完开场白的连接读到了东西。入口转来的先是入口说的那一行（可以连着几行），然后才是设备自己的：TLS 的握手（第一个字节
+    /// 是 0x16：发给接口的请求，交给处理请求的那一头）或者数据端口的开场白
+    fn opening(&mut self, lz: &mut Lazy, id: u64, now: f64) -> R<()> {
+        loop {
+            let Some(c) = self.conns.get_mut(&id).filter(|c| c.state == State::Pre) else { return Ok(()) };
+            if c.via > 0 && c.inb.first() == Some(&0x16) {
+                self.hand_api(lz, id, now);
+                return Ok(());
+            }
             let Some(end) = c.inb.iter().position(|b| *b == b'\n') else {
                 if c.inb.len() > 256 {
                     self.close(lz, id, Some("bad"), now);
@@ -792,14 +843,91 @@ impl Relay {
             let rest = c.inb.split_off(end + 1);
             let mut line = std::mem::replace(&mut c.inb, rest);
             line.pop();
-            self.preamble(lz, id, &line, now)?;
+            if !line.starts_with(entry::LEAD.as_bytes()) {
+                return self.preamble(lz, id, &line, now);
+            }
+            if !self.entry_line(lz, id, &line, now) {
+                return Ok(());
+            }
         }
-        match self.conns.get(&id).map(|c| (c.state, c.inb.is_empty())) {
-            Some((State::Ctl | State::Listen, _)) => self.control(lz, id, now),
-            Some((State::Wait | State::Pipe, false)) => self.close(lz, id, None, now), // 回 OK 之前不该有别的话
-            _ => {}
+    }
+
+    /// 入口说的那一行（entry.rs）。验得过、是转连接的：这条连接从此算在它报的设备的地址上，开场白的时限重新算，接着等设备
+    /// 自己的话（true）。问一声的回一行 OK、断开；不对的回一行为什么、断开（false）
+    fn entry_line(&mut self, lz: &mut Lazy, id: u64, line: &[u8], now: f64) -> bool {
+        let (kind, ip) = match self.entry_check(lz, id, line) {
+            Ok(checked) => checked,
+            Err(why) => {
+                self.refuse(lz, id, &format!("ERR {why}"), now);
+                return false;
+            }
+        };
+        if kind == entry::Kind::Ping {
+            self.refuse(lz, id, "OK", now);
+            return false;
         }
-        Ok(())
+        let Some(c) = self.conns.get_mut(&id) else { return false };
+        if c.ip != ip {
+            // 同一个 IP 的连接数照设备的地址算：从入口的地址上挪过去
+            if self.per_ip.get(&ip).copied().unwrap_or(0) >= self.knobs.conn_ip {
+                self.refuse(lz, id, "ERR busy", now);
+                return false;
+            }
+            drop_ip(&mut self.per_ip, &c.ip);
+            *self.per_ip.entry(ip.clone()).or_insert(0) += 1;
+            c.ip = ip;
+        }
+        (c.born, c.via) = (now, c.via.saturating_add(1));
+        true
+    }
+
+    /// 入口说的那一行对不对：对了是（种类, 设备的地址），不对是回给它的原因。先验签名再看时间、随机数：只有真的入口问得出
+    /// 是时间不对还是用过了
+    fn entry_check(&mut self, lz: &mut Lazy, id: u64, line: &[u8]) -> Result<(entry::Kind, String), &'static str> {
+        // 网页端交过来的那一头不会是入口；入口后面的入口最多 MAX_ENTRY_HOPS 层
+        let c = self.conns.get(&id).filter(|c| matches!(c.sock, Sock::Tcp(_))).ok_or("bad")?;
+        if c.via >= MAX_ENTRY_HOPS {
+            return Err("hops");
+        }
+        let hello = std::str::from_utf8(line).ok().and_then(entry::parse).ok_or("bad")?;
+        let ip = hello.ip.parse::<IpAddr>().map_err(|_| "bad")?.to_canonical().to_string();
+        let wall = time::time();
+        let r = lz.get();
+        let key = r.entry_key(&hello.eid).ok_or("unknown")?;
+        if !hello.signed_by(r.team(), &key) {
+            return Err("denied");
+        }
+        if (hello.ts as f64 - wall).abs() > TS_WINDOW as f64 {
+            return Err("clock");
+        }
+        match self.entry_spent.add(&hello.eid, &hello.nonce, hello.ts, wall) {
+            entry::Fresh::New => {}
+            entry::Fresh::Used => return Err("replay"),
+            // 记着的满了：经入口来的先不认（设备换别的地址连）
+            entry::Fresh::Full => return Err("busy"),
+        }
+        r.entry_seen(&hello.eid, wall);
+        Ok((hello.kind, ip))
+    }
+
+    /// 回入口一行（`CCA-ENTRY/1 …`）、断开
+    fn refuse(&mut self, lz: &mut Lazy, id: u64, said: &str, now: f64) {
+        if let Some(c) = self.conns.get(&id) {
+            let _ = c.sock.send(format!("{}{said}\n", entry::LEAD).as_bytes());
+        }
+        self.close(lz, id, None, now);
+    }
+
+    /// 入口转来的、发给接口的请求（TLS）：从这条线程手里拿走，连同已经读到的那几个字节交给处理请求的那一头（在它自己的线程里
+    /// 握手、读一个请求、回）。那一头没登记（这台服务器不自己做 TLS）：回一行、断开
+    fn hand_api(&mut self, lz: &mut Lazy, id: u64, now: f64) {
+        let Some(api) = self.handle.api() else { return self.refuse(lz, id, "ERR noapi", now) };
+        // 还没说完开场白的连接别处都没记着它：拿走就行
+        let Some(c) = self.conns.remove(&id) else { return };
+        drop_ip(&mut self.per_ip, &c.ip);
+        if let (Sock::Tcp(sock), Ok(ip)) = (c.sock, c.ip.parse::<IpAddr>()) {
+            api(sock, ip, c.inb);
+        }
     }
 
     /// 能写了（Py:1453-1468）

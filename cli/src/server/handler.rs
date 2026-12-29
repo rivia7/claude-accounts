@@ -343,12 +343,32 @@ fn post(ctx: &Ctx, req: &Request, n: usize, now: f64, mono: f64) -> Outcome {
 /// Team 的 op（Py:1971-1977、1999-2029）。有设备的密钥不再认了（管理员重新登记、移除了设备，设备自己退出了）：它的配对、会话
 /// 跟着清掉——先放开 Store 的锁再去拿 Remote 的
 fn team_op(ctx: &Ctx, op: &str, fp: &str, j: &V, now: f64) -> R<(u16, V)> {
+    // 入口把连接转到数据端口上：没开中转的服务器用不了入口
+    if op == "team_entries" && ctx.remote.is_none() {
+        return Ok((409, V::Dict(dict! { "error" => "no_relay" })));
+    }
     let mut st = lock(&ctx.store);
     let (code, reply) = st.op(op, fp, j, now)?;
-    if let Some(sh) = ctx.remote.as_ref().filter(|_| code == 200 && matches!(op, "team_enroll" | "team_revoke" | "team_leave")) {
+    let Some(sh) = ctx.remote.as_ref().filter(|_| code == 200) else { return Ok((code, reply)) };
+    if matches!(op, "team_enroll" | "team_revoke" | "team_leave") {
         let fps = st.fps();
         drop(st);
         lock(&sh.m).keep_only(&fps, now)?;
+    } else if op == "team_entries" {
+        // 入口的名单：数据端口照中转记着的那一份认入口，换了就拷过去；各个入口最近一次连上来是什么时候也在那一份里
+        let (team, keys) = (st.team_id().to_string(), st.entries().to_vec());
+        drop(st);
+        let seen = {
+            let mut r = lock(&sh.m);
+            r.set_entries(&team, &keys);
+            r.entries_seen()
+        };
+        for row in reply.as_dict().and_then(|d| d.list("entries")).map(|rows| rows.items()).unwrap_or_default() {
+            if let Some(row) = row.as_dict() {
+                let at = row.str("id").and_then(|id| seen.iter().find(|(e, _)| **e == *id)).map_or(0.0, |(_, at)| *at);
+                row.set("seen", at as i64);
+            }
+        }
     }
     Ok((code, reply))
 }

@@ -651,7 +651,8 @@ internal fun statusChecks(v: Map<String, Any?>) {
     check(
         team?.name == "示例 Team" && team?.isAdmin == true && team?.isOwner == false && team?.state == "error" && team?.error == "连不上服务器" &&
             team?.seq == 12L && team?.accounts == 3L && team?.device == "studio-mac" && team?.host == "team.example.com:18445" &&
-            team?.joinedEpoch == now - 86400 && team?.update == "服务器不认 status_put",
+            team?.joinedEpoch == now - 86400 && team?.update == "服务器不认 status_put" &&
+            team?.entries == listOf("entry.example.com:18445", "192.0.2.20:443") && team?.via == "192.0.2.20:443",
         "Team：${team}",
     )
     val lean = statusOpen(statusKeys(p), pid, st["lean"], 0.0, now)

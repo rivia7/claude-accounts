@@ -5,7 +5,7 @@
 //! （kit::term 的 Term 和假客户端 cca-test fake-client）。设备和数据端口之间隔着一个转发器（kit::relay 的 Sniffer），经过的字节都
 //! 记下来：服务器看得到的就是这些。另一头有时由 kit::spec（照文档独立实现的那一份）扮演：两份实现要能互相配对、握手、收发。不联网。
 //!
-//! 夹具（Base、转发器、服务器、照文档说话的另一头）在 kit::relay 里，别的几份测试也用。
+//! 夹具（Base、转发器、服务器、入口、照文档说话的另一头）在 kit::relay 里，别的几份测试也用。
 //!
 //! 服务器的限额和记账（一台设备同时开着 4 个配对、最多和 16 台配对、手里 16 张没用掉的票据、8 个会话，
 //! 一个会话 4 处接入，没用过的配对 180 天删掉）时间得由用例给，从外面测不了，不在这里：在服务器自己的单元测试里
@@ -18,7 +18,7 @@ use kit::json::{self, Style, Value};
 use kit::py::splitlines;
 use kit::relay::{self, connect, ctl, dial, frame, read_all, read_ctl, read_exact, read_line, recv, sendall};
 use kit::relay::{cols, has, matches, named_like, names, only, parsed, rows_of, secs, walk};
-use kit::relay::{Base, Popen, Reader, RelayOpts, RelayServer, SpecPeer};
+use kit::relay::{Base, Entry, Popen, Reader, RelayOpts, RelayServer, SpecPeer};
 use kit::relay::{
     DETACH, EXIT, F_ANNOUNCE, F_BYE, F_JOIN, F_PING, F_PONG, HELLO, IMAGE, INPUT, OUTPUT, PAST, PASTED, RENAME, RENAMED, RESIZE,
     REVIEWED, REVIEW_SET, TOPIC,
@@ -28,7 +28,7 @@ use kit::{case, crypto, list, obj, spec};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -60,6 +60,8 @@ pub const MODULE: Module = Module {
         case!(the_link_process_is_killed),
         case!(the_server_restarts_and_the_session_ends_meanwhile),
         case!(local_sessions_never_touch_the_network),
+        case!(a_computer_behind_an_entry),
+        case!(the_entry_line_by_the_spec),
         case!(pairing_errors),
         case!(terminal),
         case!(in_the_app),
@@ -2170,6 +2172,134 @@ fn local_sessions_never_touch_the_network(t: &mut Ctx) {
     );
     h.send("exit 0\n");
     assert_eq!(h.wait(), 0);
+}
+
+/// 连不上服务器、连得上入口的电脑（docs/dev/team.md「入口」；入口是真的 `cca-core team-entry`）：laptop 记着的服务器地址连不上，
+/// 别的地址里有入口（team.json 的 alt）——配对、列会话、接入都经入口走，接口、数据端口两条路各自记下现在走入口（route.json），
+/// 服务器自己的地址歇着；box 直接连着服务器，两台照样配得上、接得进。入口也停了：laptop 说连不上服务器，box 上的会话照常
+fn a_computer_behind_an_entry(t: &mut Ctx) {
+    let (fx, a, b, asked) = client_fx(t);
+    let entry = Entry::start(&fx, "one", &[]);
+    let (far, alt) = (fx.far_url(), entry.url());
+    b.team_json(&fx.team, |t| {
+        t.insert("url", far.as_str());
+        t.insert("alt", list![alt.as_str()]);
+    });
+    let mut h = session(&a);
+    let (_, pid) = pair(&a, &b);
+    // 配对的请求是经入口发的：服务器自己的地址连不上、记下了，通的是入口；远程会话的连接还没试过
+    let route_file = b.cca.join("teams").join(&fx.team.id).join("route.json");
+    let lane = |r: &Value, k: &str| (r[k]["url"].str().to_string(), names(&r[k]["down"]));
+    let through = (alt.clone(), vec![far.clone()]);
+    let r = fsx::read_json(&route_file);
+    assert_eq!(lane(&r, "api"), through, "{r}");
+    assert!(r.get("relay").is_none(), "{r}");
+    assert_eq!(fsx::mode(&route_file) & 0o777, 0o600);
+    assert_eq!(names(&fx.edges()), [pid.as_str()]);
+    // 列会话、接入、敲键：数据端口也经入口（服务器自己的地址上、票据里说的那个端口连不上）
+    let row = asked.listed(&b, "laptop 经入口列出 box 上的会话").remove(0);
+    let sid = &row[..8];
+    let mut v = relay::term_sized(&b, &["remote-attach", sid], 30, 100);
+    v.expect(&format!("正在接入「box」上的会话 {sid}"));
+    v.expect("<ready 24 80");
+    v.send("say through-the-entry\n");
+    h.expect("<through-the-entry>");
+    v.expect("<through-the-entry>");
+    v.send(b"\x1cd");
+    assert_eq!(v.wait(), 0);
+    let r = fsx::read_json(&route_file);
+    assert_eq!((lane(&r, "api"), lane(&r, "relay")), (through.clone(), through), "{r}");
+    // box 直接连着服务器、没有别的地址：什么都不记
+    assert!(!a.cca.join("teams").join(&fx.team.id).join("route.json").exists());
+    // 入口也停了：laptop 一个地址都连不上，说连不上服务器（说的是服务器自己的地址）；box 上的会话照常
+    drop(entry);
+    let r = b.run(&["remote-list"]);
+    assert_eq!((r.code, r.out.as_str()), (0, ""));
+    let why = format!("别的机器上的会话没查到：「测试组」的同步服务器：连不上 Team 的同步服务器（[::1]:{}）", fx.srv.port);
+    assert!(r.err.contains(&why), "{}", r.err);
+    h.send("say still-here\n");
+    h.expect("<still-here>");
+    h.send("exit 0\n");
+    assert_eq!(h.wait(), 0);
+}
+
+/// 入口对数据端口说的那一行（server/README.md「入口」；另一头是 kit::spec 照文档独立写的）。照文档扮演入口，真的服务器认它：
+/// 问一声回 OK，转连接的那一行后面接着就是设备自己的话（这里是数据端口的开场白）；没登记的、签名不对的、时间差太多的、随机数
+/// 用过的、样子不对的各说各的原因。反过来，真的入口（`cca-core team-entry`）说的两种话照文档验得过：起来时问一声；设备连进来时
+/// 报的是设备的地址，后面原样是设备发的字节、服务器回的原样给设备；连不上服务器时告诉设备一声
+fn the_entry_line_by_the_spec(t: &mut Ctx) {
+    let fx = Base::new(t);
+    let (tid, data) = (fx.team.id.clone(), fx.srv.data_port());
+    let key = spec::EntryKey::new();
+    let rows = list![obj! { "key" => key.public(), "name" => "spec" }];
+    let (st, j) = fx.team.admin(fx.srv.port, "team_entries", &obj! { "entries" => rows });
+    assert_eq!(st, 200, "{j}");
+    assert_eq!(rows_of(&j["entries"], &["id", "key", "name", "seen"]), [list![key.id(), key.public(), "spec", 0]]);
+    // 对数据端口说一行（后面可以接着别的），读它回的那一行
+    let said = |line: &[u8], more: &[u8]| {
+        let mut s = connect(data, secs(10));
+        sendall(&mut s, line);
+        sendall(&mut s, more);
+        String::from_utf8(read_line(&mut s)).expect("回的是 ASCII")
+    };
+    let now = fleet::now() as i64;
+    let nonce = || crypto::token_hex(8);
+    assert_eq!(said(&key.line(&tid, "ping", "0.0.0.0", now, &nonce()), b""), "CCA-ENTRY/1 OK\n");
+    // 转连接的那一行服务器不回：后面是设备自己的话——数据端口的开场白，票据是编的
+    let (hello, _) = spec::relay_line("view", &crypto::token_hex(16), &[7u8; 32]);
+    assert_eq!(said(&key.line(&tid, "pipe", "192.0.2.7", now, &nonce()), &hello), "CCA-RELAY/1 ERR ticket\n");
+    let again = key.line(&tid, "ping", "0.0.0.0", now, &nonce());
+    assert_eq!((said(&again, b""), said(&again, b"")), ("CCA-ENTRY/1 OK\n".to_string(), "CCA-ENTRY/1 ERR replay\n".to_string()));
+    let stranger = spec::EntryKey::new();
+    for (line, why) in [
+        (stranger.line(&tid, "ping", "0.0.0.0", now, &nonce()), "unknown"),
+        (key.line(&"0".repeat(32), "ping", "0.0.0.0", now, &nonce()), "denied"),
+        (key.line(&tid, "ping", "0.0.0.0", now - 3600, &nonce()), "clock"),
+        (b"CCA-ENTRY/1 ping who\n".to_vec(), "bad"),
+    ] {
+        assert_eq!(said(&line, b""), format!("CCA-ENTRY/1 ERR {why}\n"));
+    }
+    // 服务器记着这个入口最近一次连上来是什么时候（只看名单：不带 entries）
+    let (st, j) = fx.team.admin(fx.srv.port, "team_entries", &Value::Null);
+    assert_eq!((st, j["entries"].list().len()), (200, 1), "{j}");
+    assert!((j["entries"][0]["seen"].i64() - now).abs() < 60, "{j}");
+
+    // 真的入口：转到一个假的数据端口（这里的一个监听的套接字），它说的话照文档验
+    let up = TcpListener::bind("127.0.0.1:0").expect("听一个端口");
+    up.set_nonblocking(true).expect("监听的套接字设成不等的");
+    let accept = |what: &str| {
+        let s = wait_for(what, WAIT, || up.accept().ok()).0;
+        s.set_nonblocking(false).expect("接到的连接设成等着读的");
+        s.set_read_timeout(Some(secs(10))).expect("读的时限");
+        s
+    };
+    let real = Entry::spawn(&fx, "real", &format!("127.0.0.1:{}", up.local_addr().expect("端口").port()));
+    let heard = |s: &mut TcpStream| {
+        let line = String::from_utf8(read_line(s)).expect("入口说的是 ASCII");
+        let open = spec::entry_open(line.trim_end_matches('\n'), &tid, &real.key);
+        let (kind, ip, ts, nonce) = open.unwrap_or_else(|| panic!("入口说的那一行照文档验不过：{line:?}"));
+        assert!(line.ends_with('\n') && spec::entry_open(line.trim_end(), &"0".repeat(32), &real.key).is_none(), "{line:?}");
+        assert!((ts - fleet::now() as i64).abs() < 60 && matches("^[0-9a-f]{16}$", &nonce), "{line:?}");
+        (kind, ip)
+    };
+    // 起来时问一声
+    let mut s = accept("入口起来时问服务器一声");
+    assert_eq!(heard(&mut s), ("ping".to_string(), "0.0.0.0".to_string()));
+    sendall(&mut s, b"CCA-ENTRY/1 OK\n");
+    drop(s);
+    // 设备连进来：那一行报的是设备的地址，后面原样是设备发的字节；服务器回的原样给设备
+    let mut dev = connect(real.port, secs(10));
+    sendall(&mut dev, b"from-the-device");
+    let mut s = accept("入口替设备连服务器");
+    assert_eq!(heard(&mut s), ("pipe".to_string(), "127.0.0.1".to_string()));
+    assert_eq!(read_exact(&mut s, 15), b"from-the-device");
+    sendall(&mut s, b"from-the-server");
+    assert_eq!(read_exact(&mut dev, 15), b"from-the-server");
+    drop((s, dev));
+    // 连不上服务器：入口自己回设备一行（设备照它换别的地址）
+    drop(up);
+    let mut dev = connect(real.port, secs(10));
+    assert_eq!(read_line(&mut dev), b"CCA-ENTRY/1 ERR upstream\n");
 }
 
 fn pairing_errors(t: &mut Ctx) {

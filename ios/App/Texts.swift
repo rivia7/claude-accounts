@@ -98,6 +98,12 @@ enum Texts {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    /// 配对过的电脑那一行下面：这台手机现在经服务器的哪个入口连它（请求走的那个，还没记过就看远程会话的连接走的）；直接连着的不说
+    static func peerEntry(_ p: ServerPaths) -> String? {
+        guard let v = p.api ?? p.relay else { return nil }
+        return "这台手机现在经入口 \(v) 连接服务器"
+    }
+
     /// 配对过的电脑的第二行（时间照 Mac App 的 remotePeerDetail 写：今天的只写钟点，昨天、周几、再早的写日期）：「昨天 09:12 配对 · 示例 Team」
     static func peerDetail(_ p: Peer, now: Double) -> String {
         [pastTime(p.at, now: now) + " 配对", p.team].compactMap { $0 }.joined(separator: " · ")

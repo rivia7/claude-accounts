@@ -21,6 +21,7 @@
 //! 假服务器起的服务都在各自的新会话里一直运行：每建一台假服务器就登记收尾（[`stop_box`]），用例失败、超时了也停得掉。
 
 use kit::case;
+use kit::check::assert_has;
 use kit::crypto;
 use kit::fleet::Device;
 use kit::fsx::{self, wait_for};
@@ -73,6 +74,12 @@ pub const MODULE: Module = Module {
         case!(dropped_after_start),
         case!(login_check_and_password),
         case!(ssh_and_cert),
+        // Team 的入口（--entry-to；cca team entry 的 team-entries）：另一台机器上只转连接的那一个
+        case!(entry_systemd),
+        case!(entry_docker),
+        case!(entry_refused),
+        case!(entry_deploy),
+        case!(entry_moves),
     ],
 };
 
@@ -1969,6 +1976,7 @@ fn deploy(t: &mut Ctx) {
             ("web_cert", ""),
             ("web_off", "lan"),
             ("push", ""),
+            ("entries", ""),
         ])
     );
     assert!(r.err.contains("Team 的同步服务器在运行"), "服务器那边的进度经 ssh 的 stderr 直接打出来");
@@ -2431,4 +2439,582 @@ fn ssh_and_cert(t: &mut Ctx) {
     assert_ne!(pin(&d), old);
     assert_eq!(team_json(&a, &tid)["pins"], list![pin(&d)]);
     assert_eq!(sync_state(&a), "ok");
+}
+
+// ---- Team 的入口（docs/dev/team.md「入口」）：另一台机器上只转连接的那一个（安装脚本的 --entry-to，cca team entry）----
+
+/// 这个 Team 的入口的服务名（安装脚本、team-entries 照根公钥算的是同一个）
+fn entry_svc(tid: &str) -> String {
+    format!("cca-entry-{}", &tid[..8])
+}
+
+/// 安装脚本说的登记这个入口的那一行里的公钥（`cca team entry Team attach https://127.0.0.1:端口 公钥`）
+fn entry_key(out: &str, port: u16) -> String {
+    let lead = format!("  cca team entry Team attach https://127.0.0.1:{port} ");
+    let key = out.lines().find_map(|l| l.strip_prefix(lead.as_str())).unwrap_or_else(|| panic!("没有登记入口的那一行：\n{out}"));
+    assert!(key.len() == 44 && key.ends_with('='), "入口的公钥不是 44 个字符：{key:?}");
+    key.to_string()
+}
+
+/// 经这个端口（入口）问服务器的 /v1/version：通了是状态码，不通是 None
+fn through(port: u16) -> Option<u16> {
+    let url = format!("https://127.0.0.1:{port}/v1/version");
+    Request::get(&url).tls(tls::Client::insecure()).timeout(Duration::from_secs(10)).send().ok().map(|r| r.status)
+}
+
+/// 在 b 上直接运行安装脚本装好这个 Team 的服务器（端口 port，数据端口是下一个）、管理员接上；给出入口该转到哪里（服务器的数据端口）
+fn served(fx: &Fx, b: &FakeBox, a: &Device, tid: &str, root: &str, svc: &str, port: u16) -> String {
+    fx.install(b, &["--team-root", root, "--host", "127.0.0.1", "--port", &port.to_string()]);
+    a.ok(&["team-attach", tid, &format!("https://127.0.0.1:{port}"), &pin(&opt(b, svc))]);
+    format!("127.0.0.1:{}", port + 1)
+}
+
+/// `team-entries 编号` 列出来的各行，一行拆成几栏
+fn entry_rows(dev: &Device, tid: &str) -> Vec<Vec<String>> {
+    dev.ok(&["team-entries", tid]).lines().map(|l| l.split('\t').map(str::to_string).collect()).collect()
+}
+
+/// 假的「Team 的服务器的数据端口」：头 n 条连接各读一行、回 says 这一行，然后不再听（再连就是连不上）。给出端口
+fn says_port(says: &'static str, n: usize) -> u16 {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").expect("绑一个端口");
+    let port = l.local_addr().expect("绑上的端口").port();
+    std::thread::spawn(move || {
+        for _ in 0..n {
+            let Ok((mut s, _)) = l.accept() else { return };
+            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut byte = [0u8; 1];
+            while matches!(s.read(&mut byte), Ok(1)) && byte[0] != b'\n' {}
+            let _ = s.write_all(format!("{says}\n").as_bytes());
+        }
+    });
+    port
+}
+
+/// 设备上的 curl：连 Team 的服务器自己的那个端口时就是连不上（握手都没开始：像真的 curl 那样说 000、退出码 7），别的照发。
+/// 扮演「这台设备连不上服务器、连得上入口」
+fn curl_without(port: u16) -> String {
+    format!(
+        r#"printf '%s\n' "$*" >> "$HOME/curl.argv"
+for a in "$@"; do url="$a"; done
+case "$url" in
+	https://127.0.0.1:{port}/*) cat > /dev/null; printf '\n000 0.000000'; exit 7 ;;
+esac
+exec /usr/bin/curl "$@"
+"#
+    )
+}
+
+/// Team 的入口（systemd）：另一台机器上直接运行同一个安装脚本的 --entry-to。服务、目录是它自己的（cca-entry-<编号的前 8 位>），里面只有
+/// 程序和它的密钥（没有证书、数据）；装好了说管理员登记它的那一行（地址、公钥），登记以前服务器不认它转来的连接，登记了经它连得上；
+/// 再运行是更新（密钥、转到哪里照旧，不用再登记），换了端口要重新登记；同步服务器的选项它没有；入口的目录里不装同步服务器，反过来
+/// 也是，别的 Team 的也不往里装；卸载
+fn entry_systemd(t: &mut Ctx) {
+    let fx = setup(t);
+    let (b, e) = (fx.hub(t, &plain()), fx.hub(t, &plain()));
+    let (a, tid, root, svc) = fx.team("甲组");
+    let esvc = entry_svc(&tid);
+    let ed = opt(&e, &esvc);
+    let units = e.root.join(UNITS);
+    let dir_arg = format!("/opt/{esvc}");
+    let port = team_port();
+    let to = served(&fx, &b, &a, &tid, &root, &svc, port);
+    let ep = one_port();
+    let eps = ep.to_string();
+    let r = fx.install(&e, &["--team-root", &root, "--entry-to", &to, "--host", "127.0.0.1", "--port", &eps]);
+    assert_in(&format!("✓ Team 的入口在运行（/opt/{esvc}，systemd，端口 {ep}，服务名 {esvc}），把连接转到 {to}"), &r.out);
+    assert_in(&format!("生成了入口的密钥（/opt/{esvc}/data/entry.key；私钥不出这台机器）"), &r.out);
+    assert_in("Team 的服务器还不认它：在管理员的设备上登记", &r.out);
+    assert_in(&format!("要放行 TCP {ep}。"), &r.out);
+    let key = entry_key(&r.out, ep);
+    let env = e.envfile(Some(&ed));
+    assert_eq!(
+        pick(&env, &["CCA_HUB_MODE", "CCA_HUB_PORT", "CCA_TEAM_ROOT", "CCA_ENTRY_TO", "CCA_HUB_HOST", "CCA_HUB_VERSION"]),
+        ["systemd", eps.as_str(), key_of(&root), to.as_str(), "127.0.0.1", "9.9.9"]
+    );
+    assert!(
+        !env.keys().any(|k| ["CCA_HUB_RELAY", "CCA_HUB_WEB", "CCA_PUSH_URL"].contains(&k.as_str())),
+        "同步服务器的那几项入口没有：{env:?}"
+    );
+    assert_eq!(names(&ed), [".cca-hub", ".env", "app", "data"], "没有证书：经入口过的都是密文，证书还是服务器的那一张");
+    assert_eq!(names(&ed.join("data")), ["entry.key"]);
+    assert_eq!(
+        modes(&ed, &[".", ".env", "app/cca-core", "data", "data/entry.key"], 0o777),
+        pairs(&[(".", "0o755"), (".env", "0o600"), ("app/cca-core", "0o755"), ("data", "0o700"), ("data/entry.key", "0o600")])
+    );
+    assert_in(&format!("# svc={esvc}\n"), &fsx::read_text(ed.join(".cca-hub")));
+    let unit = fsx::read_text(units.join(format!("{esvc}.service")));
+    for want in [
+        format!("User={esvc}\n"),
+        format!("EnvironmentFile=/opt/{esvc}/.env\n"),
+        format!(
+            "ExecStart=/opt/{esvc}/app/cca-core team-entry --listen 0.0.0.0:${{CCA_HUB_PORT}} --to ${{CCA_ENTRY_TO}} --key /opt/{esvc}/data/entry.key\n"
+        ),
+        "NoNewPrivileges=yes".to_string(),
+        "ProtectSystem=full".to_string(),
+        "TasksMax=128\n".to_string(),
+    ] {
+        assert_in(&want, &unit);
+    }
+    assert_in(&format!("-r -M -d /opt/{esvc}"), &e.log("useradd.log"));
+    assert_eq!(e.log("chown.log"), format!("-R {esvc} {}/data\n", ed.display()));
+    assert_eq!(
+        e.log("systemctl.log").split('\n').take(3).collect::<Vec<_>>(),
+        ["daemon-reload".to_string(), format!("enable {esvc}"), format!("restart {esvc}")]
+    );
+    assert!(fsx::read(ed.join("app/cca-core")) == helper_bytes(), "装上去的程序不是安装脚本带着的那一份");
+    assert_in(
+        &format!(
+            "{} team-entry --listen 127.0.0.1:{ep} --to {to} --key {}\n",
+            ed.join("app/cca-core").display(),
+            ed.join("data/entry.key").display()
+        ),
+        &e.log("server.argv"),
+    );
+    assert!(!(units.join(format!("{ASVC}.service")).exists() || opt(&e, ASVC).exists()), "入口没有网页端：不碰证书助手");
+    // 还没登记：服务器不认它转来的连接。登记了（这把公钥、这个地址）：经它连得上，证书还是服务器的那一张
+    assert_eq!(through(ep), None, "还没登记的入口转来的连接服务器不认");
+    let (ehost, eurl) = (format!("127.0.0.1:{ep}"), format!("https://127.0.0.1:{ep}"));
+    let got = kv(&a.ok(&["team-entries", &tid, "attach", &eurl, &key]));
+    assert_eq!(pick(&got, &["state", "host", "reach", "n"]), ["new", ehost.as_str(), "ok", "1"]);
+    assert_eq!(through(ep), Some(200));
+    assert_eq!(team_json(&a, &tid)["alt"], list![eurl.as_str()], "管理员的设备记下服务器别的地址");
+    // 再运行（只写目录）：更新。密钥、转到哪里照旧，服务器认它：不用再登记
+    let r = fx.install(&e, &["--dir", &dir_arg]);
+    assert_in("更新了程序，密钥没变", &r.out);
+    assert_in("Team 的服务器认这个入口：不用再登记", &r.out);
+    assert_not_in("cca team entry", &r.out);
+    assert_eq!((env_of(&e, &ed, "CCA_ENTRY_TO"), through(ep)), (to.clone(), Some(200)));
+    // 换端口：密钥没变，地址变了，要重新登记（这把公钥已经登记着的是改它的地址）
+    let ep2 = one_port();
+    let r = fx.install(&e, &["--dir", &dir_arg, "--port", &ep2.to_string()]);
+    assert_in("Team 的服务器认这个入口；端口变了：在管理员的设备上重新登记", &r.out);
+    assert_eq!(entry_key(&r.out, ep2), key, "密钥没变");
+    let (ehost2, eurl2) = (format!("127.0.0.1:{ep2}"), format!("https://127.0.0.1:{ep2}"));
+    let got = kv(&a.ok(&["team-entries", &tid, "attach", &eurl2, &key]));
+    assert_eq!(pick(&got, &["state", "host", "reach", "n"]), ["update", ehost2.as_str(), "ok", "1"]);
+    assert_eq!(team_json(&a, &tid)["alt"], list![eurl2.as_str()]);
+    // 同步服务器的选项入口没有
+    for extra in [vec!["--relay-port", "20000"], vec!["--no-web"], vec!["--name", "甲组"], vec!["--no-push"]] {
+        let args: Vec<&str> = ["--dir", dir_arg.as_str()].into_iter().chain(extra).collect();
+        let r = fx.try_install(&e, &args);
+        assert_eq!(r.code, 1, "{args:?}");
+        assert_in("入口只转连接", &r.err);
+    }
+    // 入口的目录里不装同步服务器（--team-root 没带 --entry-to），服务器的目录里不装入口；别的 Team 的也不往里装、不照它卸载
+    let r = fx.try_install(&e, &["--team-root", &root, "--dir", &dir_arg, "--host", "127.0.0.1"]);
+    assert_eq!(r.code, 1);
+    assert_in(&format!("{dir_arg} 里装着的是这个 Team 的入口"), &r.err);
+    let sdir = format!("/opt/{svc}");
+    let r = fx.try_install(&b, &["--team-root", &root, "--entry-to", &to, "--dir", &sdir, "--host", "127.0.0.1"]);
+    assert_eq!(r.code, 1);
+    assert_in(&format!("{sdir} 里装着的是这个 Team 的同步服务器"), &r.err);
+    let (_a2, _tid2, root2, _svc2) = fx.team("乙组");
+    let r = fx.try_install(&e, &["--team-root", &root2, "--entry-to", &to, "--dir", &dir_arg, "--host", "127.0.0.1"]);
+    assert_eq!(r.code, 1);
+    assert_in(&format!("{dir_arg} 里装着的是另一个 Team 的入口"), &r.err);
+    let r = fx.try_install(&e, &["--uninstall", "--team-root", &root2, "--entry", "--dir", &dir_arg]);
+    assert_eq!(r.code, 1);
+    assert_in("另一个 Team 的入口，不是要卸载的这一个", &r.err);
+    assert_eq!((through(ep2), sync_state(&a).as_str()), (Some(200), "ok"), "两边都照旧");
+    // 卸载：停掉，程序、密钥、系统用户都删掉；说去管理员的设备上去掉登记
+    let r = fx.install(&e, &["--uninstall", "--dir", &dir_arg]);
+    assert_in(
+        &format!("✓ 卸载了 Team 的入口（{dir_arg} 里的程序、密钥都删了）。在管理员的设备上去掉它的登记：cca team entry Team rm"),
+        &r.out,
+    );
+    assert!(!(ed.exists() || units.join(format!("{esvc}.service")).exists() || e.running(&esvc)));
+    assert_eq!(names(&e.d.join("users")), Vec::<String>::new());
+    assert_in(&format!("disable --now {esvc}"), &e.log("systemctl.log"));
+    assert_eq!(through(ep2), None);
+    // 管理员去掉登记：不是这台设备经 SSH 装的，没有要卸载的（第三行是 -）
+    let out = a.ok(&["team-entries", &tid, "rm", "1"]);
+    assert_eq!(out.lines().skip(1).collect::<Vec<_>>(), [format!("{ehost2} 不再是「甲组」的入口").as_str(), "-"]);
+    assert!(team_json(&a, &tid).get("alt").is_none(), "没有入口了：不留 alt");
+    assert_eq!(sync_state(&a), "ok");
+    clean(&e);
+    clean(&b);
+}
+
+/// Team 的入口（Docker）：容器用的是同一个本机建的空镜像，里面听 18445、对外是 --port 的，密钥在挂进去的 data/ 里，根公钥经
+/// environment 给（假的 docker 照这个样子查）；换成 systemd 再换回来，密钥、端口都不变、不用再登记；卸载时空镜像一起删掉
+fn entry_docker(t: &mut Ctx) {
+    let fx = setup(t);
+    let (b, e) = (fx.hub(t, &plain()), fx.hub(t, &with_docker()));
+    let (a, tid, root, svc) = fx.team("甲组");
+    let esvc = entry_svc(&tid);
+    let ed = opt(&e, &esvc);
+    let unit = e.root.join(UNITS).join(format!("{esvc}.service"));
+    let dir_arg = format!("/opt/{esvc}");
+    let port = team_port();
+    let to = served(&fx, &b, &a, &tid, &root, &svc, port);
+    let ep = one_port();
+    let r = fx.install_with(
+        &e,
+        &["--team-root", &root, "--entry-to", &to, "--host", "127.0.0.1", "--port", &ep.to_string()],
+        "/bin/sh",
+        &[],
+    );
+    assert_in(&format!("✓ Team 的入口在运行（/opt/{esvc}，Docker compose，端口 {ep}，服务名 {esvc}），把连接转到 {to}"), &r.out);
+    let key = entry_key(&r.out, ep);
+    assert_eq!(env_of(&e, &ed, "CCA_HUB_MODE"), "docker");
+    assert_eq!(e.log("images"), format!("{}\n", hubbox::RUNTIME), "容器用的空镜像建好了");
+    let y = fsx::read_text(ed.join("compose.yaml"));
+    for want in [
+        format!("container_name: {esvc}\n"),
+        format!("    image: {}\n", hubbox::RUNTIME),
+        r#"command: ["/app/cca-core", "team-entry", "--listen", "0.0.0.0:18445", "--to", "${CCA_ENTRY_TO:?}", "--key", "/data/entry.key"]"#
+            .to_string(),
+        r#"- "${CCA_HUB_PORT:?}:18445""#.to_string(),
+        "CCA_TEAM_ROOT: ${CCA_TEAM_ROOT:?}".to_string(),
+        r#"user: "10001:10001""#.to_string(),
+        "read_only: true".to_string(),
+        "cap_drop: [ALL]".to_string(),
+        "- ./app:/app:ro,z".to_string(),
+        "- ./data:/data:z".to_string(),
+        "pids_limit: 128".to_string(),
+    ] {
+        assert_in(&want, &y);
+    }
+    assert!(!y.contains('@'), "记号都换掉了");
+    assert_eq!(e.log("chown.log"), format!("-R 10001:10001 {}/data\n", ed.display()));
+    assert_eq!(
+        e.log("compose.projects").split_whitespace().collect::<BTreeSet<_>>(),
+        BTreeSet::from([esvc.as_str()]),
+        "compose 的项目名照服务名"
+    );
+    assert!(!unit.exists() && e.log("useradd.log").is_empty(), "Docker 方式：没有 unit、系统用户");
+    let got = kv(&a.ok(&["team-entries", &tid, "attach", &format!("https://127.0.0.1:{ep}"), &key]));
+    assert_eq!(pick(&got, &["state", "reach", "n"]), ["new", "ok", "1"]);
+    // 换成 systemd：容器停掉、删掉，unit 起来；密钥、端口、转到哪里都照旧，不用再登记
+    let r = fx.install(&e, &["--dir", &dir_arg, "--systemd"]);
+    assert_in(&format!("（/opt/{esvc}，systemd，端口 {ep}，服务名 {esvc}）"), &r.out);
+    assert_in("Team 的服务器认这个入口：不用再登记", &r.out);
+    assert_eq!(
+        (env_of(&e, &ed, "CCA_HUB_MODE").as_str(), ed.join("compose.yaml").exists(), unit.exists(), through(ep)),
+        ("systemd", false, true, Some(200))
+    );
+    assert_in(&format!("compose -p {esvc} -f compose.yaml down"), &e.log("docker.log"));
+    // 再换回 Docker
+    fx.install(&e, &["--dir", &dir_arg, "--docker"]);
+    assert_eq!(
+        (env_of(&e, &ed, "CCA_HUB_MODE").as_str(), ed.join("compose.yaml").exists(), unit.exists(), through(ep)),
+        ("docker", true, false, Some(200))
+    );
+    // 卸载：容器、目录、换成 systemd 时建的系统用户都没了；这台机器上没有别的容器用空镜像了，一起删掉
+    let r = fx.install(&e, &["--uninstall", "--dir", &dir_arg]);
+    assert_in("✓ 卸载了 Team 的入口", &r.out);
+    assert!(!(ed.exists() || e.running(&esvc)));
+    assert_eq!((e.log("images").as_str(), names(&e.d.join("users"))), ("", Vec::<String>::new()));
+    clean(&e);
+}
+
+/// 入口装不成的：--entry-to 写错了；连不上 Team 的服务器的数据端口、那一头不是数据端口、服务器太旧不认入口、这台机器的时间不对、
+/// 服务器不让它转——都在起服务以前就停下，第一次装的不留 .env（下一次还是第一次装，密钥留着）；入口起来了、它自己却连不上服务器的：
+/// 停掉这一次起的。更新时换了一个连不上的：换回原来的，原来的入口照常转
+fn entry_refused(t: &mut Ctx) {
+    let fx = setup(t);
+    let (b, e) = (fx.hub(t, &plain()), fx.hub(t, &plain()));
+    let (a, tid, root, svc) = fx.team("甲组");
+    let esvc = entry_svc(&tid);
+    let ed = opt(&e, &esvc);
+    let unit = e.root.join(UNITS).join(format!("{esvc}.service"));
+    let dir_arg = format!("/opt/{esvc}");
+    let port = team_port();
+    let to = served(&fx, &b, &a, &tid, &root, &svc, port);
+    let ep = one_port();
+    let eps = ep.to_string();
+    let dead = format!("127.0.0.1:{}", one_port());
+    let fresh = |to: &str| fx.try_install(&e, &["--team-root", &root, "--entry-to", to, "--host", "127.0.0.1", "--port", &eps]);
+    let untouched = |why: &str| assert!(!(ed.join(".env").exists() || unit.exists() || e.running(&esvc)), "{why}");
+    for bad in ["127.0.0.1", "127.0.0.1:0", "127.0.0.1:99999", "a b:1"] {
+        let r = fresh(bad);
+        assert_eq!(r.code, 1, "{bad}");
+        assert_in("--entry-to", &r.err);
+    }
+    assert!(!ed.exists(), "写错了：什么都没动");
+    // 连不上（没有程序在听）
+    let r = fresh(&dead);
+    assert_eq!(r.code, 1);
+    assert_in(&format!("这台机器连不上 Team 的服务器的数据端口 {dead}"), &r.err);
+    assert_in("生成了入口的密钥", &r.out);
+    untouched("连不上服务器：服务没起、不留 .env");
+    // 那一头不是数据端口（写成了服务器的 HTTPS 端口）
+    let r = fresh(&format!("127.0.0.1:{port}"));
+    assert_eq!(r.code, 1);
+    assert_in(&format!("这台机器连不上 Team 的服务器的数据端口 127.0.0.1:{port}"), &r.err);
+    untouched("不是数据端口");
+    // 服务器太旧：数据端口不认入口说的那一行（当成不对的开场白）
+    let r = fresh(&format!("127.0.0.1:{}", says_port("CCA-RELAY/1 ERR bad", 1)));
+    assert_eq!(r.code, 1);
+    assert_in("太旧，不认入口：先在管理员的设备上更新它（cca team deploy）", &r.err);
+    untouched("服务器太旧");
+    // 这台机器的时间不对
+    let r = fresh(&format!("127.0.0.1:{}", says_port("CCA-ENTRY/1 ERR clock", 1)));
+    assert_eq!(r.code, 1);
+    assert_in("时间和 Team 的服务器差了 5 分钟以上", &r.err);
+    untouched("时间不对");
+    // 服务器不让它转（那一头是别的 Team 的服务器）
+    let r = fresh(&format!("127.0.0.1:{}", says_port("CCA-ENTRY/1 ERR denied", 1)));
+    assert_eq!(r.code, 1);
+    assert_in("不让这个入口转连接（denied）", &r.err);
+    untouched("服务器不让转");
+    // 入口起来了，它自己却连不上服务器（装之前直接问的那一次通，之后不通）：停掉这一次起的，不留 .env
+    let r = fresh(&format!("127.0.0.1:{}", says_port("CCA-ENTRY/1 ERR unknown", 1)));
+    assert_eq!(r.code, 1);
+    assert_in("入口起来了，它自己却连不上 Team 的服务器的数据端口", &r.err);
+    untouched("起来了又停掉");
+    assert_in(&format!("disable --now {esvc}"), &e.log("systemctl.log"));
+    // 写对了：装好、登记。前面没装成的那几次生成的密钥留着
+    let r = fx.install(&e, &["--team-root", &root, "--entry-to", &to, "--host", "127.0.0.1", "--port", &eps]);
+    assert_not_in("生成了入口的密钥", &r.out);
+    let key = entry_key(&r.out, ep);
+    a.ok(&["team-entries", &tid, "attach", &format!("https://127.0.0.1:{ep}"), &key]);
+    assert_eq!(through(ep), Some(200));
+    // 更新时换了一个连不上的 --entry-to：什么都不动，原来的照常转
+    let r = fx.try_install(&e, &["--dir", &dir_arg, "--entry-to", &dead]);
+    assert_eq!(r.code, 1);
+    assert_in(&format!("这台机器连不上 Team 的服务器的数据端口 {dead}"), &r.err);
+    assert_eq!((env_of(&e, &ed, "CCA_ENTRY_TO"), through(ep)), (to.clone(), Some(200)), "换回原来的：原来的入口照常转");
+    assert!(!(ed.join(".env.prev").exists() || ed.join("app/.cca-core.prev").exists()), "留的那几份收掉了");
+    // 换一个连得上的写法：转到哪里跟着换，密钥没变、不用再登记
+    let to2 = format!("localhost:{}", port + 1);
+    let r = fx.install(&e, &["--dir", &dir_arg, "--entry-to", &to2]);
+    assert_in(&format!("把连接转到 {to2}"), &r.out);
+    assert_in("Team 的服务器认这个入口：不用再登记", &r.out);
+    assert_eq!((env_of(&e, &ed, "CCA_ENTRY_TO"), through(ep)), (to2, Some(200)));
+    clean(&e);
+}
+
+/// cca team entry（team-entries）：经假的 ssh 在另一台机器上装入口、登记到服务器上、发布各台的配置。连不上服务器、连得上入口的
+/// 设备照样同步、照样加入；列出来（各个入口最近连上来过没有、这台设备走哪一个）；再装一次是更新（ssh 走内网地址时登记着的地址
+/// 不变）；去掉：先去掉登记、发布，再照记下的去那台机器上卸载（服务器不在了也卸得了）；--keep 留着那台机器上的
+fn entry_deploy(t: &mut Ctx) {
+    let fx = setup(t);
+    let (b, e) = (fx.hub(t, &plain()), fx.hub(t, &with_docker()));
+    let (a, tid, _root, _svc) = fx.team("甲组");
+    let esvc = entry_svc(&tid);
+    let ed = opt(&e, &esvc);
+    let edir = format!("/opt/{esvc}");
+    let port = team_port();
+    let (host, to) = (format!("127.0.0.1:{port}"), format!("127.0.0.1:{}", port + 1));
+    let on_e = [("HUB_ENTER", p(&e.enter)), ("CCA_VERSION", "9.9.9")];
+    let entries = |args: &[&str], more: &[(&str, &str)]| {
+        let argv: Vec<&str> = ["team-entries", tid.as_str()].into_iter().chain(args.iter().copied()).collect();
+        let env: Vec<(&str, &str)> = on_e.iter().chain(more).copied().collect();
+        a.run_with(&argv, "", &env)
+    };
+    let admin_json = || fsx::read_json(a.cca.join("teams").join(&tid).join("admin.json"));
+    let join = |name: &str, block: bool| {
+        let invite = a.ok(&["team-invite", &tid, &format!("{name}-mini")]);
+        let dev = Device::new(&fx.dir.join(format!("{name}-{}", crypto::token_hex(4))), name, &obj! {});
+        if block {
+            dev.fake("curl", &curl_without(port));
+        }
+        let link = invite.split('\n').next().unwrap_or_default();
+        assert_eq!(dev.ok_with(&["team-join", "--name", &format!("{name}-mini")], link, &[]).split('\n').nth(5), Some("ok"));
+        dev
+    };
+    // 还没接上服务器：加不了入口
+    assert_eq!(code(&a, &["team-entries", &tid, "plan"], &[]), "not_attached");
+    deploy_ok(&a, &tid, &b, &["--port", &port.to_string()], &[]);
+    let (bob, dave) = (join("bob", false), join("dave", false));
+    assert_eq!(
+        pick(&kv(&a.ok(&["team-entries", &tid, "plan"])), &["tid", "name", "to", "n", "max", "server"]),
+        [tid.as_str(), "甲组", to.as_str(), "0", "8", host.as_str()]
+    );
+    // --check 只看登录得上不：什么都不装
+    let r = entries(&["add", "root@box", "--check"], &[]);
+    assert_eq!((r.code, r.out.as_str(), ed.exists()), (0, "", false), "{}", r.err);
+    let ep = one_port();
+    let (eps, ehost, eurl) = (ep.to_string(), format!("127.0.0.1:{ep}"), format!("https://127.0.0.1:{ep}"));
+    let r = entries(&["add", "root@box", "--port", &eps], &[]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    assert_eq!(
+        pick(&kv(&r.out), &["mode", "state", "port", "dir", "lan", "host", "to", "svc", "reach", "stored", "n"]),
+        ["docker", "new", eps.as_str(), edir.as_str(), "1", ehost.as_str(), to.as_str(), esvc.as_str(), "ok", "3", "1"]
+    );
+    assert!(r.err.contains("Team 的入口在运行"), "那台机器上的进度经 ssh 的 stderr 直接打出来");
+    assert_not_in("cca team entry Team attach", &r.err);
+    assert_eq!((env_of(&e, &ed, "CCA_ENTRY_TO"), env_of(&e, &ed, "CCA_HUB_HOST")), (to.clone(), "127.0.0.1".to_string()));
+    // 入口记在 admin.json 里（几位管理员共用的那一份）；装到了哪台、怎么登录的只记在这台设备上
+    let admin = admin_json();
+    let listed = admin["entries"].list();
+    assert_eq!(listed.len(), 1);
+    let (eid, ekey) = (listed[0]["id"].str().to_string(), listed[0]["key"].str().to_string());
+    assert!(eid.len() == 16 && ekey.len() == 44, "{eid} {ekey}");
+    assert_has(&listed[0], obj! { "u" => eurl.as_str(), "name" => "127.0.0.1" }, "admin.json 的 entries");
+    assert_eq!(
+        admin["entry_deploy"][eid.as_str()],
+        obj! {
+            "target" => "root@box", "ssh_port" => "", "dir" => edir.as_str(), "identity" => "", "host" => ehost.as_str(),
+            "to" => to.as_str(), "auto" => true,
+        },
+        "去掉入口、删除 Team 时照它卸载"
+    );
+    let record = format!("{eid}\troot@box\t-\t{edir}\t-\t{ehost}\n");
+    assert_eq!(a.ok(&["team-entries", &tid, "deployed"]), record);
+    assert_eq!(team_json(&a, &tid)["alt"], list![eurl.as_str()], "管理员的设备不等同步");
+    // 已经加入的设备：同步到配置里服务器别的地址
+    assert_eq!(sync_state(&bob), "ok");
+    assert_eq!(team_json(&bob, &tid)["alt"], list![eurl.as_str()]);
+    // bob 这台连不上服务器、连得上入口：照样同步，记下现在走入口
+    bob.fake("curl", &curl_without(port));
+    assert_eq!(sync_state(&bob), "ok");
+    let route = fsx::read_json(bob.cca.join("teams").join(&tid).join("route.json"));
+    assert_eq!(route["api"]["url"].str(), eurl, "接口这条路上次通的是入口");
+    let got = entry_rows(&bob, &tid);
+    assert_eq!(got[0], ["T", "甲组", "member"]);
+    assert_eq!(got[1], ["S", host.as_str(), "0"], "这台设备现在不走服务器自己的地址");
+    assert_eq!(got[2][..6], ["E", "1", ehost.as_str(), "unknown", "0", "1"], "成员看得到地址、自己走不走它");
+    // dave 加了入口以后还没同步过就连不上服务器了：手里的配置没有入口的地址。照管理员告诉的手动加上（经它问得到服务器才记）
+    dave.fake("curl", &curl_without(port));
+    assert_eq!(sync_state(&dave), "error");
+    assert_eq!(code(&dave, &["team-entries", &tid, "use", "http://127.0.0.1:1"], &[]), "url");
+    assert_eq!(code(&dave, &["team-entries", &tid, "use", &format!("https://{host}")], &[]), "host");
+    assert_eq!(code(&dave, &["team-entries", &tid, "use", &format!("https://127.0.0.1:{}", one_port())], &[]), "unreachable");
+    assert!(team_json(&dave, &tid).get("alt").is_none(), "连不上的不记");
+    assert_eq!(dave.ok(&["team-entries", &tid, "use", &eurl]), format!("{ehost}\nok\n\n"));
+    assert_eq!((team_json(&dave, &tid)["alt"].clone(), sync_state(&dave).as_str()), (list![eurl.as_str()], "ok"));
+    // 一开始就连不上服务器的设备：邀请里带着入口的地址，经它加入、同步
+    let carol = join("carol", true);
+    assert_eq!(team_json(&carol, &tid)["alt"], list![eurl.as_str()]);
+    assert_eq!(sync_state(&carol), "ok");
+    // 管理员列出来：入口刚转过连接（服务器记着它最近连上来的时间），是这台设备经 SSH 装到 root@box 的
+    let got = entry_rows(&a, &tid);
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert_eq!(got[0], ["T", "甲组", "owner"]);
+    assert_eq!(got[1], ["S", host.as_str(), "1"]);
+    assert_eq!(got[2][..4], ["E", "1", ehost.as_str(), "ok"]);
+    assert!(got[2][4].parse::<i64>().is_ok_and(|at| at > 0), "{got:?}");
+    assert_eq!(got[2][5..], ["0", "root@box", "0"]);
+    let j = json::parse(&a.ok(&["team-entries", &tid, "ls", "--json"])).expect("team-entries ls --json 不是 JSON");
+    assert_has(
+        &j,
+        obj! {
+            "version" => 1, "kind" => "team_entries", "team" => tid.as_str(), "name" => "甲组", "role" => "owner",
+            "server" => host.as_str(), "direct" => true, "max" => 8,
+        },
+        "team-entries ls --json",
+    );
+    assert_has(
+        &j["entries"][0],
+        obj! {
+            "n" => 1, "host" => ehost.as_str(), "url" => eurl.as_str(), "id" => eid.as_str(), "state" => "ok", "using" => false,
+            "target" => "root@box", "stale" => false,
+        },
+        "--json 的一个入口",
+    );
+    assert!(j["leftovers"].list().is_empty() && j["notes"].list().is_empty(), "{j}");
+    // 再装一次：更新（密钥、端口照旧）。这次 ssh 走的是内网地址：登记着的地址不拿它盖掉
+    let r = entries(&["add", "root@box"], &[("HUB_SSH_HOST", "10.0.0.5")]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    assert_eq!(
+        pick(&kv(&r.out), &["state", "port", "host", "to", "reach", "n"]),
+        ["update", eps.as_str(), ehost.as_str(), to.as_str(), "ok", "1"]
+    );
+    assert_eq!(admin_json()["entries"].list()[0]["key"].str(), ekey, "密钥没变");
+    // 写错的、不行的
+    assert_eq!(code(&bob, &["team-entries", &tid, "plan"], &[]), "not_admin");
+    assert_eq!(code(&a, &["team-entries", "nope"], &[]), "no_team");
+    assert_eq!(code(&a, &["team-entries", &tid, "frobnicate"], &[]), "usage");
+    assert_eq!(code(&a, &["team-entries", &tid, "rm", "9"], &[]), "no_entry");
+    assert_eq!(code(&a, &["team-entries", &tid, "attach", "http://192.0.2.10:18445", &ekey], &[]), "url");
+    assert_eq!(code(&a, &["team-entries", &tid, "attach", "https://192.0.2.10:18445", "nonsense"], &[]), "entry_key");
+    assert_eq!(code(&a, &["team-entries", &tid, "attach", &format!("https://{host}"), &ekey], &[]), "host", "服务器自己的地址");
+    assert_eq!(code(&a, &["team-entries", &tid, "add", "root@box", "--to", "nonsense"], &on_e), "usage");
+    assert_eq!(code(&a, &["team-entries", &tid, "add", "root@box", "--no-web"], &on_e), "usage", "同步服务器的选项入口没有");
+    // 去掉以前先问会怎样（给同意的说明用，什么都不改）
+    assert_eq!(
+        pick(
+            &kv(&a.ok(&["team-entries", &tid, "rm", "1", "--plan"])),
+            &["tid", "name", "host", "listed", "target", "ssh_port", "dir", "identity"]
+        ),
+        [tid.as_str(), "甲组", ehost.as_str(), "1", "root@box", "", edir.as_str(), ""]
+    );
+    assert_eq!(code(&a, &["team-entries", &tid, "rm", "9", "--plan"], &[]), "no_entry");
+    assert_eq!(admin_json()["entries"].list().len(), 1, "只是问：没去掉");
+    // 去掉、留着那台机器上的（--keep）：登记去掉了，记着的那一项也忘掉；那台机器上的照旧运行，服务器不再认它
+    let out = a.ok(&["team-entries", &tid, "rm", "1", "--keep"]);
+    assert_eq!(out.lines().collect::<Vec<_>>(), ["4", format!("{ehost} 不再是「甲组」的入口").as_str(), "-"]);
+    assert_eq!((through(ep), e.running(&esvc)), (None, true), "去掉了登记：服务器不再认它转来的连接");
+    let admin = admin_json();
+    assert!(admin.get("entries").is_none() && admin.get("entry_deploy").is_none(), "{admin}");
+    assert!(team_json(&a, &tid).get("alt").is_none());
+    assert_eq!(a.ok(&["team-entries", &tid, "deployed"]), "");
+    // 再加回来：那台机器上的密钥没变，登记的是同一把
+    let r = entries(&["add", "root@box"], &[]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    assert_eq!(pick(&kv(&r.out), &["state", "port", "host", "reach", "n"]), ["new", eps.as_str(), ehost.as_str(), "ok", "1"]);
+    assert_eq!(admin_json()["entries"].list()[0]["key"].str(), ekey);
+    assert_eq!(sync_state(&carol), "ok", "连不上服务器的那台又同步得了");
+    // 去掉：先在服务器上去掉登记、发布各台的配置；第三行说去哪卸载
+    let out = a.ok(&["team-entries", &tid, "rm", &ehost]);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[..2], ["4", format!("{ehost} 不再是「甲组」的入口").as_str()]);
+    assert_eq!(lines[2].split('\t').collect::<Vec<_>>(), ["U", eid.as_str(), "root@box", "-", edir.as_str(), "-", ehost.as_str()]);
+    assert_eq!((through(ep), e.running(&esvc)), (None, true), "那台机器上的还没卸");
+    assert!(team_json(&a, &tid).get("alt").is_none() && admin_json().get("entries").is_none());
+    // 还装着、没登记的：列出来时说一声，照它还卸得了
+    let got = entry_rows(&a, &tid);
+    assert_eq!(got[2], ["L", ehost.as_str(), eid.as_str(), "root@box"], "{got:?}");
+    assert_eq!(
+        pick(&kv(&a.ok(&["team-entries", &tid, "rm", &ehost, "--plan"])), &["host", "listed", "target", "dir"]),
+        [ehost.as_str(), "", "root@box", edir.as_str()]
+    );
+    assert_eq!(a.ok(&["team-entries", &tid, "deployed"]), record);
+    // 卸载只读这台设备上的：服务器不在了（删除 Team 时先卸的它）也卸得了
+    stop_box(&b);
+    let r = entries(&["uninstall", &eid, "root@box", "--dir", &edir, "--check"], &[]);
+    assert_eq!((r.code, r.out.as_str(), ed.exists()), (0, "", true), "{}", r.err);
+    let r = entries(&["uninstall", &eid, "root@box", "--dir", &edir], &[]);
+    assert_eq!((r.code, r.out.as_str()), (0, format!("{edir}\n").as_str()), "{}", r.err);
+    assert!(r.err.contains("卸载了 Team 的入口"), "那台机器上的进度经 ssh 的 stderr 直接打出来");
+    assert!(!r.err.contains("cca team entry Team rm"), "管理员的设备卸的：不再说去掉登记");
+    assert!(!(ed.exists() || e.running(&esvc)));
+    assert_eq!(e.log("images"), "");
+    assert!(admin_json().get("entry_deploy").is_none(), "卸好了：记着的那一项也忘掉");
+    assert_eq!(a.ok(&["team-entries", &tid, "deployed"]), "");
+    clean(&e);
+}
+
+/// 换了一台服务器以后：入口的名单登记到新的这一台上（各台设备的配置里照旧带着它们），可经 SSH 装的入口还指着原来那台——接上时
+/// 说有几个、列出来时标着；在那台机器上再装一次（不写 --to）就改指现在的服务器
+fn entry_moves(t: &mut Ctx) {
+    let fx = setup(t);
+    let (b1, b2, e) = (fx.hub(t, &plain()), fx.hub(t, &plain()), fx.hub(t, &plain()));
+    let (a, tid, root, svc) = fx.team("甲组");
+    let ed = opt(&e, &entry_svc(&tid));
+    let (p1, p2, ep) = (team_port(), team_port(), one_port());
+    let (ehost, eurl) = (format!("127.0.0.1:{ep}"), format!("https://127.0.0.1:{ep}"));
+    let on_e = [("HUB_ENTER", p(&e.enter)), ("CCA_VERSION", "9.9.9")];
+    let r = deploy_ok(&a, &tid, &b1, &["--port", &p1.to_string()], &[]);
+    assert_eq!(kv(&r.out)["entries"], "", "没有入口");
+    let r = a.run_with(&["team-entries", &tid, "add", "root@box", "--port", &ep.to_string()], "", &on_e);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    assert_eq!(env_of(&e, &ed, "CCA_ENTRY_TO"), format!("127.0.0.1:{}", p1 + 1));
+    // 新的一台：在它上面直接运行安装脚本装好，管理员接上去。多出来的第六行：还指着原来那台的入口有几个
+    fx.install(&b2, &["--team-root", &root, "--host", "127.0.0.1", "--port", &p2.to_string()]);
+    let host2 = format!("127.0.0.1:{p2}");
+    let out = a.ok(&["team-attach", &tid, &format!("https://{host2}"), &pin(&opt(&b2, &svc))]);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!((lines[0], lines.get(5).copied()), (host2.as_str(), Some("1")), "{out}");
+    assert_eq!(team_json(&a, &tid)["alt"], list![eurl.as_str()], "入口照旧在这个 Team 的地址里");
+    // 新的这一台认这个入口（名单登记过来了），可它转到的还是原来那台：列出来时标着、提醒一句
+    let got = entry_rows(&a, &tid);
+    assert_eq!(got[1], ["S", host2.as_str(), "1"]);
+    assert_eq!(got[2][..4], ["E", "1", ehost.as_str(), "never"], "新的这一台还没见它连上来过");
+    assert_eq!(got[2][6..], ["root@box", "1"], "还指着原来那台");
+    assert!(got.iter().any(|r| r[0] == "N" && r[1].contains("还指着原来的服务器")), "{got:?}");
+    // 在那台机器上再装一次（不写 --to）：改指现在的服务器
+    let r = a.run_with(&["team-entries", &tid, "add", "root@box"], "", &on_e);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    let to2 = format!("127.0.0.1:{}", p2 + 1);
+    assert_eq!(pick(&kv(&r.out), &["state", "host", "to", "reach", "n"]), ["update", ehost.as_str(), to2.as_str(), "ok", "1"]);
+    assert_eq!(env_of(&e, &ed, "CCA_ENTRY_TO"), to2);
+    let got = entry_rows(&a, &tid);
+    assert_eq!((got[2][3].as_str(), got[2][7].as_str(), got.len()), ("ok", "0", 3), "{got:?}");
+    // 原来那台停了：经入口照样到得了现在的服务器
+    stop_box(&b1);
+    assert_eq!(through(ep), Some(200));
 }

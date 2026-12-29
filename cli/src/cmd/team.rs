@@ -33,6 +33,7 @@ pub mod browserconf;
 pub mod commercial;
 pub mod doc;
 pub mod plans;
+pub mod route;
 pub use admin::ios::{team_hosts, team_phone, TeamPhone};
 pub use admin::password::team_password;
 
@@ -66,6 +67,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("team-node-testconfig", admin::nodes::cmd_team_node_testconfig),
     Cmd::all("team-node-verdict", admin::nodes::cmd_team_node_verdict),
     Cmd::all("team-relay", admin::relay::cmd_team_relay),
+    Cmd::all("team-entries", admin::entry::cmd_team_entries),
     Cmd::all("team-alias", admin::cmd_team_alias),
     Cmd::all("team-alias-lock", admin::cmd_team_alias_lock),
     Cmd::all("team-forwarder", admin::cmd_team_forwarder),
@@ -103,13 +105,23 @@ fn cfg_of(url: &str, pins: &[String], key: String, fp: String) -> Dict {
     dict! { "url" => url, "pins" => str_list(pins), "key" => key, "fp" => fp }
 }
 
+/// 服务器有别的地址（入口）时配置里带上它们和记着走哪一个的文件（team/route.rs）；没有入口的 Team 的配置和以前一样
+pub(crate) fn routed(cfg: Dict, t: &Team) -> Dict {
+    let alt = t.alt();
+    if !alt.is_empty() {
+        cfg.set("alt", str_list(&alt));
+        cfg.set("route", t.path("route.json"));
+    }
+    cfg
+}
+
 /// 这台设备在这个 Team 里的配置（拿它自己的密钥签名）；没接上服务器、密钥不见了是给人看的原因
 fn device_cfg(t: &Team) -> R<Result<Dict, String>> {
     if !t.attached() {
         return Ok(Err(format!("「{}」还没有接上同步服务器（cca team attach）", t.name)));
     }
     Ok(match key_at(&t.path("id_ed25519"))? {
-        Some((key, fp)) => Ok(cfg_of(&t.url, &t.pins, key, fp)),
+        Some((key, fp)) => Ok(routed(cfg_of(&t.url, &t.pins, key, fp), t)),
         None => Err(format!(
             "这台设备在「{}」里的密钥不见了（~/.cca/teams/{}/id_ed25519）：退出以后向管理员要一个新的邀请",
             t.name, t.id
@@ -452,7 +464,7 @@ fn sync_fetch(t: &Team, have: i64) -> R<Synced> {
     Ok(Synced { state: "ok", seq, why: String::new() })
 }
 
-/// 新的一版配置里说的 Team 的名字、服务器在哪（管理员搬了服务器、换了证书），和服务器这一份记录的编号、这台设备在服务器上的名字
+/// 新的一版配置里说的 Team 的名字、服务器在哪（管理员搬了服务器、换了证书、加减了入口），和服务器这一份记录的编号、这台设备在服务器上的名字
 /// （管理员改了：cca team rename）：变了就跟着改 team.json。Team 的名字、服务器只照验过签名的新一版改；编号和设备的名字是服务器回的
 /// （没有签名：编号只用来分清被移除了还是记录没了，设备的名字只是给人看的）
 fn follow(t: &Team, doc: Option<&Dict>, reply: &Dict) -> R<()> {
@@ -468,6 +480,16 @@ fn follow(t: &Team, doc: Option<&Dict>, reply: &Dict) -> R<()> {
             if u != t.url || !p.same(&str_list(&t.pins)) {
                 raw.set("url", u);
                 raw.set("pins", p);
+                changed = true;
+            }
+            // 别的地址（入口）：照新一版的整份换，没有了就去掉
+            let alt: Vec<String> = s.list("alt").map(|l| l.strs().iter().map(|u| u.to_string()).collect()).unwrap_or_default();
+            if alt != t.alt() {
+                if alt.is_empty() {
+                    raw.pop("alt");
+                } else {
+                    raw.set("alt", str_list(&alt));
+                }
                 changed = true;
             }
         }
@@ -611,6 +633,9 @@ fn join(inv: &Invite, name: &str) -> R<Result<Joined, (String, String)>> {
         return bad("sign", "生成不了这台设备的密钥（ssh-keygen）");
     };
     let cfg = cfg_of(&inv.url, &inv.pins, key, fp);
+    if !inv.alt.is_empty() {
+        cfg.set("alt", str_list(&inv.alt)); // 连不上服务器的设备经入口加入（这时还没有 route.json：不记）
+    }
     let pubkey = pub_line(&kp)?;
     let payload = dict! { "pub" => pubkey.as_str(), "name" => name, "token" => parts.token.as_str() };
     if let Some(proof) = pub_proof(&inv.secret, &pubkey) {
@@ -650,6 +675,9 @@ fn join(inv: &Invite, name: &str) -> R<Result<Joined, (String, String)>> {
     };
     if let Some(g) = j.str("gen").filter(|g| hex32(g)) {
         team.set("gen", &*g);
+    }
+    if !inv.alt.is_empty() {
+        team.set("alt", str_list(&inv.alt));
     }
     save_team(&tid, &team)?;
     index_add(&tid)?;
@@ -927,6 +955,9 @@ pub fn team_rows() -> Vec<V> {
 /// 一个 Team 在列表里的样子：state 是 local（管理员还没接上服务器）| pending（还没同步过配置）| ok | removed | lost | error
 fn team_row(t: &Team) -> Dict {
     let doc = team_doc(&t.id);
+    // 服务器别的地址（入口；这个 Team 用不了入口——没接上服务器、证书是照证书机构验的——是 null：App 照它给不给入口的那几样）
+    // 和现在是不是经其中一个走（上次通的那个；直连、没有入口是 null）
+    let alt = t.alt();
     let (state, error) = match sync_state(&t.id) {
         _ if !t.attached() => ("local".to_string(), String::new()),
         Some(s) => s,
@@ -942,6 +973,8 @@ fn team_row(t: &Team) -> Dict {
         "server_level" => server_level(&t.id).map_or(V::None, V::from),
         "server_update" => server_update(&t.id),
         "browser_plan" => commercial::team_plan_summary(t),
+        "entries" => if admin::entry::usable(t) { V::List(str_list(alt.iter().map(|u| host_of(u)))) } else { V::None },
+        "via" => route::via(&t.path("route.json"), &t.url, &alt).map_or(V::None, |u| V::from(host_of(&u))),
     }
 }
 

@@ -10,6 +10,8 @@
 //!   照文档发请求（[`Base::call`]、[`Base::good`]）、照文档配对（[`Base::spec_pair`]）、跑真的 cca 脚本（[`Base::cca`]、
 //!   [`Base::app_session`]：界面 App 的提问会话）
 //! - 设备上的东西：[`work`]、[`client`]、[`helper`]、[`helper_cmd`]、[`term`]、[`session`]（宿主里的会话）、[`peers`]、[`secret`]
+//! - [`Entry`]：一个真的入口进程（Team 的服务器前面只转连接的那一个），登记在服务器上；[`Base::far_url`] 是一个连不上的
+//!   服务器地址（扮演连不上服务器、连得上入口的设备）
 //! - [`Popen`]：一个接着管道的子进程（等它的一行输出、之后收齐剩下的；原来的 subprocess.Popen）；[`pgrep`]
 //! - [`SpecPeer`]、[`Reader`]：照文档自己说话的另一头（原来的 PyPeer、Reader）
 //! - 用例里写断言用的小东西：[`secs`]、[`names`]、[`only`]、[`has`]、[`matches`]、[`parsed`]、[`cols`] / [`rows_of`]、[`walk`]、[`named_like`]
@@ -37,6 +39,7 @@ use crate::harness::{self, Ctx};
 use crate::json::{self, Style, Value};
 use crate::proc::{Child, Cmd, Stdio};
 use crate::sandbox::{self, Ran};
+use crate::server;
 use crate::spec::{self, Channel};
 use crate::term::{self, Term};
 use crate::{crypto, obj, pki, py};
@@ -730,6 +733,12 @@ impl Base {
         format!("https://127.0.0.1:{}", self.srv.port)
     }
 
+    /// 服务器在一台连不上它的设备眼里的地址：同一个端口，主机换成 IPv6 的本机地址——服务器、转发器只听 127.0.0.1，连它马上就是
+    /// 连不上（数据端口也一样：设备连的是这个主机上票据里说的端口）。这样的设备只能经入口（[`Entry`]）走
+    pub fn far_url(&self) -> String {
+        format!("https://[::1]:{}", self.srv.port)
+    }
+
     /// 一台在 Team 里的设备（Team 给它 alice 的 Claude 账号：alice 的会话经这个 Team 的服务器中转）；登记到服务器上用
     /// [`Base::machines`]。它的 HOME 是 d/<名字>，里面有 work/（会话起在这里）、假客户端（[`client`]）、
     /// 指着辅助程序的链接（[`helper`]）；环境里多一个 TERM=xterm-256color
@@ -879,6 +888,55 @@ impl Drop for Base {
         // 先停服务器、再停转发器（原来收尾的先后）
         self.srv.stop();
         self.sniff.close();
+    }
+}
+
+// ---- Team 的入口 ----
+
+/// 一个真的入口进程（`cca-core team-entry`，docs/dev/team.md「入口」）：在 127.0.0.1 上另听一个端口，进来的连接原样转到服务器的
+/// 数据端口上（不经转发器）。它的公钥拿根密钥登记在服务器上。离开作用域时停掉：声明在 [`Base`] 后面
+pub struct Entry {
+    /// 底下的进程
+    pub proc: ServerProc,
+    /// 它听的端口（接口、数据都走它）
+    pub port: u16,
+    /// 它的公钥（登记到服务器上的那一个）
+    pub key: String,
+}
+
+impl Entry {
+    /// 起一个入口进程（密钥、端口文件在 fx.d 下，名字里带 name），转到 to（`主机:端口`）；不登记：服务器还不认它
+    pub fn spawn(fx: &Base, name: &str, to: &str) -> Entry {
+        let (keyfile, port_file) = (fx.d.join(format!("entry-{name}.key")), fx.d.join(format!("entry-{name}.port")));
+        let head = server::entry_argv();
+        let mut show = Cmd::new(&head[0]);
+        show.arg(&head[1]).arg("--key").arg(&keyfile).arg("--pubkey");
+        let key = show.output().unwrap_or_else(|e| panic!("{e}")).check().out().trim().to_string();
+        let args = ["--listen", "127.0.0.1:0", "--to", to, "--key", &text(&keyfile), "--team-root", &fx.team.root, "--port-file"];
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).chain([text(&port_file)]).collect();
+        let mut proc = ServerProc::spawn_with(head, &args, &[]);
+        let port = port_in(&proc.wait_file(&port_file, "入口起来", fleet::WAIT));
+        Entry { proc, port, key }
+    }
+
+    /// 起一个转到服务器的数据端口的入口，连同 also（已经起来的别的入口）一起登记到服务器上——名单是整份换的
+    pub fn start(fx: &Base, name: &str, also: &[&Entry]) -> Entry {
+        let entry = Entry::spawn(fx, name, &format!("127.0.0.1:{}", fx.srv.data_port()));
+        let rows: Vec<Value> =
+            also.iter().copied().chain([&entry]).map(|e| obj! { "key" => e.key.as_str(), "name" => "127.0.0.1" }).collect();
+        let (st, j) = fx.team.admin(fx.srv.port, "team_entries", &obj! { "entries" => rows });
+        assert_eq!(st, 200, "登记入口：{j}");
+        entry
+    }
+
+    /// 设备记着的入口的地址：`https://127.0.0.1:端口`
+    pub fn url(&self) -> String {
+        format!("https://{}", self.host())
+    }
+
+    /// `127.0.0.1:端口`（给人看的、二维码里的写法）
+    pub fn host(&self) -> String {
+        format!("127.0.0.1:{}", self.port)
     }
 }
 

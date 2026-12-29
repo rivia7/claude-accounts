@@ -29,6 +29,162 @@ func hx(_ x: Any?) -> Bytes {
     Bytes.unhex(x as? String ?? "") ?? []
 }
 
+// ---- 测试里的小服务器（请求、数据端口换地址的那几项用） ----
+
+/// 在 127.0.0.1 上绑一个随便挑的端口：回 (套接字, 端口)
+func boundSocket(listening: Bool) -> (fd: Int32, port: UInt16) {
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    var addr = sockaddr_in()
+    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+    var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+    _ = withUnsafeMutablePointer(to: &addr) { p in
+        p.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa -> Int32 in
+            _ = bind(fd, sa, len)
+            if listening { _ = listen(fd, 16) }
+            return getsockname(fd, sa, &len)
+        }
+    }
+    return (fd, UInt16(bigEndian: addr.sin_port))
+}
+
+/// 一个没人听的端口（连它马上就是连不上）
+func closedPort() -> UInt16 {
+    let s = boundSocket(listening: false)
+    close(s.fd)
+    return s.port
+}
+
+/// 在 127.0.0.1 上听一个随便挑的端口，每进来一条连接就在另一条线上交给 serve（读、写、关都是它的事）
+final class MiniServer: @unchecked Sendable {
+    let port: UInt16
+    private let lock = NSLock()
+    private var n = 0
+
+    init(_ serve: @escaping @Sendable (Int32) -> Void) {
+        let s = boundSocket(listening: true)
+        port = s.port
+        Thread.detachNewThread { [weak self] in
+            while true {
+                let c = accept(s.fd, nil, nil)
+                if c < 0 { break }
+                var one: Int32 = 1
+                setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+                self?.count()
+                Thread.detachNewThread { serve(c) }
+            }
+        }
+    }
+
+    private func count() {
+        lock.lock()
+        n += 1
+        lock.unlock()
+    }
+
+    /// 进来过几条连接
+    var hits: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return n
+    }
+}
+
+/// 一条连接上读到换行为止的一行（不带换行）；对面关了、太长了就是读到的那些
+func sockLine(_ fd: Int32) -> String {
+    var out = Bytes()
+    var b: UInt8 = 0
+    while out.count < 4096, read(fd, &b, 1) == 1, b != 10 { out.append(b) }
+    return String(decoding: out, as: UTF8.self)
+}
+
+/// 读完一个 HTTP 请求（头，加上 Content-Length 那么长的内容）
+func sockRequest(_ fd: Int32) {
+    var head = Bytes()
+    var b: UInt8 = 0
+    while head.count < 65536, !head.suffix(4).elementsEqual([13, 10, 13, 10]), read(fd, &b, 1) == 1 { head.append(b) }
+    let lines = String(decoding: head, as: UTF8.self).lowercased().components(separatedBy: "\r\n")
+    var left = lines.first { $0.hasPrefix("content-length:") }.flatMap { Int($0.dropFirst(15).trimmingCharacters(in: .whitespaces)) } ?? 0
+    var buf = [UInt8](repeating: 0, count: 4096)
+    while left > 0 {
+        let n = read(fd, &buf, min(left, buf.count))
+        if n <= 0 { break }
+        left -= n
+    }
+}
+
+func sockSay(_ fd: Int32, _ text: String) {
+    let b = Bytes(utf8: text)
+    _ = b.withUnsafeBytes { write(fd, $0.baseAddress, b.count) }
+}
+
+/// 回一个 200，内容是这段 JSON
+func sockHTTP(_ fd: Int32, _ json: String) {
+    sockSay(fd, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(json.utf8.count)\r\nConnection: close\r\n\r\n" + json)
+}
+
+/// 像数据端口那样：读开场白、记下来，回 reply 给的那一行，过一会儿断开
+func relayish(_ fd: Int32, _ heard: Lines, _ reply: (String) -> String) {
+    let line = sockLine(fd)
+    heard.add(line)
+    sockSay(fd, reply(line))
+    usleep(400_000)
+    close(fd)
+}
+
+/// 开场白里的随机数（CCA-RELAY/1 view 票据 随机数 证明）
+func relayNonce(_ line: String) -> String {
+    line.split(separator: " ").dropFirst(3).first.map(String.init) ?? ""
+}
+
+/// 几条线一起往里放的一个值
+final class Held<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var v: T?
+
+    func set(_ x: T) {
+        lock.lock()
+        v = x
+        lock.unlock()
+    }
+
+    var value: T? {
+        lock.lock()
+        defer { lock.unlock() }
+        return v
+    }
+}
+
+/// 几条线一起往里加的几行
+final class Lines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var l = [String]()
+
+    func add(_ s: String) {
+        lock.lock()
+        l.append(s)
+        lock.unlock()
+    }
+
+    var all: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return l
+    }
+}
+
+/// 等一个异步的结果（另起一个任务，这条线等着；一分钟没等到是 nil）
+func awaited<T: Sendable>(_ f: @escaping @Sendable () async -> T) -> T? {
+    let got = Held<T>(), done = DispatchSemaphore(value: 0)
+    Task.detached {
+        got.set(await f())
+        done.signal()
+    }
+    _ = done.wait(timeout: .now() + 60)
+    return got.value
+}
+
 let args = CommandLine.arguments
 guard args.count == 3, let raw = FileManager.default.contents(atPath: args[1]),
       let v = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any]
@@ -278,7 +434,8 @@ check(pinOf(certificate: [0x30, 0x03, 0x02, 0x01, 0x01]) == nil, "不是证书")
 for l in v["links"] as? [[String: Any]] ?? [] {
     let inv = PairInvite(l["link"] as? String ?? "")
     check(inv?.server.url == l["url"] as? String && inv?.server.pins == l["pins"] as? [String] && inv.map { codeText($0.code) } == l["code"] as? String
-          && inv?.machine == l["name"] as? String && inv?.team == l["team"] as? String, "链接 \(l["link"] ?? "")")
+          && inv?.machine == l["name"] as? String && inv?.team == l["team"] as? String && inv?.entries == (l["entries"] as? [String] ?? []),
+          "链接 \(l["link"] ?? "")")
 }
 for bad in v["bad_links"] as? [String] ?? [] {
     check(PairInvite(bad) == nil, "不认的链接 \(bad)")
@@ -660,7 +817,8 @@ if let st = v["status"] as? [String: Any] {
     let team = s?.team
     check(team?.name == "示例 Team" && team?.isAdmin == true && team?.isOwner == false && team?.state == "error" && team?.error == "连不上服务器"
           && team?.seq == 12 && team?.accounts == 3 && team?.device == "studio-mac" && team?.host == "team.example.com:18445"
-          && team?.joinedEpoch == now - 86400 && team?.update == "服务器不认 status_put", "Team：\(String(describing: team))")
+          && team?.joinedEpoch == now - 86400 && team?.update == "服务器不认 status_put"
+          && team?.entries == ["entry.example.com:18445", "192.0.2.20:443"] && team?.via == "192.0.2.20:443", "Team：\(String(describing: team))")
     let lean = statusOpen(statusKeys(p), pid: pid, st["lean"], age: 0, received: now)
     check(lean != nil && lean?.cost == nil && lean?.costLeftOut == true && lean?.weeksLeftOut == true && lean?.team == nil,
           "放不下时不带折合金额、每周用量：\(String(describing: lean?.costLeftOut))")
@@ -2375,6 +2533,179 @@ do {
     check(cm?.tombs.map(\.team) == [nil, nil, .unknown] && cm?.retired.map(\.team) == [.this, nil] && cm?.teamless == 1 && old?.teamless == 0
           && HostCemetery.MarkItem.allCases.map(\.choices) == [["pro", "max", "ultra"], ["own", "bought"], ["this"]],
           "HostStatus.cemetery：不知道来自哪个 Team 的")
+}
+
+// ---- 入口（Route.swift）：服务器有几个地址时的先后和记性。和 cca 的 cli/src/cmd/team/route.rs 的测试是同一组数 ----
+do {
+    let A = "https://a.example.com:18443", B = "https://b.example.com:18445", C = "https://192.0.2.10:18445"
+    let all = [A, B, C]
+    let rec = { (url: String, down: [(String, Int, Int)]) in
+        RouteRec(url: url, at: 5, down: Dictionary(uniqueKeysWithValues: down.map { ($0.0, RouteRec.Down(n: $0.1, at: $0.2)) }))
+    }
+    let hp = Routes.hostPort("https://[2001:db8::1]:443/")
+    let odd = ["", "b.example.com", "b.example.com:0", "b.example.com:65536", "b.example.com:123456", "b example.com:1", "-b.example.com:1",
+               "b.example.com-:1", "[::1:443", "[zz::1]:443", "https://b.example.com:1", "b.example.com:1/", "例.example.com:1",
+               String(repeating: "a", count: 76) + ":1234"]
+    let many = (0...Routes.altMax).map { "192.0.2.\($0):18445" }
+    check(Routes.entryURL("b.example.com:18445") == B && Routes.entryURL("[2001:db8::1]:443") == "https://[2001:db8::1]:443"
+          && Routes.entryURL("192.0.2.10:00443") == "https://192.0.2.10:443" && odd.allSatisfy { Routes.entryURL($0) == nil }
+          && Routes.hostPort(B)?.host == "b.example.com" && Routes.hostPort(B)?.port == 18445 && hp?.host == "2001:db8::1" && hp?.port == 443
+          && Routes.hostPort("https://b.example.com") == nil && Routes.hostPort("https://b.example.com:0") == nil
+          && Routes.hostPort("http://b.example.com:18445") == nil && Routes.entryText(B + "/") == "b.example.com:18445"
+          && [1, 2, 3, 6, 7, 60].map(Routes.rest) == [1800, 3600, 7200, 57600, 86400, 86400]
+          && Routes.entryURLs(["b.example.com:18445", "a.example.com:18443", "nope", "b.example.com:18445", "192.0.2.10:18445"], primary: A) == [B, C]
+          && Routes.entryURLs(many, primary: A).count == Routes.altMax,
+          "入口的地址：主机:端口 的样子（和 cca 认的一样）、歇多久、重复的和服务器自己的不要、最多 8 个")
+    // 机器 1 连不上服务器 A、连得上入口 B：先试 A（没通）、B 通了；以后先走 B，A 歇够了再试一次，还不通就歇得更久
+    let fresh = RouteRec()
+    let r1 = Routes.settled(all, fresh, good: B, failed: [A], now: 100)
+    let r2 = r1.flatMap { Routes.settled(all, $0, good: B, failed: [A], now: 1900) }
+    let r3 = r2.flatMap { Routes.settled(all, $0, good: A, failed: [], now: 6000) }
+    check(Routes.order(all, fresh, now: 100) == all && r1 == RouteRec(url: B, at: 100, down: [A: .init(n: 1, at: 100)])
+          && r1.map { Routes.order(all, $0, now: 200) } == [B, C, A] && r1.flatMap { Routes.settled(all, $0, good: B, failed: [], now: 200) } == nil
+          && r1.map { Routes.order(all, $0, now: 100 + 1799) } == [B, C, A] && r1.map { Routes.order(all, $0, now: 100 + 1800) } == [A, B, C]
+          && r2 == RouteRec(url: B, at: 100, down: [A: .init(n: 2, at: 1900)])
+          && r2.map { Routes.order(all, $0, now: 1900 + 3599) } == [B, C, A] && r2.map { Routes.order(all, $0, now: 1900 + 3600) } == [A, B, C]
+          && r3 == RouteRec(url: A, at: 6000) && r3.map { Routes.order(all, $0, now: 6001) } == all,
+          "先后跟着通的那个走：连不上的歇 30 分钟、再不通加倍，歇够了先试服务器自己的地址，它通了就回到直连")
+    // 一个都不通（断网）：全试一遍，各记一次；还歇着时再试不重复记；网好了上次通的那个先
+    let r = rec(B, [(A, 3, 1000)])
+    let off = Routes.settled(all, r, good: nil, failed: [B, C, A], now: 1100)
+    check(Routes.order(all, r, now: 1100) == [B, C, A] && off == rec(B, [(A, 3, 1000), (B, 1, 1100), (C, 1, 1100)])
+          && off.map { Routes.order(all, $0, now: 1200) } == [B, A, C]
+          && off.flatMap { Routes.settled(all, $0, good: nil, failed: [B, A, C], now: 1200) } == nil
+          && off.flatMap { Routes.settled(all, $0, good: B, failed: [], now: 1300) } == rec(B, [(A, 3, 1000), (C, 1, 1100)])
+          && off.map { Routes.order(all, $0, now: 10) } == [A, B, C],
+          "一个都不通：各记一次，还歇着时再试不重复记，都歇着时上次通的先；钟被往回拨了的不算歇着")
+    // 地址换了（管理员去掉了一个入口、服务器搬了）：不在名单里的记录清掉，上次通的不在了就照名单的先后
+    let old = rec(B, [(A, 1, 100), (C, 2, 100)])
+    let o2 = Routes.settled([A, C], old, good: C, failed: [], now: 200)
+    check(Routes.order([A, C], old, now: 200) == [A, C] && o2 == RouteRec(url: C, at: 200, down: [A: .init(n: 1, at: 100)])
+          && o2.flatMap { Routes.settled([A, C], $0, good: B, failed: [B], now: 300) } == nil && o2.map { Routes.order([], $0, now: 300) } == [],
+          "地址换了：不在名单里的记录清掉、通了没通都不记，上次通的不在了照名单的先后")
+    // 存着的那一份：入口和两条路各记各的；坏了的当没记过
+    var net = ServerNet()
+    net.alt = [B, C]
+    net.api = RouteRec(url: B, at: 100, down: [A: .init(n: 1, at: 100)])
+    net.relay = RouteRec(url: C, at: 7)
+    let stored = #"{"v":1,"alt":["https://b.example.com:18445","http://x.example.com:1","https://b.example.com:18445",7,"https://c.example.com"],"#
+        + #""api":{"url":"u","at":"x","down":{"a":{"n":0,"at":1},"b":{"n":2,"at":9},"c":7}},"relay":[]}"#
+    let read = ServerNet(data: Bytes(utf8: stored))
+    check(ServerNet(data: net.data) == net && !net.isEmpty && ServerNet(data: nil).isEmpty && ServerNet(data: Bytes(utf8: "{")).isEmpty
+          && ServerNet(data: Bytes(utf8: #"{"v":2,"alt":["https://b.example.com:18445"]}"#)).isEmpty
+          && read.alt == [B] && read.api == RouteRec(url: "u", at: 0, down: ["b": .init(n: 2, at: 9)]) && read.relay == RouteRec(),
+          "存着的入口和先后：写出去读回来一样；坏了的、别的版本的当没记过，样子不对的地址、记录不要")
+}
+// Team 的 entries、via（status.rs 的 team_of）
+do {
+    let team = { (e: Any?, via: Any?) -> HostTeam? in
+        var j: [String: Any] = ["name": "T", "role": "member", "state": "ok"]
+        if let e { j["entries"] = e }
+        if let via { j["via"] = via }
+        return HostTeam(json: j)
+    }
+    let t = team(["a.example.com:18445", " a.example.com:18445 ", "b.example.com:1\u{7}", 5, ""] as [Any], "b.example.com:1")
+    check(t?.entries == ["a.example.com:18445", "b.example.com:1"] && t?.via == "b.example.com:1"
+          && team(["a.example.com:18445"], "c.example.com:1")?.via == nil
+          && team([Any](), "a.example.com:1").map { $0.entries == [] && $0.via == nil } == true
+          && team(nil, "a.example.com:18445").map { $0.entries == nil && $0.via == nil } == true && team("a.example.com:1", nil)?.entries == nil
+          && team((1...12).map { "192.0.2.\($0):18445" }, nil)?.entries?.count == 8,
+          "Team 的 entries、via：清理过、不重复、最多 8 个；via 不在入口里的不算；没有 entries（用不了入口、旧版的宿主）是 nil")
+}
+
+// ---- 请求换地址（Requester.post，和 cca 的 hub_curl 一个规矩）：只有确实没发出去的才换下一个地址 ----
+signal(SIGPIPE, SIG_IGN)
+if let server = ServerRef(url: "https://127.0.0.1:9", pins: []), let me = Identity(raw: Identity.generate()) {
+    let ok = MiniServer { fd in
+        sockRequest(fd)
+        sockHTTP(fd, #"{"ok":true,"who":"ok"}"#)
+        close(fd)
+    }
+    // 收下了请求、过一阵才回话（服务器替 pair_get 等着的时候就是这样）
+    let slow = MiniServer { fd in
+        sockRequest(fd)
+        usleep(1_500_000)
+        sockHTTP(fd, #"{"ok":true,"who":"slow"}"#)
+        close(fd)
+    }
+    // 收下了请求、不回话就断了
+    let drop = MiniServer { fd in
+        sockRequest(fd)
+        close(fd)
+    }
+    // 接了不说话：TLS 的握手完不成
+    let stall = MiniServer { fd in
+        usleep(4_000_000)
+        close(fd)
+    }
+    let settledTo = Held<(String?, [String])>()
+    let run = { (order: [String]) -> (said: String, secs: Double) in
+        let req = Requester(server: server, identity: me, book: Requester.Book(order: { order }, settle: { settledTo.set(($0, $1)) }))
+        req.connectWait = 0.5
+        req.plain = true
+        let began = monotonic()
+        let said = awaited { () -> String in
+            do {
+                return "who " + ((try await req.post("ping", [:]))["who"] as? String ?? "")
+            } catch {
+                return "fail " + ((error as? RemoteFailure)?.code ?? "error")
+            }
+        }
+        return (said ?? "timeout", monotonic() - began)
+    }
+    let at = { (scheme: String, port: UInt16) in "\(scheme)://127.0.0.1:\(port)" }
+    let dead = at("https", closedPort()), hung = at("https", stall.port), good = at("http", ok.port)
+    let r1 = run([dead, hung, good])
+    check(r1.said == "who ok" && r1.secs < 3.5 && ok.hits == 1 && settledTo.value.map { $0.0 == good && $0.1 == [dead, hung] } == true,
+          "请求换地址：连不上的、握手完不成的（连接的那一段等到点就换）不算发出去了，换下一个；通了的、没通的都记下：\(r1) \(String(describing: settledTo.value))")
+    let late = at("http", slow.port)
+    let r2 = run([late, good])
+    check(r2.said == "who slow" && r2.secs > 1.2 && ok.hits == 1 && slow.hits == 1 && settledTo.value.map { $0.0 == late && $0.1.isEmpty } == true,
+          "请求发出去了、回话来得慢：等它，不换地址重发（连接的那一段到点了也不叫停）：\(r2) \(String(describing: settledTo.value))")
+    let r3 = run([at("http", drop.port), good])
+    check(r3.said == "fail unreachable" && ok.hits == 1 && settledTo.value.map { $0.0 == nil && $0.1.isEmpty } == true,
+          "请求发出去了、没等到回话：说不准服务器收没收到，不换地址重发：\(r3) \(String(describing: settledTo.value))")
+}
+
+// ---- 数据端口换地址（Link，和 cca 的 dial 一个规矩）：没到中转的换下一个，中转回了话就是结果 ----
+if let c = v["chan"] as? [String: Any] {
+    let chan = {
+        Channel(p: hx(c["p"]), pid: c["pid"] as? String ?? "", sid: c["sid"] as? String ?? "", fpH: c["fph"] as? String ?? "",
+                fpV: c["fpv"] as? String ?? "")
+    }
+    let tid = String(repeating: "0123456789abcdef", count: 2), tkey = Bytes(repeating: 7, count: 32)
+    let heard = Lines()   // 各个地址听到的开场白
+    let good = MiniServer { fd in relayish(fd, heard) { relayLine(tid: tid, tkey: tkey, cn: relayNonce($0)).expect + "\n" } }
+    let entryish = MiniServer { fd in relayish(fd, heard) { _ in "CCA-ENTRY/1 ERR unknown\n" } }
+    let hangup = MiniServer { fd in close(fd) }
+    let nohost = MiniServer { fd in relayish(fd, heard) { _ in "CCA-RELAY/1 ERR nohost\n" } }
+    let t = { (port: UInt16, url: String) in Link.Target(host: "127.0.0.1", port: port, url: url) }
+    if let ch = chan() {
+        let routedTo = Held<(String?, [String])>()
+        let l = Link(targets: [t(closedPort(), "u0"), t(entryish.port, "u1"), t(hangup.port, "u2"), t(good.port, "u3")],
+                     route: .relay(tid: tid, tkey: tkey), channel: ch, cols: 80, rows: 24, readOnly: false,
+                     queue: DispatchQueue(label: "kit-tests.dial"), events: Link.Events()) { routedTo.set(($0, $1)) }
+        l.start()
+        let until = monotonic() + 15
+        while routedTo.value == nil, monotonic() < until { usleep(2000) }
+        let nonces = heard.all.map(relayNonce)
+        check(routedTo.value.map { $0.0 == "u3" && $0.1 == ["u0", "u1", "u2"] } == true && nonces.count == 2 && Set(nonces).count == 2
+              && good.hits == 1,
+              "数据端口换地址：连不上的、对面是入口说转不了的、接了就断的换下一个（每个地址一句新的开场白），中转回了 OK 的就是它：\(String(describing: routedTo.value)) \(nonces)")
+        l.detach()
+    }
+    if let ch = chan() {
+        let routedTo = Held<(String?, [String])>(), closed = Held<String>()
+        var ev = Link.Events()
+        ev.close = { closed.set($0) }
+        let l = Link(targets: [t(nohost.port, "u0"), t(good.port, "u1")], route: .relay(tid: tid, tkey: tkey), channel: ch, cols: 80, rows: 24,
+                     readOnly: false, queue: DispatchQueue(label: "kit-tests.dial2"), events: ev) { routedTo.set(($0, $1)) }
+        l.start()
+        let until = monotonic() + 15
+        while closed.value == nil, monotonic() < until { usleep(2000) }
+        check(closed.value == "nohost" && routedTo.value.map { $0.0 == "u0" && $0.1.isEmpty } == true && good.hits == 1,
+              "中转回了话（宿主这会儿不在）就是结果：不换地址再试，这条路记成通的：\(String(describing: closed.value)) \(String(describing: routedTo.value))")
+    }
 }
 
 print("通过 \(passed)，失败 \(failed)")

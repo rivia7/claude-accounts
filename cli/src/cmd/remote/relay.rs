@@ -14,6 +14,7 @@ use super::local;
 use super::peers::Peer;
 use crate::cmd::hub::{route, HubKind, TeamTag};
 use crate::cmd::presence::{presence_post, presence_why};
+use crate::cmd::team::route::{host_port, Lane, Routes};
 use crate::core::policy::policy_sources;
 use crate::core::team::teams;
 use crate::core::tool::{tools, Using};
@@ -194,36 +195,95 @@ impl Server {
     }
 
     /// 连数据端口、说开场白、等它回 OK（接入方要等宿主那一头连上来，所以最多等 wait 秒）。
-    /// role：`host` / `view` 用票据，`join` 用控制连接上收到的令牌（ident）和控制连接那张票据的密钥
+    /// role：`host` / `view` 用票据，`join` 用控制连接上收到的令牌（ident）和控制连接那张票据的密钥。
+    /// 服务器有别的地址（入口）时照记着的先后一个个试（team/route.rs）：连不上的、对面不是中转的（入口说它连不上服务器、
+    /// 服务器不认这个入口）换下一个——票据这时还没用掉；服务器回了话（不让进、宿主不在）、等不到回话的就是结果
     pub fn dial(&self, port: u16, role: &str, ident: &str, key: &[u8], wait: f64) -> io::Result<TcpStream> {
-        let addr = (self.host.as_str(), port).to_socket_addrs()?.next().ok_or_else(|| io::Error::other("解析不了服务器的地址"))?;
-        let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(6))?;
-        s.set_nodelay(true)?;
-        s.set_write_timeout(Some(Duration::from_secs(6)))?;
-        s.set_read_timeout(Some(Duration::from_secs_f64(wait)))?;
-        let (line, expect) = crypto::relay_line(role, ident, key, &token_hex(8));
-        s.write_all(line.as_bytes())?;
-        // 一个字节一个字节读到换行：后面紧跟着的就是对面的话，不能多读
-        let mut got = Vec::new();
-        let mut b = [0u8; 1];
-        while got.last() != Some(&b'\n') && got.len() < 128 {
-            if s.read(&mut b)? == 0 {
+        let routes = Routes::of(&self.cfg, Lane::Relay);
+        let begin = monotonic();
+        let mut failed: Vec<String> = Vec::new();
+        let mut last = None;
+        for (i, url) in routes.order().iter().enumerate() {
+            if i > 0 && monotonic() - begin > DIAL_BUDGET {
                 break;
             }
-            got.push(b[0]);
+            // 服务器自己的地址：数据端口是票据里说的；入口只有一个端口，接口和数据都走它
+            let (host, p) = if url == routes.primary() {
+                (self.host.clone(), port)
+            } else {
+                match host_port(url) {
+                    Some(x) => x,
+                    None => continue,
+                }
+            };
+            let (good, got) = match dial_one(&host, p, role, ident, key, wait) {
+                Ok(s) => (Some(url.as_str()), Ok(s)),
+                Err(Dialed::Answered(e)) => (Some(url.as_str()), Err(e)),
+                Err(Dialed::Unreached(e)) => {
+                    failed.push(url.clone());
+                    last = Some(e);
+                    continue;
+                }
+            };
+            if let Err(e) = routes.settle(good, &failed) {
+                e.swallowed();
+            }
+            return got;
         }
-        if got != expect.as_bytes() {
-            let said = String::from_utf8_lossy(&got).trim().to_string();
-            return Err(io::Error::other(match said.strip_prefix("CCA-RELAY/1 ERR ") {
-                // 它说的原因只认这几个词，别的不原样显示（那是服务器发来的字节，会写到终端上）
-                Some("nohost") => "那台机器现在连不上（它不在线，或者会话刚结束）",
-                Some("ticket") => "票据过期了",
-                Some(_) => "服务器不让进",
-                None => "数据端口那一头不是中转服务器",
-            }));
+        if let Err(e) = routes.settle(None, &failed) {
+            e.swallowed();
         }
-        Ok(s)
+        Err(last.unwrap_or_else(|| io::Error::other("解析不了服务器的地址")))
     }
+}
+
+/// 换地址再试数据端口最多到这时候（秒）：票据 30 秒内有效，后面还有握手
+const DIAL_BUDGET: f64 = 12.0;
+
+/// 一个地址上没进去
+enum Dialed {
+    /// 没连到中转（连不上、断了、对面说的不是中转的话）：换个地址再试，票据还在
+    Unreached(io::Error),
+    /// 中转回了话（不让进），或者连上了、等不到回话：这就是结果
+    Answered(io::Error),
+}
+
+fn dial_one(host: &str, port: u16, role: &str, ident: &str, key: &[u8], wait: f64) -> Result<TcpStream, Dialed> {
+    let un = Dialed::Unreached;
+    let addr = (host, port).to_socket_addrs().map_err(un)?.next().ok_or_else(|| un(io::Error::other("解析不了服务器的地址")))?;
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(6)).map_err(un)?;
+    s.set_nodelay(true).map_err(un)?;
+    s.set_write_timeout(Some(Duration::from_secs(6))).map_err(un)?;
+    s.set_read_timeout(Some(Duration::from_secs_f64(wait))).map_err(un)?;
+    let (line, expect) = crypto::relay_line(role, ident, key, &token_hex(8));
+    s.write_all(line.as_bytes()).map_err(un)?;
+    // 一个字节一个字节读到换行：后面紧跟着的就是对面的话，不能多读
+    let mut got = Vec::new();
+    let mut b = [0u8; 1];
+    while got.last() != Some(&b'\n') && got.len() < 128 {
+        match s.read(&mut b) {
+            Ok(0) => break,
+            Ok(_) => got.push(b[0]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            // 到点了还没回话（接入方在等宿主连上来）：这条路是通的
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => return Err(Dialed::Answered(e)),
+            Err(e) if got.is_empty() => return Err(un(e)),
+            Err(e) => return Err(Dialed::Answered(e)),
+        }
+    }
+    if got == expect.as_bytes() {
+        return Ok(s);
+    }
+    let said = String::from_utf8_lossy(&got).trim().to_string();
+    // 它说的原因只认这几个词，别的不原样显示（那是服务器发来的字节，会写到终端上）
+    Err(match said.strip_prefix("CCA-RELAY/1 ERR ") {
+        Some("nohost") => Dialed::Answered(io::Error::other("那台机器现在连不上（它不在线，或者会话刚结束）")),
+        Some("ticket") => Dialed::Answered(io::Error::other("票据过期了")),
+        Some(_) => Dialed::Answered(io::Error::other("服务器不让进")),
+        // 入口说的（CCA-ENTRY/1 ERR upstream：它连不上服务器；unknown：服务器不认它）、什么都没说就断了、别的程序
+        None if said.starts_with("CCA-ENTRY/1 ") => un(io::Error::other("入口现在转不到服务器")),
+        None => un(io::Error::other("数据端口那一头不是中转服务器")),
+    })
 }
 
 /// 握手时宿主等对面最多这么久（hello、证明各算一次）
@@ -631,5 +691,92 @@ mod tests {
         assert!(e.to_string().contains("证明不了"), "{e}");
         drop(s);
         assert!(host.join().unwrap());
+    }
+
+    /// 假的数据端口：接 n 条连接，每条读开场白，照 say 回话（None：照规矩回 OK）；说了什么记下来
+    fn fake_relay(n: usize, key: &'static [u8], say: Option<&'static str>) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            let mut lines = Vec::new();
+            for _ in 0..n {
+                let (mut s, _) = l.accept().unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                let mut got = Vec::new();
+                let mut b = [0u8; 1];
+                while got.last() != Some(&b'\n') && s.read(&mut b).unwrap_or(0) == 1 {
+                    got.push(b[0]);
+                }
+                let line = String::from_utf8(got).unwrap();
+                let w: Vec<&str> = line.split_whitespace().collect();
+                let reply = match say {
+                    Some(text) => text.to_string(),
+                    None => crypto::relay_line(w[1], w[2], key, w[3]).1,
+                };
+                s.write_all(reply.as_bytes()).unwrap();
+                lines.push(line);
+            }
+            lines
+        });
+        (port, h)
+    }
+
+    /// 一个没人听的端口
+    fn dead_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    /// 服务器有别的地址（入口）时数据端口照先后一个个试：连不上的、入口转不到服务器的换下一个，记下哪个通；中转回了话就是结果
+    #[test]
+    fn dial_tries_the_other_addresses() {
+        use crate::py::fs::TempDir;
+        const KEY: &[u8] = &[9u8; 32];
+        let ident = "ab".repeat(16);
+        let dir = TempDir::new().unwrap();
+        let route = format!("{}/route.json", dir.path);
+        let server = |alt: &[u16]| {
+            let cfg = crate::dict! {
+                "url" => "https://127.0.0.1:18443", "pins" => crate::list!["sha256//x"], "fp" => "SHA256:me",
+                "alt" => crate::py::obj::str_list(alt.iter().map(|p| format!("https://127.0.0.1:{p}"))), "route" => route.as_str(),
+            };
+            build(test_hub(), cfg).unwrap()
+        };
+        let order = |srv: &Server| Routes::of(srv.cfg(), Lane::Relay).order();
+        let url = |p: u16| format!("https://127.0.0.1:{p}");
+        // 服务器自己的数据端口连不上（票据里说的那个），第一个入口说它转不到服务器，第二个入口通
+        let (stuck, h_stuck) = fake_relay(1, KEY, Some("CCA-ENTRY/1 ERR upstream\n"));
+        let (good, h_good) = fake_relay(2, KEY, None);
+        let srv = server(&[stuck, good]);
+        let s = srv.dial(dead_port(), "view", &ident, KEY, 5.0).unwrap();
+        drop(s);
+        assert_eq!(h_stuck.join().unwrap().len(), 1);
+        // 记下了：下一次先走通的那个（服务器自己的、第一个入口都歇着）
+        assert_eq!(order(&srv), [url(good), "https://127.0.0.1:18443".to_string(), url(stuck)]);
+        drop(srv.dial(dead_port(), "host", &ident, KEY, 5.0).unwrap());
+        let lines = h_good.join().unwrap();
+        assert!(
+            lines[0].starts_with(&format!("CCA-RELAY/1 view {ident} ")) && lines[1].starts_with("CCA-RELAY/1 host "),
+            "{lines:?}"
+        );
+        // 接口那一条路各记各的：没动
+        assert_eq!(Routes::of(srv.cfg(), Lane::Api).order(), ["https://127.0.0.1:18443".to_string(), url(stuck), url(good)]);
+
+        // 中转回了话（宿主不在）：就是结果，不换地址（另一个地址上一条连接都没有）
+        std::fs::remove_file(&route).unwrap();
+        let (primary, h_primary) = fake_relay(1, KEY, Some("CCA-RELAY/1 ERR nohost\n"));
+        let idle = TcpListener::bind("127.0.0.1:0").unwrap();
+        idle.set_nonblocking(true).unwrap();
+        let srv = server(&[idle.local_addr().unwrap().port()]);
+        let err = srv.dial(primary, "view", &ident, KEY, 5.0).unwrap_err();
+        assert_eq!(err.to_string(), "那台机器现在连不上（它不在线，或者会话刚结束）");
+        assert_eq!(h_primary.join().unwrap().len(), 1);
+        assert!(idle.accept().is_err(), "没去试入口");
+        // 都不通：说最后一个的原因；没有入口的和以前一样
+        let srv = server(&[dead_port()]);
+        assert!(srv.dial(dead_port(), "view", &ident, KEY, 5.0).is_err());
+        let (other, h_other) = fake_relay(1, KEY, Some("SSH-2.0-OpenSSH\n"));
+        let err = server(&[]).dial(other, "view", &ident, KEY, 5.0).unwrap_err();
+        assert_eq!(err.to_string(), "数据端口那一头不是中转服务器");
+        h_other.join().unwrap();
     }
 }

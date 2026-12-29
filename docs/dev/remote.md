@@ -961,7 +961,8 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   各自最后的 3 个评审（`REVIEWS_PHONE_TALKS`）、各自最后 8 次（`REVIEWS_PHONE_ROUNDS`）：`[会话的账号的编号|null, 名字|null, 内容简介|null, 目录|null, 最后一次评审的时间, [[工具, 账号编号|null, 名字|null, 模型, 思考强度, 快速模式（1 / 0）, 评了几次, 几次有问题, [[时间, 结果, 确凿几条, 待核实几条]…]]…], 会话的工具?]`（目录、结果的写法同上面的会话；第 7 项是新加的：Codex、Antigravity 的会话写 `codex`、`agy`，Claude Code 的不写）。
   账号是这个配对看得到的只写编号，不在账号表里了的只写那时的名字，别的 Team 的评审两样都是 null；会话用的是别的 Team 的账号时整个会话不给。不带会话的 id。太长时在两份会话用量后面去掉（下面），写 `"reviews": false`：手机说那台电脑上的没有上传
 - `team`：这个配对所在的 Team（PROTOCOL 4.14 的 `config.teams` 里编号是这台服务器的那一项，`team_of`）：
-  `{"name","role","state","seq","accounts","device","host","coadmin"?,"error"?,"joined"?,"update"?,"plan"?}`（`error` 最多 160 个字，`update` 是服务器要更新的原因）。
+  `{"name","role","state","seq","accounts","device","host","coadmin"?,"error"?,"joined"?,"update"?,"plan"?,"entries"?,"via"?}`（`error` 最多 160 个字，`update` 是服务器要更新的原因）。
+  `entries`、`via`（新加的，team.md「入口」）：这台服务器的入口（`主机:端口`，最多 8 个、各 80 个字；用不了入口的 Team 不写）、那台电脑现在经哪一个连服务器。手机照它整份换自己记着的入口——「不放服务器地址」的例外：`host` 本来就在这里，入口是同一台服务器的别的地址，手机靠它才连得上。
   `plan`（4.1.0 起，激活过浏览器服务才有；browser.md「套餐」）：`{"id","label","tier","used","max","exp"?,"expired"?,"then"?}`：哪一档（叫法、徽标照 `label`、`tier`）、几个账号用着独立浏览器、最多几个、什么时候到期（免费版不到期，没有 `exp`）；
   `expired` 只在是 true 时有；`then`（新加的）是这一档用完以后接着用的那一档的叫法，没有就不写。手机「共享与同步」页在 Team 的名字旁边画徽标、下面一行说名额（几台电脑都在这个 Team 里时照管理员的那台的）
 - `relay`（新加的，`relay_of`；这个配对所在的 Team 定了代理中转才有，给所有手机，少放账号时照样带着）：PROTOCOL 2.2 的 `config.relay` 里这个 Team 的，relay.md，用得着的每一边一项：

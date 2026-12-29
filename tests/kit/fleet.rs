@@ -79,7 +79,8 @@ pub fn noon_tz() -> String {
 }
 
 /// 设备上的 curl：请求照发（真的 curl、真的服务器），顺手记下来——~/curl.argv 是每次的命令行（查凭证从不出现在命令行里），
-/// ~/sent/<第几个>.json 是签过名的请求（不用签名的 GET 是空的），.op 是哪个接口，.reply 是服务器回的内容，.code 是它回的状态码（回来了才有：没发出去是 0）。
+/// ~/sent/<第几个>.json 是签过名的请求（不用签名的 GET 是空的），.op 是哪个接口，.reply 是服务器回的内容，.code 是 curl 的 -w 写的那一行（回来了才有；
+/// 开头是服务器回的状态码，没发出去是 000）。
 /// ~/reply/<接口> 在时不发，照它回（第一行是状态码，后面是回的内容）：扮演还不认这个接口的旧服务器
 pub const CURL: &str = r#"printf '%s\n' "$*" >> "$HOME/curl.argv"
 mkdir -p "$HOME/sent"
@@ -1099,11 +1100,11 @@ impl Device {
             let mut r = fsx::read_json(code.with_extension("json"));
             let reply = fsx::read_text(code.with_extension("reply"));
             let reply = reply.trim();
-            let status = fsx::read_text(&code);
-            let status: i64 = if status.trim().is_empty() {
-                0
-            } else {
-                status.trim().parse().unwrap_or_else(|_| panic!("{} 里不是状态码：{status:?}", code.display()))
+            // curl 的 -w 写的最后一行：状态码，后面可以跟着握手完成的时间（presence.rs 的 curl_once）
+            let line = fsx::read_text(&code);
+            let status: i64 = match line.split_whitespace().next() {
+                None => 0,
+                Some(word) => word.parse().unwrap_or_else(|_| panic!("{} 里不是状态码：{line:?}", code.display())),
             };
             let done = fs::metadata(&code).and_then(|m| m.modified()).unwrap_or_else(|e| panic!("{}：{e}", code.display()));
             let o = r.as_obj_mut().unwrap_or_else(|| panic!("{} 不是对象", code.with_extension("json").display()));

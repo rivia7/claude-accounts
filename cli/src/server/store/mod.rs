@@ -181,6 +181,8 @@ enum TeamKey {
     Admins,
     /// 几位管理员共用的状态（3.6.15 起；没有时不写）
     AState,
+    /// 登记了的入口（entry.rs；一个都没有时不写）
+    Entries,
     /// 不认识的键：原样留着（值是紧凑的 JSON 文字）
     Other(String, String),
 }
@@ -275,6 +277,8 @@ pub struct Store {
     /// team.admins：根密钥签过的管理员名单；team.astate：几位管理员共用的状态（版本号, 密文）
     admins: Option<wire::Admins>,
     astate: Option<(i64, Blob)>,
+    /// team.entries：根密钥登记的入口（entry.rs），照登记的先后
+    entries: Vec<wire::EntryKey>,
 
     // ---- 只在内存里的
     /// 各台设备最近一次验过签的请求（不为它每个请求都重写状态文件）
@@ -630,6 +634,7 @@ impl Store {
             docs: Side::new(),
             admins: None,
             astate: None,
+            entries: Vec::new(),
             seen: HashMap::new(),
             have: HashMap::new(),
         };
@@ -754,6 +759,7 @@ impl Store {
                 "spent" => TeamKey::Spent,
                 "admins" => TeamKey::Admins,
                 "astate" => TeamKey::AState,
+                "entries" => TeamKey::Entries,
                 _ => TeamKey::Other(k.to_string(), text_of(v)),
             })
             .collect();
@@ -769,6 +775,13 @@ impl Store {
             let ct = s.get("ct").and_then(|c| wire::parse_blob(&c, super::MAX_ASTATE));
             self.astate = rev.zip(ct);
             changed |= self.astate.is_none();
+        }
+        // 入口的名单：样子不对的整份不要
+        if let Some(list) = team.get("entries") {
+            match wire::parse_entries(&list) {
+                Some(list) => self.entries = list,
+                None => changed = true,
+            }
         }
         for key in [TeamKey::Invites, TeamKey::Spent] {
             if !self.team_keys.contains(&key) {
@@ -819,6 +832,7 @@ impl Store {
         self.team_keys = TeamKey::fresh();
         self.admins = None;
         self.astate = None;
+        self.entries.clear();
         self.keys = Side::new();
         self.cost = Side::new();
         self.save_keys()?;
@@ -859,6 +873,15 @@ impl Store {
                             TeamKey::AState => {
                                 if let Some((rev, ct)) = &self.astate {
                                     team.set("astate", dict! { "rev" => *rev, "ct" => ct.to_v() });
+                                }
+                            }
+                            TeamKey::Entries => {
+                                if !self.entries.is_empty() {
+                                    let list = List::new();
+                                    for e in &self.entries {
+                                        list.push(e.to_v());
+                                    }
+                                    team.set("entries", list);
                                 }
                             }
                             TeamKey::Other(k, text) => team.set(k.as_str(), value_of(text)),
@@ -942,6 +965,16 @@ impl Store {
     /// 名单里这台设备的名字；没有是 None（Py:516-519）
     pub fn name_of(&self, fp: &str) -> Option<String> {
         self.machines.get(fp).map(|m| m.name.clone())
+    }
+
+    /// 登记了的入口（给 `Remote::set_entries` 的：数据端口照它认入口转来的连接）；先拷出来、放开这把锁，再去拿 Remote 的锁
+    pub fn entries(&self) -> &[wire::EntryKey] {
+        &self.entries
+    }
+
+    /// Team 的编号
+    pub fn team_id(&self) -> &str {
+        &self.team_id
     }
 
     /// 名单里各台设备的指纹（Py:521-523）：给 `Remote::keep_only` 的；先拷出来、放开这把锁，再去拿 Remote 的锁

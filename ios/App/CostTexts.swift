@@ -586,7 +586,7 @@ extension Texts {
         tool == "codex" ? "ChatGPT App" : tool == "agy" ? "Antigravity App" : "Claude App"
     }
 
-    // MARK: 共享与同步（Mac App 的 teamState、teamServerUpdate、teamSummary、teamBrowser）
+    // MARK: 共享与同步（Mac App 的 teamState、teamServerUpdate、teamSummary、teamEntries、teamBrowser）
 
     /// Team 那一行状态：照 cca 给的说（没同步成、被移除时 cca 给了原因）
     static func teamState(_ t: HostTeam) -> String {
@@ -615,6 +615,14 @@ extension Texts {
         parts.append(t.accounts > 0 ? "已分配 \(t.accounts) 个账号" : "未分配账号")
         if host, let h = nonEmpty(t.host) { parts.append(h) }
         return parts.joined(separator: " · ")
+    }
+
+    /// Team 里入口的那一句（Mac App 的 teamEntries；那台电脑给了 entries、有入口时才有）：有几个、它现在经哪条路连服务器
+    static func teamEntries(_ t: HostTeam) -> String? {
+        guard let e = t.entries, !e.isEmpty else { return nil }
+        let n = "入口 \(e.count) 个"
+        if let v = nonEmpty(t.via) { return n + " · 这台电脑现在经 \(v) 连接服务器" }
+        return t.state == "ok" ? n + " · 这台电脑现在直接连接服务器" : n
     }
 
     /// 这台电脑和这个 Team 是什么关系：身份牌上档位后面的那半句（Mac App 的 teamStanding）

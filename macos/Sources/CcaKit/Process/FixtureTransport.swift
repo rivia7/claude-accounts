@@ -31,6 +31,7 @@ import Foundation
 /// | `team sync` / `leave` / `revoke` / `grant` / `map` / `alias` / `forwarder` / `export` / `import` | 直接成功（没有真的改、没有写文件） | — |
 /// | `team new`（提问会话） | flow_team_new.flow | — |
 /// | `team deploy <Team>`（提问会话） | flow_team_deploy.flow（哪个 Team 都用它） | — |
+/// | `team entry <Team> add` / `rm` / `use`（提问会话） | flow_team_entry_add.flow / flow_team_entry_rm.flow / flow_team_entry_use.flow（哪个 Team、哪个入口都用它） | — |
 /// | `remote list --json` | remote_list.json | — |
 /// | `remote template list --json` | remote_templates.json | — |
 /// | `remote on` / `off` / `allow` / `unpair` / `end`、`remote template add` / `rm` | 直接成功（没有真的改） | — |
@@ -315,6 +316,7 @@ struct FixtureTransport: Transport {
         if args.first == "mail", args.dropFirst().first == "trust-forwarder" { args = ["mail", "trust-forwarder"] }   // 不管哪个账号都用同一个演示流程
         if args.first == "team", args.dropFirst().first == "deploy" { args = ["team", "deploy"] }   // 哪个 Team 都用同一个演示流程
         if args.first == "team", args.dropFirst().first == "leave" { args = ["team", "leave"] }   // 删除 Team（管理员）：同上
+        if args.starts(with: ["team", "entry"]), args.count >= 4 { args = ["team", "entry", args[3]] }   // 入口的添加、去掉、手动添加地址：同上
         if args.first == "browser", args.dropFirst().first == "setup" { args = ["browser", "setup"] }   // 哪个账号都用同一个演示流程
         if args.starts(with: ["browser", "config", "set"]) { args = ["browser", "config", "set"] }   // 指定机型和系统：同上
         if args.first == "team", let verb = args.dropFirst().first, ["activate", "upgrade"].contains(verb) { args = ["team", verb] }   // 输激活码、付款：哪个 Team 都用同一个演示流程

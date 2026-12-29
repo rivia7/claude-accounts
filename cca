@@ -10349,7 +10349,9 @@ cmd_devices() {   # cca [codex] devices [账号…] [--json]：账号连着哪�
 TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪些 Team 里
       cca team join [--stdin] [--name 名字]        拿管理员给的邀请链接加入（链接不写在命令行上）
       cca team sync [Team]                         马上同步一次配置（平时每小时自动同步）
-      cca team leave [Team]                        退出（管理员的设备上是删除这个 Team：先经 SSH 卸掉它的同步服务器，--keep-server 不卸）
+      cca team entry Team [ls [--json]]            这个 Team 的服务器有哪些入口（连不上服务器的设备经它们走）、这台设备现在走哪一个
+      cca team entry Team use https://入口:端口    这台设备连不上服务器、手里的配置还没有入口时：手动加上管理员告诉的入口地址
+      cca team leave [Team]                        退出（管理员的设备上是删除这个 Team：先经 SSH 卸掉它的同步服务器和入口，--keep-server 不卸）
       cca team reset-aliases [Team]                这台设备上的账号都改回 Team 给的别名，以后跟着 Team 改（有账号在几个 Team 里时问
                                                    优先用哪个 Team 的；写了 Team 就优先用它的）。只改一个账号：cca rename 账号 --team
       cca team dropped [delete|keep all|工具:邮箱…]  这台设备原本就有、Team 不再分配的账号：删除还是保留
@@ -10364,6 +10366,12 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
                                                    通知经推送网关推到 iPhone 上的 cca App（再部署照上次的）
       cca team hosted Team [railway] [--dir 目录]  没有服务器：生成部署到托管平台（Railway）的文件和步骤
       cca team attach Team https://服务器:端口 [证书公钥的指纹…]   接上（换一台）同步服务器
+      cca team entry Team add [用户@]主机 [-p SSH 端口] [-i 私钥] [--port 端口] [--host 公网地址] [--to 主机:端口] [--docker | --systemd] [--dir 目录]
+                                                   加一个入口：经 SSH 在另一台机器上装一个只转连接的小程序、登记上（再运行是更新）。有设备
+                                                   连不上服务器、连得上这台机器时用：它们经它同步配置、接远程会话（入口看不到内容；
+                                                   --to：让它把连接转到哪里，不写是服务器的地址和数据端口）
+      cca team entry Team attach https://入口:端口 公钥   登记一个自己装好的入口（在那台机器上运行安装脚本的 --entry-to，装好了它说这一行）
+      cca team entry Team rm 入口 [--keep]         去掉一个入口（写序号或者地址:端口）：去掉登记，再经 SSH 卸掉那台机器上的（--keep 不卸）
       cca team invite Team 名字 [--accounts all|工具:邮箱,…] [--ttl 秒] [--key '公钥']   给一台设备发邀请（--key：只认这把公钥）
       cca team devices Team [--json]               有哪些设备
       cca team revoke Team 设备                    移除一台设备、撤回邀请
@@ -10473,6 +10481,7 @@ cmd_team() {
 		deploy) team_deploy "$@" ;;
 		hosted) team_hosted "$@" ;;
 		attach) team_attach "$@" ;;
+		entry|entries) team_entry "$@" ;;
 		invite) team_invite "$@" ;;
 		devices) team_devices "$@" ;;
 		revoke) team_revoke "$@" ;;
@@ -11986,11 +11995,12 @@ team_reset_aliases() {   # cca team reset-aliases [Team] [--hub 编号]：这台
 TEAM_LEAVE_USAGE="用法: cca team leave [Team [[用户@]主机]] [-p SSH 端口] [-i 私钥] [--dir 目录] [--keep-server]
       管理员的设备上是删除这个 Team：先经 SSH 卸掉它的同步服务器（cca team deploy 装到的那台，用部署时写的 -i 私钥登录；没记下的照部署的默认猜：
       root@服务器的地址、/opt/cca-team-<编号的前 8 位>）。写了服务器、-p、-i、--dir 的照写的卸（写的就是记下的那台时，没写的 -p、-i 照记下的）；
-      --keep-server 不卸（服务器留着，自己卸载）"
+      --keep-server 不卸（服务器留着，自己卸载）。这台设备经 SSH 装的入口（cca team entry add）先一起卸掉，--keep-server 时也留着"
 team_leave() {   # cca team leave [Team …]：退出。成员：服务器上移除这台设备。管理员：删除这个 Team——先卸掉它的同步服务器（team_undeploy；
 	               # 卸不成时问要不要照样删、服务器留着），这台设备上的根密钥跟着没了。先问同意
 	local sel="" target="" given="" port="" ident="" dir="" keep="" uport="" udir="" rc gone="" left="" how="" done_msg
 	local out tid name role host ptarget pport pdir saved pident via why item title question note
+	local entries="" elist="" eleft="" eid etarget erest
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			-p|-i|--dir)
@@ -12040,6 +12050,13 @@ team_leave() {   # cca team leave [Team …]：退出。成员：服务器上移
 				why="${why}。它的同步服务器${host:+（${host}）}留着不卸，要自己卸载${pdir:+（在服务器上运行 sudo sh cca-hub-install.sh --uninstall --dir ${pdir}）}" ;;
 			*) [ -z "$host" ] || why="${why}。它的同步服务器（${host}）不是 cca team deploy 装的（托管平台、自己配的）：要自己到那里删掉" ;;
 		esac
+		# 这台设备经 SSH 装的入口（cca team entry add 记下的）：先一起卸掉；--keep-server 时也留着
+		entries=$(py team-entries "$tid" deployed 2>/dev/null) || entries=""
+		while IFS=$'\t' read -r eid etarget erest; do
+			[ -z "$etarget" ] || elist="${elist:+${elist}、}${etarget}"
+		done <<< "$entries"
+		if [ -n "$elist" ] && [ "$keep" = 1 ]; then why="${why}。它的入口（装在 ${elist}）也留着不卸，要自己卸载"
+		elif [ -n "$elist" ]; then why="${why}。这台设备经 SSH 装的入口（装在 ${elist}）先一起卸掉"; fi
 		[ -z "$keep" ] || why="${why}。别的设备照旧用着手里的配置"
 	fi
 	[ -n "$PROMPT_GUI" ] || say "  ${why}"
@@ -12049,6 +12066,9 @@ team_leave() {   # cca team leave [Team …]：退出。成员：服务器上移
 		1) say "已取消"; gui_cancelled; return 1 ;;
 		*) die "要先同意：在终端里运行 cca team leave（会先问你）" ;;
 	esac
+	if [ "$role" = admin ] && [ "$keep" != 1 ] && [ -n "$elist" ]; then
+		team_leave_entries || { say "已取消：「${name}」还在"; gui_cancelled; return 1; }
+	fi
 	if [ "$role" = admin ] && [ -z "$keep" ]; then
 		team_undeploy; rc=$?
 		case $rc in
@@ -12074,6 +12094,7 @@ team_leave() {   # cca team leave [Team …]：退出。成员：服务器上移
 	elif [ -n "$gone" ]; then done_msg="已删除「${name}」，卸掉了 ${target} 上的同步服务器（${dir}）"
 	elif [ -n "$left" ]; then done_msg="已删除「${name}」：${left} 上的同步服务器没卸掉，要自己卸载（${how}）"
 	else done_msg="已删除「${name}」"; fi
+	[ -z "$eleft" ] || done_msg="${done_msg}；${eleft} 上的入口没卸掉，要自己卸载"
 	okay "$done_msg"
 	team_settle   # 它分配的账号移出账号列表
 	team_dropped_ask all   # 这台设备本来就有的、它分配过的账号：问删除还是保留
@@ -12212,7 +12233,7 @@ team_deploy() {   # cca team deploy Team [用户@]主机 [选项]：经 SSH 把�
 	                # 服务器上只有 Team 的根公钥（公开的）：docs/dev/team.md「部署」
 	local sel="" target="" args=() pw="" out rc tid name role at how sport="" ident="" udir="" ptarget pport pdir saved pident
 	local mode="" state="" port="" relay="" dir="" lan="" host="" device="" members="" stored="" note="" svc="" web="" web_cert="" web_off="" push=""
-	local wport webmsg=""
+	local wport webmsg="" entries=""
 	if [ "${1:-}" = --script ]; then
 		[ $# -eq 1 ] || FAIL_CODE=team_usage die "$TEAM_DEPLOY_USAGE"
 		py hub-installer
@@ -12265,7 +12286,7 @@ team_deploy() {   # cca team deploy Team [用户@]主机 [选项]：经 SSH 把�
 	info "部署「${name}」的同步服务器到 ${target}（${ident:+用私钥 ${ident} 登录；}要把服务端程序（约 10 MB）传过去，网慢时要一会儿）…"
 	hub_deploy_run "$target" ${args[@]+"${args[@]}"}; rc=$?
 	[ $rc -eq 0 ] || team_fail "$out" "没有部署成"
-	eval "$out"   # mode state port relay dir lan host device members stored note svc web web_cert web_off push（辅助程序的 sh：键=值）
+	eval "$out"   # mode state port relay dir lan host device members stored note svc web web_cert web_off push entries（辅助程序的 sh：键=值）
 	case "$mode" in docker) how="Docker compose" ;; *) how="systemd" ;; esac
 	if [ "$state" = update ]; then okay "已更新 ${target} 上「${name}」的同步服务器（${dir}，${how}，端口 ${port}，服务名 ${svc}）：数据没变，照旧接着"
 	else okay "已部署「${name}」的同步服务器到 ${target}（${dir}，${how}，端口 ${port}，服务名 ${svc}），接上了：这台设备叫 ${device}，现在有 ${members} 台设备；$(team_stored "$stored")"; fi
@@ -12302,6 +12323,7 @@ team_deploy() {   # cca team deploy Team [用户@]主机 [选项]：经 SSH 把�
 	fi
 	[ -z "$note" ] || team_forward_warn "$note"
 	[ -z "$lan" ] || fail_warn team_lan "${host%:*} 是内网地址：别的设备不在这个网络里时连不上（有公网地址的话：cca team deploy ${tid:0:8} ${target} --host 公网地址）"
+	[ -z "$entries" ] || team_entries_stale "$tid" "$name" "$entries"
 	team_settle
 	gui_done team_deployed "「${name}」的同步服务器$([ "$state" = update ] && printf 已更新 || printf 已部署)（${host}）${webmsg}"
 }
@@ -12329,17 +12351,323 @@ team_hosted() {   # cca team hosted Team [railway] [--dir 目录]：没有服务
 }
 
 team_attach() {   # cca team attach Team https://服务器:端口 [证书公钥的指纹…]
-	local out host device members stored note
+	local out host device members stored note stale
 	[ $# -ge 2 ] || die "用法: cca team attach Team https://服务器:端口 [证书公钥的指纹…]"
 	out=$(py team-attach "$@") || team_fail "$out" "没接上"
-	{ IFS= read -r host; IFS= read -r device; IFS= read -r members; IFS= read -r stored; IFS= read -r note; } <<< "$out"
+	# 第六行只在有入口还指着原来那台服务器时有：有几个
+	{ IFS= read -r host; IFS= read -r device; IFS= read -r members; IFS= read -r stored; IFS= read -r note; IFS= read -r stale; } <<< "$out"
 	okay "接上了 ${host}：这台设备叫 ${device}，现在有 ${members} 台设备；$(team_stored "$stored")"
 	[ -z "$note" ] || team_forward_warn "$note"
+	[ -z "$stale" ] || team_entries_stale "$1" "" "$stale"
 	team_settle
+}
+
+team_entries_stale() {   # team_entries_stale Team 名字 几个：换了服务器以后，这台设备经 SSH 装的入口还指着原来那台（登记已经挪到新的这一台上，
+	                       # 各台设备的配置里照旧带着它们，可它们转到的还是原来那台）：说怎么让它们改指现在的服务器
+	fail_warn team_entries_stale "${2:+「${2}」}有 ${3} 个入口还指着原来的服务器：在装着它们的机器上各再装一次（cca team entry ${1:0:8} add 用户@主机，不写 --to），让它们改指现在的服务器。是哪几个：cca team entry ${1:0:8}"
 }
 
 team_forward_warn() {   # 换了服务器，原来那台上没收尾成（$1 是辅助程序说的原因）
 	fail_warn team_forward "原来那台服务器上没收尾成（${1}）：还连着它的设备找不到新的服务器，要重新邀请；那台上还没用掉的邀请也没撤回"
+}
+
+TEAM_ENTRY_USAGE="用法: cca team entry Team [ls [--json]]
+      cca team entry Team add [用户@]主机 [-p SSH 端口] [-i 私钥] [--port 端口] [--host 公网地址] [--to 主机:端口] [--docker | --systemd] [--dir 目录]
+      cca team entry Team attach https://入口:端口 公钥
+      cca team entry Team rm 入口 [[用户@]主机] [-p SSH 端口] [-i 私钥] [--dir 目录] [--keep]
+      cca team entry Team use https://入口:端口
+      入口：另一台机器上只转连接的小程序。连不上 Team 的服务器、连得上它的设备经它同步配置、接远程会话（它看不到内容：证书还是服务器的那一张）。
+      add 经 SSH 装到一台机器上、登记上（再运行是更新；--to：让它把连接转到哪里，不写是服务器的地址和数据端口）；attach 登记一个自己装好的
+      （在那台机器上运行安装脚本的 --entry-to，装好了它说地址和公钥）；rm 去掉（写序号或者地址:端口；先去掉登记，再经 SSH 卸掉那台机器上的，
+      --keep 不卸）；use 谁都能用：这台设备已经连不上服务器、手里的配置还没有入口时，手动加上管理员告诉的入口地址"
+team_entry() {   # cca team entry Team [子命令 …]：Team 的入口（docs/dev/team.md「入口」）——另一台机器上只转连接的小程序（cca-core team-entry），
+	               # 连不上 Team 的服务器、连得上它的设备经它走。ls、use 谁都能用；add、attach、rm 只有建这个 Team 的设备能
+	[ $# -ge 1 ] || FAIL_CODE=team_usage die "$TEAM_ENTRY_USAGE"
+	local team="$1" sub="${2:-ls}"
+	shift
+	[ $# -eq 0 ] || shift
+	case "$sub" in
+		ls|list) team_entry_ls "$team" "$@" ;;
+		add) team_entry_add "$team" "$@" ;;
+		attach) team_entry_attach "$team" "$@" ;;
+		rm|remove) team_entry_rm "$team" "$@" ;;
+		use) team_entry_use "$team" "$@" ;;
+		*) FAIL_CODE=team_usage die "$TEAM_ENTRY_USAGE" ;;
+	esac
+}
+
+team_entry_ls() {   # team_entry_ls Team [--json]：这个 Team 的服务器有哪些地址、这台设备现在走哪一个。辅助程序的 team-entries ls 一行一项：
+	                  # T 名字 身份；S 服务器 这台设备走它；E 序号 地址 状态 最近一次连上服务器 这台设备走它 装到了哪台 还指着原来的服务器；
+	                  # L 地址 编号 装到了哪台（那台机器上还装着、没登记的）；N 提醒
+	local team="$1" out k a b c d e f g name="" role="" server="" n=0 now state note
+	shift
+	case "$#:${1:-}" in
+		0:) ;;
+		1:--json) out=$(py team-entries "$team" ls --json) || team_fail "$out" "没列出来"; printf '%s\n' "$out"; return ;;
+		*) FAIL_CODE=team_usage die "$TEAM_ENTRY_USAGE" ;;
+	esac
+	out=$(py team-entries "$team" ls) || team_fail "$out" "没列出来"
+	now=$(date +%s)
+	while IFS=$'\t' read -r k a b c d e f g; do
+		case "$k" in
+			T) name=$a role=$b ;;
+			S) server=$a
+				say "  「${name}」的服务器：${a}$([ "$b" != 1 ] || printf '  ——  这台设备现在走它')" ;;
+			E)
+				n=$((n + 1))
+				[ $n -gt 1 ] || say "  入口（连不上服务器的设备经它们走）："
+				case "$c" in
+					ok) state="在转连接" ;;
+					quiet) state="$(( (now - d) / 60 )) 分钟没连上服务器了" ;;
+					never) state="服务器启动以来还没连上来过" ;;
+					*) state="" ;;
+				esac
+				note=""
+				[ "$f" = - ] || note="经 SSH 装在 ${f}"
+				[ "$g" != 1 ] || note="${note:+${note}，}还指着原来的服务器"
+				say "    ${a}. ${b}${state:+  ${state}}${note:+（${note}）}$([ "$e" != 1 ] || printf '  ——  这台设备现在走它')" ;;
+			L) warn "${a} 上还装着一个入口、没登记（经 SSH 装在 ${c}）。卸掉它：cca team entry ${team} rm ${a}；重新登记：cca team entry ${team} add ${c}" ;;
+			N) warn "$a" ;;
+		esac
+	done <<< "$out"
+	say ""
+	if [ $n -gt 0 ] && [ "$role" = owner ]; then
+		info "各台设备自己挑连得上的那个地址（上次通的优先）。加一个：cca team entry ${team} add 用户@主机；去掉：cca team entry ${team} rm 序号"
+	elif [ $n -gt 0 ]; then
+		info "各台设备自己挑连得上的那个地址（上次通的优先）"
+	elif [ "$role" = owner ]; then
+		info "「${name}」还没有入口：有设备连不上服务器${server:+（${server}）}时，在一台它连得上、又连得上服务器的机器上装一个：cca team entry ${team} add 用户@主机"
+	else
+		info "「${name}」还没有入口（建这个 Team 的设备加：cca team entry）。管理员告诉了你入口的地址、这台设备又同步不到配置时：cca team entry ${team} use https://入口:端口"
+	fi
+}
+
+team_entry_reach() {   # team_entry_reach 结果 入口的地址:端口 端口：加了、登记了入口以后，这台设备自己经它连得上服务器吗（辅助程序的 reach：ok | no | pin）
+	case "$1" in
+		ok) ;;
+		pin) fail_warn team_entry_reach "这台设备经 ${2} 连到的不是这个 Team 的服务器（证书对不上）：${2} 是这个入口的地址吗？" ;;
+		*) say "  这台设备自己经 ${2} 连不上服务器（它本来就连不上这个入口的话不要紧；别的设备也连不上时：安全组里放行 TCP ${3} 了吗？地址对吗？）" ;;
+	esac
+}
+
+team_entry_add() {   # team_entry_add Team [[用户@]主机] [选项]：经 SSH 在另一台机器上装这个 Team 的入口、登记上（再运行是更新）。App 里不写机器：在提问
+	                   # 会话里问（hub.deploy，和部署同步服务器的是同一页），查登录、问密码也和它一样（hub_deploy_ask）；App 里写的是这台设备装过的
+	                   # 那台（入口那一行的「更新…」）也问这一页，预填它。这台机器上以前装过（这台设备记着的）：没写的 -p、-i、--dir 照那一次的。
+	                   # 先问辅助程序行不行（plan：没接上服务器、服务器太旧、没开中转的在问机器以前就说）
+	local team="$1" target="" args=() pw="" out rc sport="" ident="" udir="" rid rtarget rport rdir rident rhost how deployed
+	local tid="" name="" to="" n="" max="" server="" mode="" state="" port="" dir="" lan="" host="" svc="" reach="" stored=""
+	shift
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			-p|-i|--port|--host|--dir|--to)
+				[ $# -ge 2 ] || FAIL_CODE=team_usage die "$TEAM_ENTRY_USAGE"
+				case "$1" in -p) sport=$2 ;; -i) ident=$2 ;; --dir) udir=$2 ;; *) args+=("$1" "$2") ;; esac
+				shift ;;
+			--docker|--systemd) args+=(--mode "${1#--}") ;;
+			-*) FAIL_CODE=team_usage die "$TEAM_ENTRY_USAGE" ;;
+			*) [ -z "$target" ] || FAIL_CODE=team_usage die "$TEAM_ENTRY_USAGE"; target=$1 ;;
+		esac
+		shift
+	done
+	out=$(py team-entries "$team" plan) || team_fail "$out" "现在加不了入口"
+	eval "$out"   # tid name to n max server（辅助程序的 sh：键=值）
+	DEPLOY_PY=(team-entries "$tid" add) DEPLOY_WORDS=(team entry "${tid:0:8}" add) DEPLOY_WHAT="「${name}」的入口" DEPLOY_FAIL=team_fail
+	DEPLOY_VERB=部署 DEPLOY_SOFT="" DEPLOY_AT="" DEPLOY_REC="" DEPLOY_REC_PORT="" DEPLOY_REC_ID="" DEPLOY_REC_DIR="" DEPLOY_HOST_LABEL="机器地址"
+	DEPLOY_MSG="经 SSH 在另一台 Linux 机器上装一个「${name}」的入口（有 Docker 用 Docker，没有用 systemd）、登记上：连不上服务器（${server}）、连得上这台机器的设备经它同步配置、接远程会话。它只转连接（转到 ${to}），看不到内容。这台机器要连得上服务器的数据端口；它自己的端口从 18445 起找空着的：云服务商的安全组里要放行。要用 root 登录，或者能免密码 sudo 的用户。"
+	deployed=$(py team-entries "$tid" deployed 2>/dev/null)   # 这台设备经 SSH 装过的：编号 目标 SSH 端口 目录 私钥 地址，一行一个，没写的是 -
+	if [ -n "$target" ] && [ -n "$PROMPT_GUI" ]; then
+		# App 里写了机器、又是这台设备装过的那台（入口那一行的「更新…」）：和更新同步服务器一样预填它再问，照那一次的私钥查登录
+		while IFS=$'\t' read -r rid rtarget rport rdir rident rhost; do
+			[ "$rtarget" = "$target" ] || continue
+			DEPLOY_REC=$rtarget DEPLOY_REC_DIR=$rdir
+			[ "$rport" = - ] || DEPLOY_REC_PORT=$rport
+			[ "$rident" = - ] || DEPLOY_REC_ID=$rident
+			break
+		done <<< "$deployed"
+	fi
+	if [ -n "$PROMPT_GUI" ] && { [ -z "$target" ] || [ -n "$DEPLOY_REC" ]; }; then
+		hub_deploy_ask || return 1
+		target=$(hub_target) sport=$F_port
+	elif [ -z "$target" ]; then
+		interactive || FAIL_CODE=team_usage die "$TEAM_ENTRY_USAGE"
+		hub_deploy_where || return 1
+		target=$(hub_target) sport=$F_port
+	fi
+	while IFS=$'\t' read -r rid rtarget rport rdir rident rhost; do
+		[ "$rtarget" = "$target" ] || continue
+		[ "$rport" = - ] || sport=${sport:-$rport}
+		[ "$rident" = - ] || ident=${ident:-$rident}
+		udir=${udir:-$rdir}
+		break
+	done <<< "$deployed"
+	[ -z "$sport" ] || args+=(--ssh-port "$sport")
+	[ -z "$ident" ] || args+=(--identity "$ident")
+	[ -z "$udir" ] || args+=(--dir "$udir")
+	if [ -n "$PROMPT_GUI" ] || ! (: </dev/tty) 2>/dev/null; then args+=(--batch); fi
+	info "装「${name}」的入口到 ${target}（${ident:+用私钥 ${ident} 登录；}要把程序（约 10 MB）传过去，网慢时要一会儿）…"
+	hub_deploy_run "$target" ${args[@]+"${args[@]}"}; rc=$?
+	[ $rc -eq 0 ] || team_fail "$out" "入口没有装成"
+	eval "$out"   # mode state port dir lan host to svc reach stored n
+	case "$mode" in docker) how="Docker compose" ;; *) how="systemd" ;; esac
+	if [ "$state" = update ]; then okay "已更新 ${target} 上「${name}」的入口（${dir}，${how}，端口 ${port}，服务名 ${svc}）：${host}，把连接转到 ${to}；$(team_stored "$stored")"
+	else okay "已在 ${target} 上装好「${name}」的入口（${dir}，${how}，端口 ${port}，服务名 ${svc}）、登记上了：${host}，把连接转到 ${to}；$(team_stored "$stored")"; fi
+	say "  连不上服务器（${server}）、连得上它的设备同步到新的配置以后经它走：云服务商的安全组里要放行 TCP ${port}"
+	say "  已经连不上服务器、同步不到配置的设备，在它上面运行一次：cca team entry ${tid:0:8} use https://${host}"
+	team_entry_reach "$reach" "$host" "$port"
+	[ -z "$lan" ] || fail_warn team_lan "${host%:*} 是内网地址：别的设备不在这个网络里时连不上（有公网地址的话：cca team entry ${tid:0:8} add ${target} --host 公网地址）"
+	team_settle
+	gui_done team_entry_added "「${name}」的入口$([ "$state" = update ] && printf 已更新 || printf 装好了)（${host}）"
+}
+
+team_entry_attach() {   # team_entry_attach Team https://入口:端口 公钥：登记一个自己在那台机器上装好的入口（安装脚本的 --entry-to 装好以后说的那一行）
+	local out state="" host="" reach="" stored="" n=""
+	[ $# -eq 3 ] || FAIL_CODE=team_usage die "$TEAM_ENTRY_USAGE"
+	out=$(py team-entries "$1" attach "$2" "$3") || team_fail "$out" "没登记上"
+	eval "$out"   # state host reach stored n
+	if [ "$state" = update ]; then okay "改好了：这个入口现在的地址是 ${host}；$(team_stored "$stored")"
+	else okay "登记上了入口 ${host}；$(team_stored "$stored")"; fi
+	team_entry_reach "$reach" "$host" "${host##*:}"
+	team_settle
+	gui_done team_entry_added "登记上了入口 ${host}"
+}
+
+team_entry_use() {   # team_entry_use Team [https://入口:端口]：这台设备连不上服务器、手里的配置还没有入口时，手动加上管理员告诉的入口地址（谁都能用；
+	                   # 辅助程序先经它问服务器，通了才记下、马上同步一次）。App 里不写地址：在提问会话里问（team.entry_use），地址写得不对、
+	                   # 经它连不上服务器、证书对不上时带着原因重问
+	local out host state why url="${2:-}" err="" rc asked=""
+	if [ $# -eq 1 ] && [ -n "$PROMPT_GUI" ]; then asked=1; fi
+	[ $# -eq 2 ] || [ -n "$asked" ] || FAIL_CODE=team_usage die "$TEAM_ENTRY_USAGE"
+	while :; do
+		if [ -n "$asked" ]; then
+			ask_fields team.entry_use "手动添加入口地址" "这台设备连不上这个 Team 的服务器、手里的配置里又还没有入口时用：填管理员告诉你的入口地址。cca 先经它连一次服务器，连得上才记下，然后马上同步一次配置。" \
+				"url|text|||入口地址|https://地址:端口||${err//|/ }" || return 1
+			url=$F_url
+		fi
+		out=$(py team-entries "$1" use "$url"); rc=$?
+		[ $rc -ne 0 ] || break
+		case "${out%%$'\t'*}" in   # App 里地址本身不对、经它连不上：带着原因重问；别的原因（不在这个 Team 里……）照旧停下
+			url|host|unreachable|pin) if [ -n "$asked" ]; then err="${out#*$'\t'}"; continue; fi ;;
+		esac
+		team_fail "$out" "没加上"
+	done
+	{ IFS= read -r host; IFS= read -r state; IFS= read -r why; } <<< "$out"
+	if [ "$state" = ok ]; then okay "加上了入口 ${host}：经它连上了服务器，配置同步好了"
+	else okay "加上了入口 ${host}：经它连得上服务器"; warn "配置没同步成：${why}"; fi
+	team_settle
+	gui_done team_entry_used "加上了入口 ${host}"
+}
+
+team_entry_uninstall() {   # 经 SSH 卸掉一台机器上这个 Team 的入口（变量是调用者的：tid name eid target port ident dir host）。和 team_undeploy 一样：终端里
+	                         # 直接运行（ssh 自己问密码），App 里先查登录得上不、要密码时问（hub_login）。返回 0 卸好了（dir 是卸掉的目录）；1 取消了；
+	                         # 2 没卸成（原因码在 DEPLOY_CODE，原因在 DEPLOY_WHY）
+	local a=() pw="" out
+	DEPLOY_PY=(team-entries "$tid" uninstall "$eid") DEPLOY_WORDS=(team entry "${tid:0:8}" rm "$host") DEPLOY_WHAT="「${name}」的入口" DEPLOY_FAIL=team_fail
+	DEPLOY_VERB=卸载 DEPLOY_SOFT=1
+	[ -z "$port" ] || a+=(--ssh-port "$port")
+	[ -z "$ident" ] || a+=(--identity "$ident")
+	[ -z "$dir" ] || a+=(--dir "$dir")
+	if [ -n "$PROMPT_GUI" ]; then
+		hub_target_set "$target" "$port" "$ident"
+		hub_login || return
+	fi
+	if [ -n "$PROMPT_GUI" ] || ! (: </dev/tty) 2>/dev/null; then a+=(--batch); fi
+	info "卸载 ${target} 上「${name}」的入口…"
+	if hub_deploy_run "$target" ${a[@]+"${a[@]}"}; then
+		dir=$out
+		return 0
+	fi
+	case "$out" in
+		*$'\t'*) DEPLOY_CODE="team_${out%%$'\t'*}" DEPLOY_WHY=${out#*$'\t'} ;;
+		*) DEPLOY_CODE=team_install DEPLOY_WHY=${out:-那台机器上没卸载完} ;;
+	esac
+	return 2
+}
+
+team_entry_rm() {   # team_entry_rm Team 入口 [[用户@]主机] [-p SSH 端口] [-i 私钥] [--dir 目录] [--keep]：去掉一个入口。先问同意（team_entry_rm），在服务器上
+	                  # 去掉登记、发布各台的配置，再经 SSH 卸掉那台机器上的（这台设备装的照记着的；写了机器、-p、-i、--dir 的照写的；--keep 不卸）。
+	                  # 没卸成：登记已经去掉了，说怎么再试、怎么自己卸载（那台机器上还装着的，再运行一次这条命令就只卸载）
+	local team="$1" which="" given="" keep="" uport="" uident="" udir="" out why via how rc u stored said done_msg left=""
+	local tid="" name="" host="" id="" listed="" target="" ssh_port="" dir="" identity="" eid port ident
+	shift
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			-p|-i|--dir)
+				[ $# -ge 2 ] || FAIL_CODE=team_usage die "$TEAM_ENTRY_USAGE"
+				case "$1" in -p) uport=$2 ;; -i) uident=$2 ;; *) udir=$2 ;; esac
+				shift ;;
+			--keep) keep=1 ;;
+			-*) FAIL_CODE=team_usage die "$TEAM_ENTRY_USAGE" ;;
+			*)
+				if [ -z "$which" ]; then which=$1
+				elif [ -z "$given" ]; then given=$1
+				else FAIL_CODE=team_usage die "$TEAM_ENTRY_USAGE"; fi ;;
+		esac
+		shift
+	done
+	[ -n "$which" ] || FAIL_CODE=team_usage die "$TEAM_ENTRY_USAGE"
+	[ -z "$keep" ] || [ -z "${given}${uport}${uident}${udir}" ] || FAIL_CODE=team_usage die "--keep 是不卸载那台机器上的：不用再写机器、-p、-i、--dir"
+	out=$(py team-entries "$team" rm "$which" --plan) || team_fail "$out" "没有这个入口"
+	eval "$out"   # tid name host id listed target ssh_port dir identity（辅助程序的 sh：键=值；target 这几项是这台设备经 SSH 装它时记下的）
+	eid=$id
+	# 去哪卸载：写了机器的照写的（写的就是记着的那台时，没写的 -p、-i 照记着的）；没写照记着的；都没有就只去掉登记
+	if [ -n "$given" ] && [ "$given" != "$target" ]; then target=$given port=$uport ident=$uident
+	else port=${uport:-$ssh_port} ident=${uident:-$identity}; fi
+	dir=${udir:-$dir}
+	[ -z "$keep" ] || target=""
+	how="在那台机器上运行 sudo sh cca-hub-install.sh --uninstall --entry --dir ${dir:-/opt/cca-entry-${tid:0:8}}"
+	if [ -n "$listed" ]; then why="服务器不再认 ${host} 转来的连接，各台设备同步到新的配置以后不再走它：只连得上它、连不上服务器的设备从此同步不到配置、接不了远程会话"
+	else why="${host} 已经不是「${name}」的入口了，那台机器上的程序还装着"; fi
+	if [ -n "$target" ]; then
+		via=${port:+端口 ${port}}
+		[ -z "$ident" ] || via="${via:+${via}，}私钥 ${ident}"
+		why="${why}。接着经 SSH 登录 ${target}${via:+（${via}）}，卸掉那台机器上的入口（停掉服务，删掉 ${dir:-/opt/cca-entry-${tid:0:8}} 里的程序和密钥）"
+	elif [ -n "$keep" ]; then why="${why}。那台机器上的入口留着不卸，要自己卸载（${how}）"
+	else why="${why}。那台机器上的入口不是这台设备装的，要自己卸载（${how}）"; fi
+	[ -n "$PROMPT_GUI" ] || say "  ${why}"
+	consent team_entry_rm "${tid}:${host}" "去掉入口" "去掉「${name}」的入口 ${host} 吗？" "$why" n
+	case $? in
+		0) ;;
+		1) say "已取消"; gui_cancelled; return 1 ;;
+		*) die "要先同意：在终端里运行 cca team entry ${tid:0:8} rm ${host}（会先问你）" ;;
+	esac
+	out=$(py team-entries "$tid" rm "$eid" ${keep:+--keep}) || team_fail "$out" "没去掉"
+	{ IFS= read -r stored; IFS= read -r said; IFS= read -r u; } <<< "$out"
+	if [ -n "$listed" ]; then okay "${said}；$(team_stored "$stored")"; fi
+	done_msg=$said
+	if [ -n "$target" ]; then
+		team_entry_uninstall; rc=$?
+		case $rc in
+			0) okay "卸掉了 ${target} 上的入口（${dir}）"; done_msg="${done_msg}，卸掉了 ${target} 上的（${dir}）" ;;
+			1) warn "没卸 ${target} 上的入口（取消了）。再运行一次 cca team entry ${tid:0:8} rm ${host} 卸掉它，或者${how}"
+				done_msg="${done_msg}；${target} 上的还装着" ;;
+			*) left="没卸掉 ${target} 上的入口：${DEPLOY_WHY}。$([ -z "$listed" ] || printf '登记已经去掉了；')再试一次：cca team entry ${tid:0:8} rm ${host}，或者${how}" ;;
+		esac
+	fi
+	team_settle
+	[ -z "$left" ] || FAIL_CODE=${DEPLOY_CODE:-team_install} die "$left"
+	gui_done team_entry_removed "$done_msg"
+}
+
+team_leave_entries() {   # 删除 Team 时先卸掉这台设备经 SSH 装的入口（变量是 team_leave 的：tid name entries——辅助程序的 team-entries deployed，一行一个；
+	                       # 没卸成的记进 eleft）。先卸它们、再卸服务器：中途取消了，这个 Team 还是完整的（少了的入口再装就是）。一个没卸成不拦着
+	                       # 删除——服务器没了，入口什么都转不了，留着的自己卸载。返回 1：取消了
+	local l eid target port dir ident host rc
+	local -a rows=()
+	while IFS= read -r l; do [ -z "$l" ] || rows+=("$l"); done <<< "$entries"
+	for l in ${rows[@]+"${rows[@]}"}; do
+		IFS=$'\t' read -r eid target port dir ident host <<< "$l"   # 没写的是 -
+		[ "$port" != - ] || port=""
+		[ "$ident" != - ] || ident=""
+		team_entry_uninstall; rc=$?
+		case $rc in
+			0) okay "卸掉了 ${target} 上「${name}」的入口（${dir}）" ;;
+			1) return 1 ;;
+			*)
+				warn "没卸掉 ${target} 上「${name}」的入口：${DEPLOY_WHY}（要自己卸载：在那台机器上运行 sudo sh cca-hub-install.sh --uninstall --entry --dir ${dir}）"
+				eleft="${eleft:+${eleft}、}${target}" ;;
+		esac
+	done
+	return 0
 }
 
 team_invite() {   # cca team invite Team 名字 [--accounts …] [--ttl 秒]：邀请链接打到 stdout（只这一次）。它是凭证：在 Claude Code 的会话里不给
@@ -12451,6 +12779,7 @@ team_revoke() {   # cca team revoke Team 设备：移除一台设备（或者撤
 DEPLOY_PY=(team-deploy)       # 辅助程序的子命令，后面跟着 Team 的编号
 DEPLOY_WORDS=(team deploy)    # cca 后面的那几个词：给人看的、交给终端的命令
 DEPLOY_WHAT="Team 的同步服务器"  # 说话时怎么叫它
+DEPLOY_HOST_LABEL="服务器地址"   # 问地址的那一栏叫什么（入口：机器地址——那一页里「服务器」说的是 Team 的服务器）
 DEPLOY_FAIL=team_fail         # 没成时照它给原因码（team_…）
 DEPLOY_AT=""                  # 预填的服务器地址（这个 Team 现在接着的那一台）
 DEPLOY_MSG=""                 # 表单上面的说明
@@ -12486,7 +12815,7 @@ hub_deploy_ask() {   # App 里 cca team deploy 不写服务器（提问会话）
 	[ -z "$DEPLOY_REC_ID" ] || msg="${msg}登录 ${DEPLOY_REC} 照部署时写的私钥（${DEPLOY_REC_ID}）。"
 	while :; do
 		ask_fields hub.deploy "部署${DEPLOY_WHAT}" "$msg" \
-			"host|text|host||服务器地址|IP 或者域名，例如 203.0.113.7|${F_host}|${err}" \
+			"host|text|host||${DEPLOY_HOST_LABEL}|IP 或者域名，例如 203.0.113.7|${F_host}|${err}" \
 			"user|text?|sshuser||SSH 用户|root，或者能免密码 sudo 的用户；空着照 ssh 的配置（~/.ssh/config）|${F_user}" \
 			"port|text|port||SSH 端口||${F_port}" || return 1
 		F_ident=""
@@ -12552,7 +12881,7 @@ hub_deploy_where() {   # 终端里 cca team deploy 不写服务器：问地址�
 	fi
 	say "部署${DEPLOY_WHAT}：经 SSH 装到你自己的 Linux 服务器上（要用 root 登录，或者能免密码 sudo 的用户；云服务商的安全组里要放行它的端口，默认 TCP 18445）"
 	while :; do
-		v=$(ask "服务器地址（IP 或者域名）${def:+ [${def}]}: " "$def")
+		v=$(ask "${DEPLOY_HOST_LABEL}（IP 或者域名）${def:+ [${def}]}: " "$def")
 		[ -n "$v" ] || { say "  已取消"; return 1; }
 		out=$(py check host "$v") && { F_host=$out; break; }
 		warn "$out"

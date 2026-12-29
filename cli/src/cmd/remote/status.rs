@@ -28,6 +28,7 @@ use crate::cmd::hub::{HubKind, TeamTag};
 use crate::cmd::presence::{flock, presence_aid, spawn_background};
 use crate::cmd::risk::safeguard::{nth_today, until_text};
 use crate::cmd::settings::home_tilde;
+use crate::cmd::team::route::ALT_MAX;
 use crate::cmd::usage::dicts;
 use crate::core::model::parse_key;
 use crate::core::relay::{id_of, Place};
@@ -1138,7 +1139,9 @@ fn sessions_doc(p: &[u8], accts: &[&Acct], all: &[Sess]) -> List {
 /// 这个配对所在的 Team（PROTOCOL 4.14 的 `config.teams` 里编号对得上的那一项）里手机的「共享与同步」页要的：名字、这台设备的角色
 /// （`role`：admin、member；`coadmin`：别的管理员授予的）、同步的状态（`state`；没同步成时 cca 给的原因 `error`；`seq`：配置同步到第几版，
 /// 0 是还没同步过）、这台设备在里面叫什么（`device`）、分给它几个账号、服务器的地址（`host`）、什么时候加入的（`joined`），服务器要更新时
-/// 为什么（`update`）、激活了浏览器服务时是哪一档、用了几个（`plan`：`{id, label, tier, used, max, exp, expired?}`，4.1.0 起）。
+/// 为什么（`update`）、激活了浏览器服务时是哪一档、用了几个（`plan`：`{id, label, tier, used, max, exp, expired?}`，4.1.0 起）、
+/// 这台服务器的入口（`entries`：`主机:端口`，可以是空的；这个 Team 用不了入口时没有这一项）和这台电脑现在经哪个入口连它（`via`；
+/// 直接连的没有）——手机就是经这台服务器接入的：它连不上服务器自己的地址时照这一份经入口走（docs/dev/team.md「入口」）。
 /// 只给这一个 Team 的：和账号一样分 Team（别的 Team 经别的服务器）
 fn team_of(snap: &Dict, hub: HubKind) -> Option<Dict> {
     let id = hub.team();
@@ -1178,8 +1181,24 @@ fn team_of(snap: &Dict, hub: HubKind) -> Option<Dict> {
         }
         d.set("plan", plan);
     }
+    if let Some(l) = t.list("entries") {
+        let mut entries: Vec<String> = Vec::new();
+        for e in l.items().iter().filter_map(|e| e.as_str().map(|e| far::clean(e, ENTRY_TEXT))) {
+            if entries.len() < ALT_MAX && !e.is_empty() && !entries.contains(&e) {
+                entries.push(e);
+            }
+        }
+        let via = text(&t, "via", ENTRY_TEXT);
+        if !via.is_empty() && entries.contains(&via) {
+            d.set("via", via);
+        }
+        d.set("entries", entries.iter().map(|e| V::from(e.as_str())).collect::<Vec<V>>());
+    }
     Some(d)
 }
+
+/// 给手机的入口的地址（`主机:端口`）最多这么长
+const ENTRY_TEXT: usize = 80;
 
 /// 给手机的代理中转里要经它连的节点最多写几个名字（一共几个另给 `count`）
 const RELAY_NODES: usize = 3;
@@ -4398,6 +4417,30 @@ mod tests {
         );
         let other = HubKind::Team(crate::cmd::hub::TeamTag::new(&"ef".repeat(16)).unwrap());
         assert!(team_of(&snap, other).is_none());
+        // 入口：这台服务器别的地址（手机连不上服务器自己的地址时经它们走）、这台电脑现在经哪个连；不能有入口的 Team（null）没有这两项
+        let entries = |list: V, via: V| {
+            let t = team(&tid, "ok").as_dict().unwrap();
+            t.set("entries", list);
+            t.set("via", via);
+            let snap = dict! { "config" => dict! { "teams" => vec![V::Dict(t)] } };
+            let got = team_of(&snap, hub).unwrap();
+            (got.get("entries").map(|e| e.py_repr()), got.str("via").map(|v| v.to_string()))
+        };
+        let strs = |l: &[&str]| V::from(l.iter().map(|s| V::from(*s)).collect::<Vec<V>>());
+        assert_eq!(entries(V::None, V::None), (None, None));
+        assert_eq!(entries(strs(&[]), V::None), (Some("[]".into()), None));
+        assert_eq!(
+            entries(
+                strs(&["entry.example.com:18445", "198.51.100.7:18446", "entry.example.com:18445"]),
+                V::from("198.51.100.7:18446")
+            ),
+            (Some("['entry.example.com:18445', '198.51.100.7:18446']".into()), Some("198.51.100.7:18446".into()))
+        );
+        let many: Vec<String> = (0..12).map(|i| format!("192.0.2.{i}:18445")).collect();
+        let many: Vec<&str> = many.iter().map(|s| s.as_str()).collect();
+        let (list, via) = entries(strs(&many), V::from("203.0.113.9:1"));
+        assert_eq!(list.unwrap().matches("192.0.2.").count(), ALT_MAX);
+        assert_eq!(via, None, "不在名单里的不给");
         let m = cost_meta(&snap).unwrap();
         assert!(m.orphan.is_none() && m.removed.is_empty());
         assert_eq!(

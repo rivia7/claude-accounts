@@ -4,6 +4,7 @@
 
 use super::admin::ios::IOS_LEN;
 use super::admin::password::PW_MAX;
+use super::route::alt_ok;
 use crate::cmd::hub::{hex32, link_sum};
 use crate::cmd::keyshare::{blob_ad, blob_open, blob_seal, Keys};
 use crate::cmd::login::ios_host::KEYS as HOST_KEYS;
@@ -16,7 +17,7 @@ use crate::dict;
 use crate::py::base64::{b64decode, b64encode, urlsafe_b64decode, urlsafe_b64encode};
 use crate::py::fs::TempDir;
 use crate::py::hash::{from_hex, hmac_sha256, sha256, sha256_hex, to_hex};
-use crate::py::obj::{Dict, V};
+use crate::py::obj::{str_list, Dict, V};
 use crate::py::proc::{Cmd as Proc, Out};
 use crate::py::{json, path, signal, R};
 
@@ -51,7 +52,8 @@ pub fn team_id(root: &str) -> Option<String> {
 }
 
 /// 邀请链接里的：服务器的地址、证书公钥的指纹（没有是照证书机构验）、根公钥、那串随机数、Team 的名字、什么时候过期（给人看的）、
-/// 管理员给这台设备起的名字（3.5.3-beta.7 起；没有是空的：加入时没写 --name 就用它，旧版本不认得也不要紧）
+/// 管理员给这台设备起的名字（3.5.3-beta.7 起；没有是空的：加入时没写 --name 就用它，旧版本不认得也不要紧）、服务器别的地址（入口，
+/// 链接里的 a；没有是空的：连不上服务器的设备经它们加入，旧版本不认得、只连服务器自己的地址）
 #[derive(Clone, Debug, PartialEq)]
 pub struct Invite {
     pub url: String,
@@ -61,6 +63,7 @@ pub struct Invite {
     pub name: String,
     pub exp: Option<i64>,
     pub device: String,
+    pub alt: Vec<String>,
 }
 
 /// Team 的名字：1～64 个字符，没有控制字符，前后没有空白
@@ -78,6 +81,9 @@ pub fn invite_encode(i: &Invite) -> String {
     }
     if !i.device.is_empty() {
         doc.set("d", i.device.as_str());
+    }
+    if !i.alt.is_empty() {
+        doc.set("a", str_list(&i.alt));
     }
     let raw = json::dumps(&V::Dict(doc), json::Fmt::new().utf8().compact());
     let head = format!("{LINK_PREFIX}{}", urlsafe_b64encode(raw.as_bytes()).trim_end_matches('='));
@@ -133,8 +139,11 @@ pub fn invite_decode(raw: &str) -> Result<Invite, String> {
     match (why, root) {
         ("", Some(root)) => {
             let exp = doc.get("e").and_then(|e| e.as_int()).filter(|e| *e > 0);
-            // 设备的名字不对不算链接不对：加入时不用它就是了（照主机名）
-            Ok(Invite { url, pins, root, secret: s("k"), name: s("n"), exp, device: s("d") })
+            // 设备的名字不对不算链接不对：加入时不用它就是了（照主机名）；别的地址（入口）也一样：写法不对就只连服务器自己的。
+            // 没有指纹的服务器（照证书机构验的）没有入口
+            let alt: Vec<String> = doc.list("a").map(|a| a.items().iter().map(|x| x.py_str()).collect()).unwrap_or_default();
+            let alt = if alt_ok(&alt) && !pins.is_empty() { alt } else { Vec::new() };
+            Ok(Invite { url, pins, root, secret: s("k"), name: s("n"), exp, device: s("d"), alt })
         }
         (why, _) => {
             let why = if why.is_empty() { "根公钥不对" } else { why };
@@ -430,7 +439,7 @@ pub fn astate_open(keys: &Keys, tid: &str, rev: i64, ct: &V) -> Option<Dict> {
 }
 
 /// 配置的明文哪里不对（管理员发布前、设备用之前都查；不认得的项不管：以后加的旧版本照样用）：
-/// {"v": 1, "at", "name", "salt", "server": {"u", "p"}, "accounts": {工具: {邮箱: 节点}}, "aliases": {邮箱: 别名},
+/// {"v": 1, "at", "name", "salt", "server": {"u", "p", "alt"?: [别的地址…]}, "accounts": {工具: {邮箱: 节点}}, "aliases": {邮箱: 别名},
 /// "tool_aliases": {工具: {邮箱: 别名}}（3.5.3-beta.6 起；设备有它时照它，aliases 给旧版本用）, "alias_lock": true（3.5.3-beta.7 起，
 /// 管理员锁定了别名：设备上不能自己改，改过的换回来；没锁定时没有这一项）, "install_node", "nodes": {"group", "proxies"} | null,
 /// "mail_forwarders": [域名…]（Team 给的每个账号都信任的转发中转：设了、这台设备又拿到了账号才有这一项；以前的版本不认它）,
@@ -462,9 +471,15 @@ pub fn doc_problems(doc: &Dict) -> Vec<String> {
     }
     let server_ok = doc.dict("server").is_some_and(|s| {
         let pins = s.list("p").map(|p| p.items()).unwrap_or_default();
+        // alt：服务器别的地址（入口；没有时没有这一项，以前的版本不认它：只连服务器自己的地址）
+        let alt_fine = s.get("alt").is_none_or(|a| {
+            a.as_list()
+                .is_some_and(|l| l.strs().len() == l.len() && alt_ok(&l.strs().iter().map(|u| u.to_string()).collect::<Vec<_>>()))
+        });
         s.str("u").is_some_and(|u| url_ok(&u))
             && pins.len() <= 4
             && pins.iter().all(|p| p.as_str().is_some_and(|p| PRESENCE_PIN_RE.fullmatch(p).is_some()))
+            && alt_fine
     });
     if !server_ok {
         out.push("server 不对".into());
@@ -606,6 +621,7 @@ mod tests {
             name: "测试组".into(),
             exp: Some(1_800_000_000),
             device: String::new(),
+            alt: Vec::new(),
         }
     }
 
@@ -630,6 +646,18 @@ mod tests {
         let named = Invite { device: "小王的 MacBook".into(), ..invite() };
         assert_eq!(invite_encode(&named), LINK_D);
         assert_eq!(invite_decode(LINK_D), Ok(named));
+        // 带着服务器别的地址（a，入口）：没有时不写这一项，上面的链接照旧；旧版本只是不认得它（只连服务器自己的地址）
+        let alt = vec!["https://192.0.2.11:18445".to_string(), "https://b.example.com:18445".to_string()];
+        let entered = Invite { alt: alt.clone(), ..invite() };
+        let link = invite_encode(&entered);
+        assert_eq!(invite_decode(&link), Ok(entered));
+        // 写法不对的、没有指纹的服务器（照证书机构验的）带着的：不算链接不对，只是不用它们
+        let odd = Invite { alt: vec!["http://192.0.2.11:1".into()], ..invite() };
+        assert_eq!(invite_decode(&invite_encode(&odd)), Ok(invite()));
+        let twice = Invite { alt: vec![alt[0].clone(), alt[0].clone()], ..invite() };
+        assert_eq!(invite_decode(&invite_encode(&twice)), Ok(invite()));
+        let unpinned = Invite { pins: vec![], alt, ..invite() };
+        assert_eq!(invite_decode(&invite_encode(&unpinned)), Ok(Invite { pins: vec![], ..invite() }));
         for bad in ["", "cca-team1.", "cca-team1.abc", &LINK[..LINK.len() - 1], &LINK.replacen("eyJ1", "eyJ2", 1)] {
             assert!(invite_decode(bad).is_err(), "{bad}");
         }
@@ -707,6 +735,14 @@ mod tests {
         assert_eq!(with("v", V::Int(2)), 1);
         assert_eq!(with("salt", V::from("xyz")), 1);
         assert_eq!(with("server", V::Dict(dict! { "u" => "http://192.0.2.10:1" })), 1);
+        // 服务器别的地址（入口）：没有、空的、几个 https://地址:端口 都行；不是列表、写法不对、重复的不行
+        let server = |alt: V| V::Dict(dict! { "u" => "https://192.0.2.10:18445", "p" => crate::list![], "alt" => alt });
+        assert_eq!(with("server", server(V::from(crate::list![]))), 0);
+        assert_eq!(with("server", server(V::from(crate::list!["https://192.0.2.11:18445", "https://b.example.com:18445"]))), 0);
+        assert_eq!(with("server", server(V::from("https://192.0.2.11:18445"))), 1);
+        assert_eq!(with("server", server(V::from(crate::list!["https://192.0.2.11"]))), 1);
+        assert_eq!(with("server", server(V::from(crate::list![1]))), 1);
+        assert_eq!(with("server", server(V::from(crate::list!["https://192.0.2.11:18445", "https://192.0.2.11:18445"]))), 1);
         assert_eq!(with("accounts", V::Dict(dict! { "nope" => dict! {} })), 1);
         assert_eq!(with("accounts", V::Dict(dict! { "claude" => dict! { "Alice@Example.com" => "US-A" } })), 1);
         assert_eq!(with("accounts", V::Dict(dict! { "codex" => dict! { "bob@example.com" => "" } })), 1);

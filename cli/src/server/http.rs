@@ -83,11 +83,19 @@ pub struct DeadlineStream {
     per_op: Duration,
     /// 套接字改成不阻塞的了：读写不设超时，WouldBlock 原样交回去
     raw: bool,
+    /// 交到这里以前别人已经从这条连接上读到的字节（入口转来的连接：数据端口的那条线程读到的 TLS 握手的开头）：先读它们
+    early: Vec<u8>,
 }
 
 impl DeadlineStream {
     pub fn new(sock: TcpStream, deadline: Option<Instant>, per_op: Duration) -> DeadlineStream {
-        DeadlineStream { sock, deadline, per_op, raw: false }
+        DeadlineStream { sock, deadline, per_op, raw: false, early: Vec::new() }
+    }
+
+    /// 这条连接上已经读到的字节：读的时候先给它们
+    pub fn with_early(mut self, early: Vec<u8>) -> DeadlineStream {
+        self.early = early;
+        self
     }
 
     /// 一次读写最多等多久（握手完了从 5 秒换成 15 秒）
@@ -116,6 +124,13 @@ impl DeadlineStream {
 
 impl Read for DeadlineStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if !self.early.is_empty() && !buf.is_empty() {
+            let n = buf.len().min(self.early.len());
+            for (to, from) in buf.iter_mut().zip(self.early.drain(..n)) {
+                *to = from;
+            }
+            return Ok(n);
+        }
         if self.raw {
             return self.sock.read(buf);
         }

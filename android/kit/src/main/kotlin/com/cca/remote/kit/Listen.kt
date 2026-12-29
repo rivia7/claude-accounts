@@ -44,10 +44,13 @@ class ListenedNote(val pid: String, val id: String, val blob: Map<String, Any?>,
  * 已经不是直推的了：重新连之前先 push_listen，它会说 no_direct）、error
  */
 class Listener(
-    host: String,
-    port: Int,
-    tid: String,
-    tkey: ByteArray,
+    /**
+     * 服务器有别的地址（入口，Route.kt）时照这个先后一个个试（和 Link 一样）：连不上的、对面不是中转的换下一个——票据这时还没用掉；
+     * 中转回了话的就是结果
+     */
+    targets: List<Link.Target>,
+    private val tid: String,
+    private val tkey: ByteArray,
     /** 隔多久说一声（秒；push_listen 回的 ping）：App 的前台服务照它定闹钟（手机睡着时连接自己的定时器不走） */
     val ping: Double,
     private val queue: SerialQueue,
@@ -56,7 +59,22 @@ class Listener(
     private val pongWait: Double = PONG_WAIT,
     /** 连上以后多久等不到服务器回话算连不上（秒） */
     private val answerWait: Double = ANSWER_WAIT,
+    /** 走哪个地址有结果了：告诉记先后的那一份（good：通了的那个；failed：连不上的那几个）。只说一次 */
+    private var routed: ((good: String?, failed: List<String>) -> Unit)? = null,
 ) {
+    /** 只有一个地址的 */
+    constructor(
+        host: String,
+        port: Int,
+        tid: String,
+        tkey: ByteArray,
+        ping: Double,
+        queue: SerialQueue,
+        events: Events,
+        pongWait: Double = PONG_WAIT,
+        answerWait: Double = ANSWER_WAIT,
+    ) : this(listOf(Link.Target(host, port)), tid, tkey, ping, queue, events, pongWait, answerWait)
+
     class Events(
         /** 进来了：服务器的信箱里有几条（接着一条条发过来） */
         val open: (Int) -> Unit = {},
@@ -65,9 +83,21 @@ class Listener(
         val close: (String) -> Unit = {},
     )
 
-    private val stream = TCPStream(host, port, queue)
-    private val line: String
-    private val expect: String
+    private val targets: List<Link.Target> = targets.ifEmpty { listOf(Link.Target("", 1)) }
+
+    /** 正在试第几个地址、从什么时候开始连的（单调时钟）、连不上的那几个 */
+    private var at = 0
+    private var began = 0.0
+    private val missed = ArrayList<String>()
+
+    /** 现在这个地址连上了（开场白发出去了） */
+    private var ready = false
+
+    /** 现在这个地址连了多久：到 Link.dialWait 还没连上就换下一个 */
+    private var knock: Future<*>? = null
+    private var stream = TCPStream(this.targets[0].host, this.targets[0].port, queue)
+    private var line: String
+    private var expect: String
     private var open = false
     private var done = false
     private var started = false
@@ -91,12 +121,70 @@ class Listener(
         queue.async {
             if (started || done) return@async
             started = true
-            stream.onReady = { stream.send(utf8(line)) }
-            stream.onData = { b -> guarded { feed(b) } }
-            stream.onClose = { finish(if (open) "lost" else "unreachable") }
-            stream.start()
-            timer = queue.after(answerWait) { finish("unreachable") }
+            began = monotonic()
+            dial()
+            // 服务器马上就回话（不用等谁连上来）：连上了却等不到的，这个地址也算没通
+            timer = queue.after(answerWait) {
+                if (!open) settle(false)
+                finish("unreachable")
+            }
         }
+    }
+
+    /** 连现在这个地址（在 queue 上） */
+    private fun dial() {
+        val s = stream
+        ready = false
+        s.onReady = {
+            if (stream === s) {
+                ready = true
+                knock?.cancel(false)
+                knock = null
+                s.send(utf8(line))
+            }
+        }
+        s.onData = { b -> if (stream === s) guarded { feed(b) } }
+        s.onClose = {
+            // 还没等到服务器回话就断了（连不上、入口转不到服务器）：票据还没用掉，换下一个地址
+            if (stream === s && !(!open && next())) {
+                if (!open) settle(false)
+                finish(if (open) "lost" else "unreachable")
+            }
+        }
+        s.start()
+        if (at + 1 < targets.size) {
+            knock = queue.after(Link.dialWait) { if (stream === s && !ready && !open) next() }
+        }
+    }
+
+    /** 现在这个地址没通：换下一个再试（在 queue 上）。没有下一个了、试得太久了是 false */
+    private fun next(): Boolean {
+        if (done || open || at + 1 >= targets.size || monotonic() - began > Link.dialBudget) return false
+        missed.add(targets[at].url)
+        knock?.cancel(false)
+        knock = null
+        val old = stream
+        old.onReady = null
+        old.onData = null
+        old.onClose = null
+        old.close()
+        at += 1
+        buf.drop(buf.size)
+        // 开场白重新算（里面有随机数）：每个地址说一句新的
+        val (l, e) = relayLine(tid, tkey, role = "listen")
+        line = l
+        expect = e
+        stream = TCPStream(targets[at].host, targets[at].port, queue)
+        dial()
+        return true
+    }
+
+    /** 走哪个地址有结果了（在 queue 上，只说一次）：ok 是现在这个地址通了（中转回了话），不然它也算连不上的 */
+    private fun settle(ok: Boolean) {
+        val f = routed ?: return
+        routed = null
+        if (targets.size <= 1) return
+        f(if (ok) targets[at].url else null, if (ok) missed.toList() else missed + targets[at].url)
     }
 
     private class Failed(val why: String) : Exception(why)
@@ -118,13 +206,28 @@ class Listener(
         if (!open) {
             val nl = buf.indexOf(10)
             if (nl < 0) {
-                if (buf.size > 200) throw Failed("error")
+                if (buf.size > 200) {
+                    // 不是中转说的话：这个地址没到中转
+                    if (next()) return
+                    settle(false)
+                    throw Failed("error")
+                }
                 return
             }
             val got = trimSpaces(String(buf.copy(0, nl), Charsets.UTF_8))
             buf.drop(nl + 1)
-            // 服务器只会说这几个词；别的不原样往外传
-            if (got != expect) throw Failed(if (got.startsWith("CCA-RELAY/1 ERR ")) "ticket" else "error")
+            if (got != expect) {
+                if (got.startsWith("CCA-RELAY/1 ERR ")) {
+                    // 中转回了话（票据不对、过期了）：这条路是通的，这就是结果。它只会说这几个词；别的不原样往外传
+                    settle(true)
+                    throw Failed("ticket")
+                }
+                // 入口说的（CCA-ENTRY/1 ERR …）、别的程序：没到中转，票据还没用掉——换下一个地址
+                if (next()) return
+                settle(false)
+                throw Failed("error")
+            }
+            settle(true)
             open = true
             timer?.cancel(false)
             timer = null
@@ -200,6 +303,11 @@ class Listener(
         done = true
         timer?.cancel(false)
         beat?.cancel(false)
+        knock?.cancel(false)
+        // 还没有结果就收了（自己关的）：连不上的那几个照样记下
+        val told = routed
+        routed = null
+        if (told != null && missed.isNotEmpty()) told(null, missed.toList())
         stream.onClose = null
         // 刚交给连接的（ACK、BYE）先发出去再断：关得太快服务器收不到
         val s = stream

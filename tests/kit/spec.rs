@@ -1,5 +1,5 @@
 //! 照 server/README.md 独立实现的那一头（原来的 tests/spec_wire.py）：密钥派生、封装的密文、配对码和配对的消息、会话通道、
-//! Team 的邀请链接和配置、带签名的请求。测试拿它扮演别的设备和管理员；不看、不用辅助程序里对应的代码，两边对得上才算对。
+//! 入口说的那一行、Team 的邀请链接和配置、带签名的请求。测试拿它扮演别的设备和管理员；不看、不用辅助程序里对应的代码，两边对得上才算对。
 //!
 //! 函数名、参数的先后都照原来的 Python（Python 里有默认值的参数这里要写出来：标签写 [`COST`] 这样的常量）。几处写法不一样：
 //! - 随机的那几样（nonce、握手的随机数、cn）另有一个 `_with` 的写法把它交进来：对照数据（tests/vectors/spec_wire.json）靠它逐字节比
@@ -597,6 +597,65 @@ pub fn relay_line_with(role: &str, ident: &str, key: &[u8], cn: &str) -> (Vec<u8
     let mac = b64url_nopad(&h(key, format!("{lead}{ident}{cn}").as_bytes()));
     let back = b64url_nopad(&h(key, format!("s{ident}{cn}").as_bytes()));
     (format!("CCA-RELAY/1 {role} {ident} {cn} {mac}\n").into_bytes(), format!("CCA-RELAY/1 OK {back}\n").into_bytes())
+}
+
+// ---------------------------------------------------------------- 入口（server/README.md「入口」）
+
+/// 入口的那一行签的那一段开头的标签
+pub const ENTRY: &str = "cca-entry-v1";
+
+/// 入口的编号：公钥（Ed25519，32 个字节）的 SHA-256 的前 16 个十六进制字符。public 是登记到服务器上的写法：那 32 个字节的 base64
+pub fn entry_id(public: &str) -> String {
+    sha256_hex(&unb64(public))[..16].to_string()
+}
+
+/// 入口的那一行签的那一段：标签、Team 的编号、种类、入口的编号、设备的地址、时间、随机数，各项之间一个空格
+pub fn entry_signed(team: &str, kind: &str, eid: &str, ip: &str, ts: &str, nonce: &str) -> Vec<u8> {
+    format!("{ENTRY} {team} {kind} {eid} {ip} {ts} {nonce}").into_bytes()
+}
+
+/// 测试扮演入口时手里的那把密钥（Ed25519）
+pub struct EntryKey(ring::signature::Ed25519KeyPair);
+
+impl EntryKey {
+    /// 新的一把
+    pub fn new() -> EntryKey {
+        let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(&random(32));
+        EntryKey(pair.unwrap_or_else(|e| panic!("造不出 Ed25519 的密钥：{e}")))
+    }
+
+    /// 公钥：32 个字节的 base64（登记到服务器上的就是它）
+    pub fn public(&self) -> String {
+        use ring::signature::KeyPair;
+        b64(self.0.public_key().as_ref())
+    }
+
+    /// 入口的编号
+    pub fn id(&self) -> String {
+        entry_id(&self.public())
+    }
+
+    /// 入口对数据端口说的那一行（带结尾的换行）：种类 kind（pipe、ping）、设备的地址 ip、时间 ts（秒）、随机数 nonce（16 个十六进制
+    /// 字符）；签名是 base64（`-`、`_` 的那一种，不带 `=`）。team 是签给哪个 Team 的
+    pub fn line(&self, team: &str, kind: &str, ip: &str, ts: i64, nonce: &str) -> Vec<u8> {
+        let eid = self.id();
+        let sig = self.0.sign(&entry_signed(team, kind, &eid, ip, &ts.to_string(), nonce));
+        format!("CCA-ENTRY/1 {kind} {eid} {ip} {ts} {nonce} {}\n", b64url_nopad(sig.as_ref())).into_bytes()
+    }
+}
+
+/// 读入口说的那一行（不带结尾的换行），照登记的公钥验：对了是 (种类, 设备的地址, 时间, 随机数)；样子不对、不是这把公钥给这个 Team
+/// 签的是 None
+pub fn entry_open(line: &str, team: &str, public: &str) -> Option<(String, String, i64, String)> {
+    let words: Vec<&str> = line.split(' ').collect();
+    let [lead, kind, eid, ip, ts, nonce, sig] = words.as_slice() else { return None };
+    if *lead != "CCA-ENTRY/1" || !matches!(*kind, "pipe" | "ping") || *eid != entry_id(public) {
+        return None;
+    }
+    let sig = b64url_nopad_decode(sig).ok()?;
+    let key = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, unb64(public));
+    key.verify(&entry_signed(team, kind, eid, ip, ts, nonce), &sig).ok()?;
+    Some((kind.to_string(), ip.to_string(), ts.parse().ok()?, nonce.to_string()))
 }
 
 // ---------------------------------------------------------------- Team（server/README.md「Team 的同步服务器」）

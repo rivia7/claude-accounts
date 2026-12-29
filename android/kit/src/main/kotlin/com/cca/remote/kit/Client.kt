@@ -131,6 +131,9 @@ class RemoteClient(
     /** 直接连没成的电脑（配对编号 → 什么时候，单调时钟）：Lan.skipAfterMiss 里不再试 */
     private val lanMissed = HashMap<String, Double>()
 
+    /** 各台服务器的入口和记着的先后（服务器的地址 → 存着的那一份，Route.kt）：读过一次就留在这里 */
+    private val nets = HashMap<String, ServerNet>()
+
     /**
      * Android 才有的（Swift 没有）：这台手机让不让 App 连局域网里的地址。Android 17 起要用户同意本地网络的权限（ACCESS_LOCAL_NETWORK），
      * 没同意的连局域网里的地址等满了才放弃：App 设成看权限，没同意时不直接连、照旧经服务器。ccaguest、Android 16 以前总是让
@@ -148,6 +151,8 @@ class RemoteClient(
 
     private fun pKey(pid: String): String = "p $pid"
 
+    private fun netKey(s: ServerRef): String = "net " + s.url
+
     /** 这台设备在这台服务器上的身份：第一次用时生成。每台服务器一把（几台服务器之间认不出是同一台手机） */
     fun identity(server: ServerRef): Identity {
         store.secret(idKey(server))?.let { raw -> Identity.of(raw)?.let { return it } }
@@ -159,7 +164,96 @@ class RemoteClient(
     fun requester(server: ServerRef): Requester =
         synchronized(lock) {
             requesters[server.url]?.takeIf { it.server == server }
-                ?: Requester(server, identity(server)).also { requesters[server.url] = it }
+                ?: Requester(
+                    server,
+                    identity(server),
+                    Requester.Book(
+                        order = { routeOrder(server, RouteLane.Api) },
+                        settle = { good, failed -> routeSettle(server, RouteLane.Api, good, failed) },
+                    ),
+                ).also { requesters[server.url] = it }
+        }
+
+    // ---- 入口（Route.kt）
+
+    /** 这台服务器记着的那一份（在 lock 里调） */
+    private fun netLocked(s: ServerRef): ServerNet = nets.getOrPut(s.url) { ServerNet.of(store.secret(netKey(s))) }
+
+    /** 存下（在 lock 里调）：什么都没记的不留。存不成不算错（只是下次再试一遍） */
+    private fun saveLocked(s: ServerRef, net: ServerNet) {
+        nets[s.url] = net
+        bestEffort { store.setSecret(netKey(s), if (net.isEmpty) null else net.data) }
+    }
+
+    /** 这台服务器的几个地址（在 lock 里调）：第一个是它自己的；没有指纹的（照证书机构验的）没有入口 */
+    private fun urlsLocked(s: ServerRef): List<String> =
+        if (s.pins.isEmpty()) listOf(s.url) else listOf(s.url) + netLocked(s).alt.filter { it != s.url }
+
+    /** 这一次照什么先后试 */
+    fun routeOrder(s: ServerRef, lane: RouteLane): List<String> =
+        synchronized(lock) {
+            val urls = urlsLocked(s)
+            if (urls.size > 1) Routes.order(urls, netLocked(s)[lane], nowEpoch().toLong()) else urls
+        }
+
+    /** 试完了：good 是通了的那个（没有是 null），failed 是连不上的那几个。变了才存 */
+    fun routeSettle(s: ServerRef, lane: RouteLane, good: String?, failed: List<String>) {
+        synchronized(lock) {
+            val urls = urlsLocked(s)
+            if (urls.size > 1) {
+                val net = netLocked(s)
+                Routes.settled(urls, net[lane], good, failed, nowEpoch().toLong())?.let { saveLocked(s, net.with(lane, it)) }
+            }
+        }
+    }
+
+    /**
+     * 这台服务器的入口换成这一份（https://主机:端口）。merge：二维码里的（可能放不下整份）排在前面、手里原来的接在后面；
+     * 不是 merge 的（电脑放上来的 Team 状态里的整份）就照它。没变不存
+     */
+    fun setEntries(s: ServerRef, urls: List<String>, merge: Boolean = false) {
+        if (s.pins.isEmpty()) return
+        synchronized(lock) {
+            val net = netLocked(s)
+            val alt = ArrayList<String>()
+            for (u in urls + (if (merge) net.alt else emptyList())) {
+                if (u != s.url && u !in alt && alt.size < Routes.altMax) alt.add(u)
+            }
+            // 一个入口都没有了：记着的先后也不留
+            if (alt != net.alt) saveLocked(s, if (alt.isEmpty()) ServerNet() else net.copy(alt = alt))
+        }
+    }
+
+    /** 这台手机到这台服务器现在怎么走：有哪些入口，请求、远程会话的连接各经哪个（设置页里说；直接连的是 null） */
+    fun paths(server: ServerRef): ServerPaths =
+        synchronized(lock) {
+            val net = netLocked(server)
+            val alt = if (server.pins.isEmpty()) emptyList() else net.alt.filter { it != server.url }
+            val api = net.api.url.takeIf { it in alt }?.let { Routes.entryText(it) }
+            val relay = net.relay.url.takeIf { it in alt }?.let { Routes.entryText(it) }
+            ServerPaths(alt.map { Routes.entryText(it) }, api, relay)
+        }
+
+    /** 这台服务器上一个配对都没有了：入口、记着的先后不留 */
+    private fun forgetNet(s: ServerRef) {
+        if (peers().any { it.server.url == s.url }) return
+        synchronized(lock) {
+            nets.remove(s.url)
+            bestEffort { store.setSecret(netKey(s), null) }
+        }
+    }
+
+    /**
+     * 数据端口的几个地址，照记着的先后（Link、Listener 一个个试）。服务器自己的地址：数据端口是票据里说的；入口只有一个端口，
+     * 接口和数据都走它
+     */
+    private fun targets(server: ServerRef, port: Int): List<Link.Target> =
+        routeOrder(server, RouteLane.Relay).mapNotNull { u ->
+            if (u == server.url) {
+                Link.Target(server.host, port, u)
+            } else {
+                Routes.hostPort(u)?.let { Link.Target(it.first, it.second, u) }
+            }
         }
 
     fun peers(): List<Peer> {
@@ -240,13 +334,34 @@ class RemoteClient(
         val tkey = (t["tkey"] as? String)?.let { unb64(it) }?.takeIf { it.size == 32 } ?: throw RemoteFailure("error")
         val port = jsonInt(t["port"])?.takeIf { it in 1..65535 } ?: throw RemoteFailure("error")
         val ping = jsonInt(t["ping"])?.takeIf { it in Listener.PING_RANGE } ?: Listener.PING_DEFAULT
-        return Listener(server.host, port.toInt(), tid, tkey, ping.toDouble(), queue, events)
+        // 服务器有入口时照记着的先后一个个试（和 link 一样），试完记一笔
+        return Listener(
+            targets(server, port.toInt()), tid, tkey, ping.toDouble(), queue, events,
+            routed = { good, failed -> routeSettle(server, RouteLane.Relay, good, failed) },
+        )
     }
 
     // ---- 配对
 
     /** 扫到的二维码（或者粘贴的链接）里的配对码：和那台机器配对。回配对表里新的那一项。没成抛 RemoteFailure */
     fun pair(invite: PairInvite, progress: (PairStep) -> Unit = {}): Peer {
+        // 二维码里的入口先记下：这台手机连不上服务器自己的地址时，配对的请求就经它们走
+        setEntries(invite.server, invite.entries, merge = true)
+        try {
+            return pairing(invite, progress)
+        } catch (e: Exception) {
+            // 没配成：这台服务器上一个配对都没有的话，入口也不留。被取消的（线程中断了）也要删：先清掉中断，删完再还原
+            val interrupted = Thread.interrupted()
+            try {
+                bestEffort { forgetNet(invite.server) }
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt()
+            }
+            throw e
+        }
+    }
+
+    private fun pairing(invite: PairInvite, progress: (PairStep) -> Unit): Peer {
         val req = requester(invite.server)
         val me = req.identity
         progress(PairStep.Deriving)
@@ -352,6 +467,7 @@ class RemoteClient(
         } catch (e: Exception) {
             // 同上
         }
+        bestEffort { forgetNet(peer.server) }
         return told
     }
 
@@ -385,7 +501,7 @@ class RemoteClient(
         val served = jsonObject(j["status"]) != null
         val status = jsonObject(j["status"]) ?: emptyMap()
         val now = nowEpoch()
-        return ps.map { peer ->
+        val listed = ps.map { peer ->
             val gone = !known.containsKey(peer.pid)
             val p = store.secret(pKey(peer.pid))
                 ?: return@map PeerListing(peer, gone, emptyList(), RemoteFailure("no_key"), statusServed = served)
@@ -417,6 +533,13 @@ class RemoteClient(
             val st = if (gone) null else statusOf(peer.pid, p, status[peer.pid], now)
             PeerListing(peer, gone, sessions, null, st, served, launcher)
         }
+        // 这台服务器的入口：照各台电脑放上来的 Team 状态里配置最新的那一份（一样新的照配对表的先后）；都没说的（旧版的 cca）留着手里的
+        var newest: HostTeam? = null
+        for (t in listed.mapNotNull { it.status?.team }) {
+            if (t.entries != null && t.seq > (newest?.seq ?: -1L)) newest = t
+        }
+        newest?.entries?.let { setEntries(server, Routes.entryURLs(it, server.url)) }
+        return listed
     }
 
     /**
@@ -464,7 +587,12 @@ class RemoteClient(
         val tkey = (t["tkey"] as? String)?.let { unb64(it) }?.takeIf { it.size == 32 } ?: throw RemoteFailure("error")
         val port = jsonInt(t["port"])?.takeIf { it in 1..65535 } ?: throw RemoteFailure("error")
         val channel = Channel.create(p, peer.pid, sid, peer.fp, req.identity.fp) ?: throw RemoteFailure("error")
-        val link = Link(peer.server.host, port.toInt(), Link.Route.Relay(tid, tkey), channel, cols, rows, readOnly, first, queue, events)
+        // 服务器有入口时照记着的先后一个个试（Link），试完记一笔
+        val server = peer.server
+        val link = Link(
+            targets(server, port.toInt()), Link.Route.Relay(tid, tkey), channel, cols, rows, readOnly, first, queue, events,
+            routed = { good, failed -> routeSettle(server, RouteLane.Relay, good, failed) },
+        )
         link.start()
         return link
     }

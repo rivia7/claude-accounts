@@ -961,6 +961,13 @@ class HostTeam private constructor(
     val update: String?,
     /** 浏览器服务是哪一档、给几个账号启用了（cca 4.1.0 起）；没激活、旧版的宿主是 null */
     val plan: HostBrowserPlan?,
+    /**
+     * 这台服务器的入口（主机:端口；管理员还没加过是空的）：这台手机连不上服务器自己的地址时经它们走（Route.kt）。
+     * 这个 Team 用不了入口、旧版的宿主是 null
+     */
+    val entries: List<String>?,
+    /** 那台电脑现在经哪个入口连服务器（主机:端口）；直接连的是 null */
+    val via: String?,
 ) {
     /**
      * 能管理这个 Team：建 Team 的那台（role 是 admin）和别的管理员（role 是 member、coadmin 是 true：建 Team 的那台给的），
@@ -980,17 +987,27 @@ class HostTeam private constructor(
     override fun equals(other: Any?): Boolean =
         other is HostTeam && name == other.name && role == other.role && coadmin == other.coadmin && state == other.state &&
             error == other.error && seq == other.seq && accounts == other.accounts && device == other.device && host == other.host &&
-            joinedEpoch == other.joinedEpoch && update == other.update && plan == other.plan
+            joinedEpoch == other.joinedEpoch && update == other.update && plan == other.plan && entries == other.entries && via == other.via
 
-    override fun hashCode(): Int = listOf(name, role, coadmin, state, error, seq, accounts, device, host, update, plan).hashCode()
+    override fun hashCode(): Int = listOf(name, role, coadmin, state, error, seq, accounts, device, host, update, plan, entries, via).hashCode()
 
     override fun toString(): String =
         "HostTeam(name=$name, role=$role, coadmin=$coadmin, state=$state, error=$error, seq=$seq, accounts=$accounts, device=$device, " +
-            "host=$host, joinedEpoch=$joinedEpoch, update=$update, plan=$plan)"
+            "host=$host, joinedEpoch=$joinedEpoch, update=$update, plan=$plan, entries=$entries, via=$via)"
 
     companion object {
         fun fromJson(x: Any?): HostTeam? {
             val j = jsonObject(x) ?: return null
+            // 入口：清理过、不重复、最多 Routes.altMax 个；via 不在里面的不算。没有 entries 这一项的两样都没有
+            val entries = jsonArray(j["entries"])?.let { l ->
+                val out = ArrayList<String>()
+                for (e in l) {
+                    val s = clean(e, Routes.entryMax)
+                    if (s.isNotEmpty() && s !in out && out.size < Routes.altMax) out.add(s)
+                }
+                out
+            }
+            val via = entries?.let { all -> clean(j["via"], Routes.entryMax).takeIf { it in all } }
             return HostTeam(
                 name = clean(j["name"], 64),
                 role = clean(j["role"], 16),
@@ -1004,6 +1021,8 @@ class HostTeam private constructor(
                 joinedEpoch = finiteNumber(j["joined"]),
                 update = if (j["update"] is String) clean(j["update"], 160) else null,
                 plan = HostBrowserPlan.fromJson(j["plan"]),
+                entries = entries,
+                via = via,
             )
         }
     }

@@ -32,8 +32,9 @@
 //! - unit 的 ExecStart 里 `/` 开头的词（连同第一个：要运行的程序）都接到 root/ 后面；compose 的 command 里每一个词（连同第一个）
 //!   照 volumes 换成服务器上的路径。所以起的就是安装脚本解出来、核对过、换上去的那个文件。测试里它是这台机器上的辅助程序：生成
 //!   安装脚本时用 CCA_HUB_CORE_X86_64、CCA_HUB_CORE_AARCH64 指的（真的 Linux 的那两份在 Mac 上运行不了）
-//! - 第二个词是 team-server：同步服务器，照样运行；是 team-acme：证书助手，换成 `cca-test acme-stub 参数…`（先看那个程序在、
-//!   能运行）。别的都起不了、算失败：以前的版本写的 `python3 -I …/cca-presence.py` 也一样，这台假服务器上没有 Python
+//! - 第二个词是 team-server（同步服务器）、team-entry（Team 的入口：安装脚本的 --entry-to）：照样运行；是 team-acme：证书助手，
+//!   换成 `cca-test acme-stub 参数…`（先看那个程序在、能运行）。别的都起不了、算失败：以前的版本写的
+//!   `python3 -I …/cca-presence.py` 也一样，这台假服务器上没有 Python
 //! - Docker 的容器用的镜像只能是安装脚本在本机建的那个空镜像（[`RUNTIME`]，和 server/hub-install.sh 的 RIMG 是约定）：
 //!   `docker import - 名字` 读走 stdin（得是安装脚本给的那个空的 tar）、记下名字；`image inspect` 只认建过的；compose up 时服务
 //!   写的不是它、它还没建，都起不来；`image rm` 在还有 compose 项目起着时不让删（真的 Docker 也是：有容器用着）
@@ -578,8 +579,8 @@ fn runnable(p: &str) -> bool {
     fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// 要起的命令（路径已经换成这台假服务器上的）：只认安装脚本放上去的 cca-core（见模块开头「起的是哪个程序」）。team-server 照样
-/// 运行；team-acme 换成假的证书助手，参数原样；别的不起
+/// 要起的命令（路径已经换成这台假服务器上的）：只认安装脚本放上去的 cca-core（见模块开头「起的是哪个程序」）。team-server、
+/// team-entry（Team 的入口）照样运行；team-acme 换成假的证书助手，参数原样；别的不起
 fn stage(svc: &str, argv: Vec<String>) -> Result<Vec<String>, Fail> {
     let cannot = |why: &str| format!("{svc}：{why}：{}", argv.join(" "));
     let Some(sub) = core_sub(&argv).map(str::to_string) else {
@@ -589,7 +590,8 @@ fn stage(svc: &str, argv: Vec<String>) -> Result<Vec<String>, Fail> {
         return Err(cannot("要运行的程序不在，或者不能运行"));
     }
     match sub.as_str() {
-        "team-server" => Ok(argv),
+        // 同步服务器、入口：照样运行
+        "team-server" | "team-entry" => Ok(argv),
         // 证书助手：不真的去找 Let's Encrypt，换成假的
         "team-acme" => Ok([vec![tool_path()?, "acme-stub".to_string()], argv[2..].to_vec()].concat()),
         _ => Err(cannot("cca-core 的这条子命令不是服务")),
@@ -975,8 +977,25 @@ fn compose_up(boxd: &Path, a: &[String], proj: &str, cwd: &Path) -> Result<(), F
                     "AssertionError: 证书助手（Docker）：--ca 要指着挂进容器的 CA 证书（app/ca.pem），文件要在：{joined}"
                 ));
             }
+        } else if core_sub(&argv) == Some("team-entry") {
+            // 入口：只有一个端口（容器里的 18445），转到 .env 里的 CCA_ENTRY_TO，密钥在挂进去的 data/ 里；根公钥经 environment 给
+            let to = argv.iter().position(|x| x == "--to").and_then(|i| argv.get(i + 1));
+            let key = argv.iter().position(|x| x == "--key").and_then(|i| argv.get(i + 1));
+            let data = vols.iter().find(|(c, _)| c == "/data").map(|(_, h)| format!("{h}/"));
+            let ok = ports.len() == 1
+                && port("18445")
+                && to.is_some_and(|to| Some(to) == env.get("CCA_ENTRY_TO"))
+                && key.is_some_and(|k| data.as_ref().is_some_and(|d| k.starts_with(d.as_str())))
+                && given.iter().any(|(k, _)| k == "CCA_TEAM_ROOT");
+            if !ok {
+                return Err(format!(
+                    "AssertionError: 入口：ports 里只有 18445，--to 是 .env 的 CCA_ENTRY_TO，--key 在挂进去的 data/ 里，environment 里有 CCA_TEAM_ROOT：{joined}"
+                ));
+            }
         } else {
-            return Err(format!("AssertionError: {svc} 的 command 不是 app/cca-core team-server / team-acme：{joined}"));
+            return Err(format!(
+                "AssertionError: {svc} 的 command 不是 app/cca-core team-server / team-entry / team-acme：{joined}"
+            ));
         }
         start_service(boxd, argv, &given, &svc)?;
     }

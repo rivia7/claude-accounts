@@ -79,6 +79,10 @@ private struct TeamBlock: View {
                     }
                 }
                 InfoRow(Text(Texts.teamSummary(team)), systemImage: "person.crop.circle") { EmptyView() }
+                if let entries = Texts.teamEntries(team) {
+                    // 入口（服务器之外的地址）：有几个、这台 Mac 现在经哪条路连服务器
+                    InfoRow(Text(entries), systemImage: "arrow.triangle.branch") { EmptyView() }
+                }
                 TeamBrowserRow(team: team)
             }
             if expanded {
@@ -119,6 +123,11 @@ private struct TeamBlock: View {
                     Button(model.teamUpgradeAvailable ? "升级、续费…" : "输入激活码…") { model.upgradeTeam(team) }
                 }
                 Button("浏览器服务各档对照") { model.browserPlansShown = team.id }
+                Divider()
+            }
+            if team.entries != nil, !team.isOwner {
+                // 这台 Mac 连不上服务器、手里的配置里又还没有入口时：填管理员告诉的入口地址（建 Team 的设备加入口时自己就记下了）
+                Button("手动添加入口地址…") { model.useTeamEntry(team) }
                 Divider()
             }
             Button(team.isOwner ? "删除这个 Team…" : "退出这个 Team…", role: .destructive) { model.leaveTeam(team) }
@@ -425,6 +434,11 @@ private struct TeamAdminSection: View {
                     if let ios = doc.iosLogin, !accounts.isEmpty {
                         Divider()
                         TeamIOSBlock(team: team, ios: ios, accounts: oncePerEmail(accounts))
+                    }
+                    // 入口（cca 给了 entries 时才有：旧版 cca、用不了入口的 Team 没有这一块）
+                    if let entries = doc.entries {
+                        Divider()
+                        TeamEntriesBlock(team: team, entries: entries, now: now)
                     }
                 } else if !loading, snap?.error == nil {
                     Text("尚未查询服务器").font(.callout).foregroundStyle(.secondary)
@@ -848,6 +862,79 @@ private struct TeamIOSBlock: View {
                  + "（新设备不用自己备），没带的用自己的；连不上的改用自己的浏览器登录。" + Texts.teamIOSProgram(host) + "还没更新的旧版本 cca 不认得这一项。")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// 入口（PROTOCOL 4.14「入口」）：服务器之外的地址——另一台机器上只转连接的小程序，连不上服务器、连得上它的设备经它同步配置、接远程会话。
+/// 一个入口一行：地址、在不在转连接（建 Team 的设备问得到）、这台 Mac 把它装在了哪台。建 Team 的设备能加、更新（这台 Mac 装的）、
+/// 去掉——都是提问会话，去掉由 cca 先问同意（对话框里的话是 cca 给的）
+private struct TeamEntriesBlock: View {
+    @Environment(AppModel.self) private var model
+    let team: TeamEntry
+    let entries: TeamEntries
+    let now: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text(entries.list.isEmpty ? "入口" : "入口（\(entries.list.count) 个）").font(.headline)
+                Spacer(minLength: 8)
+                if team.isOwner {
+                    SectionAction("添加入口…", systemImage: "plus") { model.addTeamEntry(team) }
+                        .disabled(model.flow != nil || model.teamBusy || entries.full)
+                        .help(entries.full ? "一个 Team 最多 \(entries.max) 个入口"
+                              : "经 SSH 在另一台 Linux 机器上安装一个入口并登记：它要连得上服务器，连不上服务器的设备要连得上它")
+                }
+            }
+            ForEach(entries.list) { e in
+                InfoRow(Text(Texts.teamEntryLine(e, now: now)), systemImage: Self.symbol(e), tint: Self.tint(e)) {
+                    if team.isOwner {
+                        if let target = e.target {
+                            RowAction("更新…", systemImage: "arrow.triangle.2.circlepath") { model.addTeamEntry(team, target: target) }
+                                .help(e.stale ? "服务器换过了：经 SSH 再安装一次，让它转到现在的服务器" : "经 SSH 把 \(target) 上的入口换成这一版 cca 带的")
+                        }
+                        RowAction("去掉…", systemImage: "minus.circle") { model.removeTeamEntry(team, host: e.host) }
+                            .help("服务器不再接受它转来的连接，各台设备同步后不再经它连接；这台 Mac 安装的会经 SSH 卸载（会先确认）")
+                    }
+                }
+                .disabled(model.teamBusy || model.flow != nil)
+            }
+            ForEach(entries.leftovers) { l in
+                InfoRow(Text(Texts.teamEntryLeftover(l)), systemImage: "exclamationmark.triangle", tint: .orange) {
+                    if team.isOwner {
+                        RowAction("卸载…", systemImage: "trash") { model.removeTeamEntry(team, host: l.host) }
+                            .help("经 SSH 卸载 \(l.target) 上留着的入口程序（会先确认）")
+                    }
+                }
+                .disabled(model.teamBusy || model.flow != nil)
+            }
+            ForEach(entries.notes, id: \.self) { n in
+                Label(n, systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(Texts.teamEntriesNote(owner: team.isOwner, empty: entries.list.isEmpty))
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    static func symbol(_ e: TeamEntryPoint) -> String {
+        if e.stale { return "exclamationmark.triangle" }
+        switch e.state {
+        case .ok: return "checkmark.circle"
+        case .quiet, .never: return "exclamationmark.triangle"
+        default: return "arrow.triangle.branch"
+        }
+    }
+
+    static func tint(_ e: TeamEntryPoint) -> Color? {
+        if e.stale { return .orange }
+        switch e.state {
+        case .ok: return .green
+        case .quiet, .never: return .orange
+        default: return nil
         }
     }
 }

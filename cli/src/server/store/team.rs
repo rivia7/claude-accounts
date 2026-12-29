@@ -7,6 +7,7 @@ use super::{bad, error, say, DocEntry, Inv, Machine, Store};
 use crate::dict;
 use crate::py::obj::{Dict, List, V};
 use crate::py::{hash, num, text, R};
+use crate::server::entry;
 use crate::server::omap::OMap;
 use crate::server::sshsig;
 use crate::server::wire::{self, Blob, DocIn, Enroll, Num};
@@ -295,6 +296,25 @@ impl Store {
         Ok((200, V::Dict(dict! { "v" => API, "ok" => true, "epoch" => epoch, "gen" => &self.gen })))
     }
 
+    /// 根密钥看、换入口的名单（entry.rs）：给了 list 就整份换成它（和存着的一样就不动）。回的是现在的名单：编号、公钥、名字
+    /// （各个入口最近一次连上来是什么时候不在这里：handler 从中转记着的那一份里补上 `seen`）
+    fn team_entries(&mut self, list: Option<Vec<wire::EntryKey>>) -> R<(u16, V)> {
+        if let Some(list) = list.filter(|list| *list != self.entries) {
+            self.entries = list;
+            if !self.team_keys.contains(&super::TeamKey::Entries) {
+                self.team_keys.push(super::TeamKey::Entries);
+            }
+            self.save()?;
+            say(format!("cca-presence: 入口的名单换了：现在 {} 个", self.entries.len()));
+        }
+        let rows = List::new();
+        for e in &self.entries {
+            let id = entry::key_bytes(&e.key).map(|key| entry::key_id(&key)).unwrap_or_default();
+            rows.push(dict! { "id" => id, "key" => &e.key, "name" => &e.name });
+        }
+        Ok((200, V::Dict(dict! { "v" => API, "ok" => true, "entries" => rows, "gen" => &self.gen })))
+    }
+
     /// 几位管理员共用的状态（密文，服务器不懂）：rev 是版本号（还没有是 0，ct 是 null）
     fn team_astate_get(&self) -> (u16, V) {
         let (rev, ct) = self.astate.as_ref().map_or((0, V::None), |(r, c)| (*r, c.to_v()));
@@ -406,6 +426,13 @@ impl Store {
                     None => Ok(bad()),
                 }
             }
+            "team_entries" => match j.get("entries") {
+                None | Some(V::None) => self.team_entries(None),
+                Some(list) => match wire::parse_entries(&list) {
+                    Some(list) => self.team_entries(Some(list)),
+                    None => Ok(bad()),
+                },
+            },
             "team_astate_get" => Ok(self.team_astate_get()),
             "team_astate_put" => {
                 let base = j.get("base").and_then(|b| match b {

@@ -6771,6 +6771,51 @@ ok "App 里再部署、部署时写了私钥：那一页预填记下的那台、
 : > "$T/ssh.env"
 out=$(runev cca team deploy 机房组 root@hubbox 2>&1); rc=$?
 ok "终端里再部署、写的就是记下的那台、没写 -p、-i：照记下的端口、私钥登录（说用的是哪把），部署记录里接着记着" '[ $rc -eq 0 ] && [ "$(lastres)" = team_deployed ] && grep "^ARGV" "$T/ssh.env" | grep -v " -G " | grep -F -- " -p 22 " | grep -qF -- "-i $T/hub_id -o IdentitiesOnly=yes" && printf "%s" "$out" | grep -qF "用私钥 $T/hub_id 登录" && [ "$(tmdident)" = "$T/hub_id" ]'
+# --- 入口（docs/dev/team.md「入口」，cca team entry）：另一台机器上只转连接的小程序——这里和服务器装在同一台假服务器上（另一个服务、目录、端口）。
+#     安装脚本的入口模式、登记、连不上服务器的设备经它同步和加入、换服务器以后这些细的在 tests/hub_deploy.rs；这里是 bash 的那一层：
+#     说的话、同意、事件、App 里的提问会话
+TMEPORT=$("$TESTBIN" port); TMESVC="cca-entry-${TMDID:0:8}"; TMEDIR="$T/hubbox/root/opt/$TMESVC"; TMEAT="127.0.0.1:$TMEPORT"
+tmealt() { "$TESTBIN" val -f "j=$H/.cca/teams/$TMDID/team.json" '",".join(j.get("alt", []))' 2>/dev/null; }   # 这台设备记着的服务器别的地址（入口）
+out=$(run cca team entry 机房组 2>&1); rc=$?
+ok "cca team entry：还没有入口：说服务器在哪（这台设备走它）、怎么加" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「机房组」的服务器：127.0.0.1:${TMDPORT}  ——  这台设备现在走它" && printf "%s" "$out" | grep -q "「机房组」还没有入口" && printf "%s" "$out" | grep -q "cca team entry 机房组 add 用户@主机"'
+out=$(runev cca team entry 机房组 add 2>&1); rc=$?
+out2=$(runev cca team entry 机房组 add root@hubbox --no-web 2>&1); rc2=$?
+ok "cca team entry add：不在终端里、不在 App 里又没写机器：说用法；同步服务器的选项它没有（fail 事件 team_usage）；那台机器上什么都没装" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "用法: cca team entry Team" && [ $rc2 -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_usage\"" && [ ! -e "$TMEDIR" ]'
+out=$(runev cca team entry "${TMDID:0:8}" add root@hubbox --port "$TMEPORT" 2>&1); rc=$?
+ok "cca team entry add：经 SSH 装好（另一个服务、目录）、登记上、发布（result 事件 team_entry_added）；说连不上服务器的设备怎么手动加上它；地址是内网的：说一声（team_lan）；这台设备记下服务器别的地址；服务器照旧" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "已在 root@hubbox 上装好「机房组」的入口（/opt/${TMESVC}，systemd，端口 ${TMEPORT}，服务名 ${TMESVC}）、登记上了：${TMEAT}，把连接转到 127.0.0.1:" && printf "%s" "$out" | grep -q "cca team entry ${TMDID:0:8} use https://${TMEAT}" && [ "$(lastres)" = team_entry_added ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_lan\"" && [ "$(tmealt)" = "https://$TMEAT" ] && [ -s "$TMEDIR/data/entry.key" ] && [ -e "$T/hubbox/server.$TMESVC.pid" ] && [ -e "$TMDD/.env" ]'
+out=$(run cca team entry 机房组 2>&1); rc=$?
+run cca team entry 机房组 ls --json > "$T/guifx4/team_entries.json" 2>/dev/null; gj state > "$T/guifx4/state_team_entries.json"   # 有入口的真实输出：后面 App 的契约测试解码它
+ok "cca team entry：列出入口（在转连接、经 SSH 装在哪台）；--json 是给 App 看的那一份；_gui state 的 config.teams 带着这个 Team 的入口" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "^    1\. ${TMEAT}  在转连接（经 SSH 装在 root@hubbox）$" && printf "%s" "$out" | grep -q "去掉：cca team entry 机房组 rm 序号" && jok "(d[\"version\"], d[\"kind\"], d[\"team\"], d[\"role\"], d[\"direct\"], d[\"entries\"][0][\"host\"], d[\"entries\"][0][\"state\"], d[\"entries\"][0][\"target\"]) == (1, \"team_entries\", \"$TMDID\", \"owner\", True, \"$TMEAT\", \"ok\", \"root@hubbox\")" < "$T/guifx4/team_entries.json" && jok "[(t[\"entries\"], t[\"via\"]) for t in d[\"config\"][\"teams\"] if t[\"id\"] == \"$TMDID\"] == [([\"$TMEAT\"], None)]" < "$T/guifx4/state_team_entries.json"'
+run cca team devices 机房组 --json > "$T/guifx4/team_devices_entries.json" 2>/dev/null   # 有入口的真实输出：后面 App 的契约测试解码它
+ok "cca team devices --json（App 展开「设备和账号」时要的）带着入口的那一份：服务器的地址、最多几个，入口在转连接、经 SSH 装在哪台，这台设备直接连着服务器" 'jok "(d[\"kind\"], d[\"entries\"][\"server\"], d[\"entries\"][\"direct\"], d[\"entries\"][\"max\"], [(e[\"n\"], e[\"host\"], e[\"url\"], e[\"state\"], e[\"target\"], e[\"using\"], e[\"stale\"]) for e in d[\"entries\"][\"entries\"]], d[\"entries\"][\"leftovers\"], d[\"entries\"][\"notes\"]) == (\"team_devices\", \"127.0.0.1:$TMDPORT\", True, 8, [(1, \"$TMEAT\", \"https://$TMEAT\", \"ok\", \"root@hubbox\", False, False)], [], [])" < "$T/guifx4/team_devices_entries.json"'
+out=$(runev cca team entry 机房组 rm 1 2>&1); rc=$?
+ok "cca team entry rm：先发同意事件（team_entry_rm，范围是 Team 的编号和入口的地址，默认不；说哪些设备会受影响、经 SSH 登录哪台卸掉哪个目录），什么都不动" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"team_entry_rm\" and e[\"scope\"] == \"$TMDID:$TMEAT\" and e[\"default\"] == \"no\" and \"只连得上它\" in e[\"detail\"] and \"root@hubbox\" in e[\"detail\"] and \"/opt/$TMESVC\" in e[\"detail\"]" && [ "$(tmealt)" = "https://$TMEAT" ] && [ -e "$TMEDIR/.env" ]'
+out=$(run CCA_TTY="$(ans n)" cca team entry 机房组 rm 1 2>&1); rc=$?
+out2=$(runev cca team entry 机房组 rm 9 2>&1); rc2=$?
+ok "终端里答不：已取消；没有这个入口：fail 事件 team_no_entry；都没动" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "已取消" && [ $rc2 -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_no_entry\"" && [ "$(tmealt)" = "https://$TMEAT" ] && [ -e "$TMEDIR/.env" ]'
+out=$(runev CCA_GRANT="team_entry_rm:$TMDID:$TMEAT" cca team entry 机房组 rm 1 --keep 2>&1); rc=$?
+ok "cca team entry rm --keep：去掉登记、发布（result 事件 team_entry_removed），那台机器上的留着（服务照旧在运行），这台设备不再记着它" '[ $rc -eq 0 ] && [ "$(lastres)" = team_entry_removed ] && printf "%s" "$out" | grep -q "${TMEAT} 不再是「机房组」的入口" && [ -z "$(tmealt)" ] && [ -e "$T/hubbox/server.$TMESVC.pid" ] && [ -z "$(run "$HELPER_BIN" team-entries "$TMDID" deployed)" ]'
+out=$(sess '{"hub.deploy":[{"host":"hubbox","user":"root","port":"22"}]}' -- cca team entry 机房组 add 2>&1); rc=$?; cp "$T/ev.jsonl" "$T/guifx4/prompts_team_entry_add.jsonl"
+ok "App 里加入口（不写机器）：一页填地址、SSH 用户、端口（标题说的是这个 Team 的入口，说它只转连接；地址不预填）；先查登录得上不，再装：那台机器上的密钥没变、端口照旧，登记的还是那个地址（result 事件 team_entry_added）" '[ $rc -eq 0 ] && [ "$(asks)" = hub.deploy ] && evq "e.get(\"q\") == \"hub.deploy\" and e[\"title\"] == \"部署「机房组」的入口\" and \"只转连接\" in e[\"message\"] and [f[\"value\"] for f in e[\"fields\"]] == [\"\", \"root\", \"22\"]" && [ "$(lastres)" = team_entry_added ] && [ "$(tmealt)" = "https://$TMEAT" ] && [ -n "$(run "$HELPER_BIN" team-entries "$TMDID" deployed)" ]'
+out=$(sess '{"hub.deploy":[{"host":"hubbox","user":"root","port":"22"}]}' -- cca team entry 机房组 add root@hubbox 2>&1); rc=$?
+ok "App 里更新入口（入口那一行的「更新…」：写的是这台设备装过的那台）：照样问那一页、预填它（地址那一栏叫「机器地址」）；再装一次是更新（result 事件 team_entry_added 说已更新），地址照旧" '[ $rc -eq 0 ] && [ "$(asks)" = hub.deploy ] && evq "e.get(\"q\") == \"hub.deploy\" and [(f[\"label\"], f[\"value\"]) for f in e[\"fields\"]] == [(\"机器地址\", \"hubbox\"), (\"SSH 用户\", \"root\"), (\"SSH 端口\", \"22\")]" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_entry_added\" and \"已更新\" in e[\"message\"]" && [ "$(tmealt)" = "https://$TMEAT" ] && [ -e "$T/hubbox/server.$TMESVC.pid" ]'
+TMEFREE=$("$TESTBIN" port)
+out=$(sess '{"team.entry_use":[{"url":"http://'"$TMEAT"'"},{"url":"https://127.0.0.1:'"$TMEFREE"'"},{"url":"https://'"$TMEAT"'"}]}' -- cca team entry 机房组 use 2>&1); rc=$?; cp "$T/ev.jsonl" "$T/guifx4/prompts_team_entry_use.jsonl"
+ok "App 里手动添加入口地址（不写地址）：问 team.entry_use；地址写得不对、经它连不上服务器的带着原因重问；连得上的记下、马上同步一次（result 事件 team_entry_used）" '[ $rc -eq 0 ] && [ "$(asks)" = "team.entry_use team.entry_use team.entry_use" ] && evq "e.get(\"q\") == \"team.entry_use\" and e[\"title\"] == \"手动添加入口地址\" and \"https://地址:端口\" in e[\"fields\"][0][\"error\"]" && evq "e.get(\"q\") == \"team.entry_use\" and \"连不上「机房组」的服务器\" in e[\"fields\"][0][\"error\"]" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_entry_used\" and \"$TMEAT\" in e[\"message\"]" && [ "$(tmealt)" = "https://$TMEAT" ]'
+out=$(sess '{"consent.team_entry_rm":[{"v":"y"}]}' -- cca team entry 机房组 rm "$TMEAT" 2>&1); rc=$?; cp "$T/ev.jsonl" "$T/guifx4/prompts_team_entry_rm.jsonl"
+ok "App 里去掉入口：先问同意（consent.team_entry_rm：说经 SSH 登录哪台、卸掉哪个目录），去掉登记、发布，照记着的经 SSH 卸掉那台机器上的（result 事件 team_entry_removed 说卸掉了哪台上的哪个目录）；服务器照旧在运行" '[ $rc -eq 0 ] && [ "$(asks)" = consent.team_entry_rm ] && evq "e.get(\"q\") == \"consent.team_entry_rm\" and e[\"title\"] == \"去掉入口\" and \"root@hubbox\" in e[\"fields\"][0][\"detail\"] and \"/opt/$TMESVC\" in e[\"fields\"][0][\"detail\"]" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_entry_removed\" and \"卸掉了 root@hubbox 上的（/opt/${TMESVC}）\" in e[\"message\"]" && [ -z "$(tmealt)" ] && [ ! -e "$TMEDIR" ] && [ ! -e "$T/hubbox/server.$TMESVC.pid" ] && [ -e "$TMDD/.env" ] && [ -e "$T/hubbox/server.$TMDSVC.pid" ]'
+out=$(runev cca team entry 机房组 use "http://$TMEAT" 2>&1); rc=$?
+out2=$(runev cca team entry 机房组 use "https://$TMEAT" 2>&1); rc2=$?
+ok "cca team entry use（这台设备连不上服务器时手动加上入口的地址）：地址写得不对是 fail 事件 team_url；经它问不到服务器的（入口卸掉了）不记：team_unreachable" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "https://地址:端口" && [ $rc2 -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_unreachable\"" && [ -z "$(tmealt)" ]'
+# 删除 Team：这台设备经 SSH 装的入口先一起卸掉，卸不成不拦着（服务器没了，入口什么都转不了）。这里记着的那一台假 ssh 连不上（root@127.0.0.1）
+run cca team new 入口组 --accounts none >/dev/null 2>&1
+TMEID=$(ls "$H/.cca/teams" | grep -E '^[0-9a-f]{32}$' | grep -v "$TMID" | grep -v "$TMDID")
+"$TESTBIN" edit "a=$H/.cca/teams/$TMEID/admin.json" 'a["entry_deploy"] = {"0123456789abcdef": {"target": "root@127.0.0.1", "ssh_port": "", "dir": "/opt/tm-entry", "identity": "", "host": "192.0.2.10:18445", "to": "192.0.2.9:18446", "auto": True}}'
+out=$(runev cca team leave 入口组 2>&1); rc=$?
+ok "cca team leave（管理员，记着经 SSH 装过入口）：同意的说明里说入口先一起卸掉、装在哪台" '[ $rc -ne 0 ] && [ ${#TMEID} -eq 32 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"team_delete\" and e[\"scope\"] == \"$TMEID\" and \"入口（装在 root@127.0.0.1）先一起卸掉\" in e[\"detail\"]" && [ -d "$H/.cca/teams/$TMEID" ]'
+: > "$T/ssh.log"
+out=$(sess '{"consent.team_delete":[{"v":"y"}]}' -- cca team leave 入口组 2>&1); rc=$?
+ok "App 里删除、入口那台连不上：没卸成不拦着，照样删（result 事件 team_left 说哪台上的入口没卸掉）" '[ $rc -eq 0 ] && [ "$(asks)" = consent.team_delete ] && grep -q "^SSH root@127.0.0.1 " "$T/ssh.log" && printf "%s" "$out" | grep -q "没卸掉 root@127.0.0.1 上「入口组」的入口" && printf "%s" "$out" | grep -q -- "--uninstall --entry --dir /opt/tm-entry" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_left\" and \"root@127.0.0.1 上的入口没卸掉\" in e[\"message\"]" && [ ! -e "$H/.cca/teams/$TMEID" ]'
 mkver "$(ver)" "$H/.cca/bin/cca"   # 换回只接着这台机器的辅助程序的那一份：后面的用例照旧
 echo always > "$T/hubbox/ssh_denied"
 out=$(sess '{"consent.team_delete":[{"v":"y"}],"team.keep_server":[{"v":"n"}]}' -- cca team leave 机房组 2>&1); rc=$?

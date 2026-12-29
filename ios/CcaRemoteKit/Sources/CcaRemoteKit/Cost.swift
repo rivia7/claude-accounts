@@ -792,6 +792,11 @@ public struct HostTeam: Sendable, Equatable {
     public let update: String?
     /// 浏览器服务是哪一档、给几个账号启用了（cca 4.1.0 起）；没激活、旧版的宿主是 nil
     public let plan: HostBrowserPlan?
+    /// 这台服务器的入口（主机:端口；管理员还没加过是空的）：这台手机连不上服务器自己的地址时经它们走（Route.swift）。
+    /// 这个 Team 用不了入口、旧版的宿主是 nil
+    public let entries: [String]?
+    /// 那台电脑现在经哪个入口连服务器（主机:端口）；直接连的是 nil
+    public let via: String?
 
     init?(json x: Any?) {
         guard let j = x as? [String: Any] else { return nil }
@@ -807,6 +812,19 @@ public struct HostTeam: Sendable, Equatable {
         joinedEpoch = finiteNumber(j["joined"])
         update = j["update"] is String ? clean(j["update"], 160) : nil
         plan = HostBrowserPlan(json: j["plan"])
+        if let l = j["entries"] as? [Any] {
+            var out = [String]()
+            for e in l {
+                let s = clean(e, Routes.entryMax)
+                if !s.isEmpty, !out.contains(s), out.count < Routes.altMax { out.append(s) }
+            }
+            entries = out
+            let v = clean(j["via"], Routes.entryMax)
+            via = out.contains(v) ? v : nil
+        } else {
+            entries = nil
+            via = nil
+        }
     }
 
     /// 能管理这个 Team：建 Team 的那台（role 是 admin）和别的管理员（role 是 member、coadmin 是 true：建 Team 的那台给的），

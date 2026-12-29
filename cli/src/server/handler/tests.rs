@@ -833,3 +833,91 @@ fn pages_and_websocket_checks() {
         assert_eq!(ws(&good, query).0, 403, "不带 Origin 的（不是浏览器）也要票据");
     }
 }
+
+/// 入口的名单（entry.rs）：只认根密钥；整份换，存进状态文件，拷给中转（数据端口照它认入口）；没开中转的服务器不收
+#[test]
+fn team_entries() {
+    use crate::server::entry::Key;
+    let b = Bench::with(true);
+    let gen = lock(&b.ctx.store).gen().to_string();
+    let (k1, k2) = (Key::from_seed(7), Key::from_seed(8));
+    let row = |k: &Key, name: &str| format!(r#"{{"key":"{}","name":"{name}"}}"#, k.public());
+    let shown =
+        |k: &Key, name: &str, seen: i64| format!(r#"{{"id":"{}","key":"{}","name":"{name}","seen":{seen}}}"#, k.id, k.public());
+    let listed = |rows: &[String]| (200, format!(r#"{{"v":1,"ok":true,"entries":[{}],"gen":"{gen}"}}"#, rows.join(",")));
+    // 还没有
+    assert_eq!(b.send("team_entries", &b.root, ""), listed(&[]));
+    assert_eq!(b.send("team_entries", &b.root, r#","entries":null"#), listed(&[]));
+    // 换成两个
+    let both = format!(r#","entries":[{},{}]"#, row(&k1, "b.example.com:18445"), row(&k2, "入口二"));
+    let two = listed(&[shown(&k1, "b.example.com:18445", 0), shown(&k2, "入口二", 0)]);
+    assert_eq!(b.send("team_entries", &b.root, &both), two);
+    assert_eq!(said(), ["cca-presence: 入口的名单换了：现在 2 个"]);
+    let sh = b.ctx.remote.as_ref().unwrap();
+    assert!(lock(&sh.m).entry_key(&k1.id).is_some() && lock(&sh.m).entry_key(&k2.id).is_some());
+    assert_eq!(lock(&sh.m).team(), lock(&b.ctx.store).team_id());
+    // 同一份再发一次：不重写、不说话；只是看也一样
+    assert_eq!(b.send("team_entries", &b.root, &both), two);
+    assert_eq!(b.send("team_entries", &b.root, ""), two);
+    assert!(said().is_empty());
+    // 入口来过：看得到是什么时候
+    lock(&sh.m).entry_seen(&k2.id, NOW - 5.5);
+    assert_eq!(
+        b.send("team_entries", &b.root, ""),
+        listed(&[shown(&k1, "b.example.com:18445", 0), shown(&k2, "入口二", (NOW - 5.5) as i64)])
+    );
+    // 状态文件里有；重新打开还在
+    let cfg = StoreCfg {
+        path: format!("{}/state.json", b.dir.path).into(),
+        ttl: 150.0,
+        idle: 600.0,
+        retain: 30.0 * 86400.0,
+        keys_path: None,
+        cost_path: None,
+        cost_keep: 100.0 * 86400.0,
+    };
+    let saved = std::fs::read_to_string(&cfg.path).unwrap();
+    assert!(saved.contains(&format!(r#""entries":[{},{}]"#, row(&k1, "b.example.com:18445"), row(&k2, "入口二"))), "{saved}");
+    let again = Store::open(&cfg, &b.root.line, Limits::DEFAULT, NOW).unwrap();
+    assert_eq!(again.entries().iter().map(|e| e.key.clone()).collect::<Vec<_>>(), [k1.public(), k2.public()]);
+    // 不是根密钥的：设备、别人都不行
+    let a = Signer::new(1);
+    b.enroll(&a, &dev(1), "a");
+    assert_eq!(b.send("team_entries", &a, &both), denied());
+    assert_eq!(b.send("team_entries", &Signer::new(2), ""), denied());
+    // 样子不对的：原来的不动
+    let nine: Vec<String> = (10..19).map(|seed| row(&Key::from_seed(seed), "x")).collect();
+    for wrong in [
+        r#","entries":{}"#.to_string(),
+        r#","entries":"x""#.to_string(),
+        r#","entries":[{"key":"AAAA","name":"x"}]"#.to_string(),
+        format!(r#","entries":[{{"key":"{}"}}]"#, k1.public()),
+        format!(r#","entries":[{}]"#, row(&k1, "")),
+        format!(r#","entries":[{}]"#, row(&k1, " x")),
+        format!(r#","entries":[{},{}]"#, row(&k1, "a"), row(&k1, "b")),
+        format!(r#","entries":[{}]"#, nine.join(",")),
+    ] {
+        assert_eq!(b.send("team_entries", &b.root, &wrong), bad(), "{wrong}");
+    }
+    assert_eq!(lock(&b.ctx.store).entries().len(), 2);
+    // 换成一个：留下的那个记着的时间不动；清空
+    let one = format!(r#","entries":[{}]"#, row(&k2, "入口二"));
+    assert_eq!(b.send("team_entries", &b.root, &one), listed(&[shown(&k2, "入口二", (NOW - 5.5) as i64)]));
+    assert!(lock(&sh.m).entry_key(&k1.id).is_none());
+    assert_eq!(b.send("team_entries", &b.root, r#","entries":[]"#), listed(&[]));
+    assert!(!std::fs::read_to_string(&cfg.path).unwrap().contains("entries"));
+    said();
+    // 状态文件里的名单被改坏了：整份不要
+    std::fs::write(&cfg.path, saved.replace(&k1.public(), "AAAA")).unwrap();
+    assert!(Store::open(&cfg, &b.root.line, Limits::DEFAULT, NOW).unwrap().entries().is_empty());
+    assert!(!std::fs::read_to_string(&cfg.path).unwrap().contains("entries"));
+    said();
+    // 没开中转的服务器：入口没处转
+    let plain = Bench::new();
+    assert_eq!(plain.send("team_entries", &plain.root, ""), (409, r#"{"error":"no_relay"}"#.into()));
+    assert_eq!(plain.send("team_entries", &a, ""), denied(), "先验签名");
+    // /v1/health 里不列它（和以前逐字节一样）；/v1/version 的级别是 5
+    let health = b.run(&request(Method::Get, "/v1/health", &[], b""));
+    assert!(health.0 == 200 && !health.1.contains("team_entries"), "{health:?}");
+    assert_eq!(b.run(&request(Method::Get, "/v1/version", &[], b"")), (200, r#"{"v":1,"level":5}"#.into()));
+}

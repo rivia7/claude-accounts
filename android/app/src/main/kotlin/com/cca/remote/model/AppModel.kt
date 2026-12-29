@@ -24,6 +24,7 @@ import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.RenameResult
+import com.cca.remote.kit.ServerPaths
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
 import com.cca.remote.kit.SessionOrder
@@ -833,6 +834,22 @@ class AppModel(
             } catch (e: Exception) {
                 null
             }
+        }
+    }
+
+    /** 这台手机到这几台服务器现在怎么走（键是服务器的地址；设置页里说经哪个入口）：头一次要读密钥库，在后台算。读不出来的当直接连着 */
+    suspend fun paths(servers: List<ServerRef>): Map<String, ServerPaths> {
+        val b = backend
+        return withContext(Dispatchers.IO) {
+            val out = HashMap<String, ServerPaths>()
+            for (s in servers) {
+                try {
+                    out[s.url] = b.paths(s)
+                } catch (e: Exception) {
+                    continue
+                }
+            }
+            out
         }
     }
 

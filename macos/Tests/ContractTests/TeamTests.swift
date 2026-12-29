@@ -41,7 +41,18 @@ func teamFixtureTests() {
               && Texts.teamFilter(.outside, teams: teams) == "不在 Team 里的")
         check("Team 的状态那一句照 cca 给的说（不说第几版）", Texts.teamState(teams[0]) == "配置已同步" && Texts.teamState(teams[1]).contains("被「设计组」的管理员移除了")
               && Texts.teamSummary(teams[0]) == "设备名 studio-mac · 已分配 3 个账号 · team.example.com:18445")
+        check("state：书房组有两个入口，这台设备直接连着服务器；设计组没有这一项（用不了入口、旧版 cca）：不给入口的那几样",
+              teams[0].entries == ["entry.example.com:18445", "198.51.100.7:18446"] && teams[0].via == nil && teams[1].entries == nil
+              && Texts.teamEntries(teams[0]) == "入口 2 个 · 这台 Mac 现在直接连接服务器" && Texts.teamEntries(teams[1]) == nil)
     }
+    func teamRow(_ more: String) -> TeamEntry? {
+        try? JSONDecoder().decode(TeamEntry.self, from: Data((#"{"id":"ab","name":"x","role":"member","#  + more + "}").utf8))
+    }
+    check("config.teams 的 entries、via：经入口连着时说经哪个；没同步成、不知道走哪条路时只说有几个；还没有入口不说（但有「手动添加入口地址…」）；null 是用不了",
+          teamRow(#""state":"ok","entries":["a.example.com:1"],"via":"a.example.com:1""#).flatMap(Texts.teamEntries) == "入口 1 个 · 这台 Mac 现在经 a.example.com:1 连接服务器"
+          && teamRow(#""state":"error","entries":["a.example.com:1","b.example.com:2"],"via":null"#).flatMap(Texts.teamEntries) == "入口 2 个"
+          && teamRow(#""state":"ok","entries":[],"via":null"#)?.entries == [] && teamRow(#""state":"ok","entries":[],"via":null"#).flatMap(Texts.teamEntries) == nil
+          && teamRow(#""state":"ok","entries":null,"via":null"#)?.entries == nil && teamRow(#""state":"ok""#)?.entries == nil)
     teamBrowserFixtureTests()
     if let s = loadFixture(StateDoc.self, "state_cost_sync.json") {
         check("旧版 cca 的 state（没有 config.teams、账号的 team）：不在任何 Team 里", s.config?.teams.isEmpty == true && s.allAccounts.allSatisfy { $0.team == nil })
@@ -53,6 +64,33 @@ func teamFixtureTests() {
     let perTool = try? JSONDecoder().decode(TeamDevicesDoc.self, from: Data((twoTools + #","tool_aliases":{"claude":{"x@example.com":"team-3"},"codex":{"x@example.com":"team-1"}}}"#).utf8))
     let flatOnly = try? JSONDecoder().decode(TeamDevicesDoc.self, from: Data((twoTools + "}").utf8))
     check("team devices：旧版 cca 没有 alias_lock 时是 nil（App 不给锁定的开关）", flatOnly != nil && flatOnly?.aliasLock == nil && perTool?.aliasLock == nil)
+    if let e = loadFixture(TeamDevicesDoc.self, "team_devices.json")?.entries, e.list.count == 2 {
+        check("team devices：入口（entries）：地址、在不在转连接、这台设备把它装在了哪台；旧版 cca 没有这一项、用不了入口的 Team 是 nil（App 不给「入口」这一块）",
+              e.list.map(\.host) == ["entry.example.com:18445", "198.51.100.7:18446"] && e.list[0].state == .ok && e.list[0].target == "root@entry.example.com"
+              && e.list[0].key == "9f3c1a7be2d40586" && e.list[1].state == .quiet && e.list[1].target == nil && !e.list[0].using && !e.list[0].stale
+              && e.max == 8 && !e.full && e.direct && e.server == "team.example.com:18445" && e.leftovers.isEmpty && e.notes.isEmpty
+              && flatOnly?.entries == nil
+              && (try? JSONDecoder().decode(TeamDevicesDoc.self, from: Data(#"{"team":"ab","entries":null}"#.utf8)))?.entries == nil)
+        check("入口那一行：地址、状态（和终端里说的一样）；装在地址里的那一台时不再说一遍；有一阵没连上服务器的说多久了",
+              Texts.teamEntryLine(e.list[0], now: 1794042000) == "entry.example.com:18445 · 在转连接"
+              && Texts.teamEntryLine(e.list[1], now: 1794042000) == "198.51.100.7:18446 · 25 分钟没连上服务器了",
+              Texts.teamEntryLine(e.list[1], now: 1794042000))
+    } else {
+        check("team devices：夹具里有入口", false)
+    }
+    let oddEntries = try? JSONDecoder().decode(TeamEntries.self, from: Data(#"""
+        {"server":"s.example.com:1","direct":false,"max":2,"entries":[
+          {"n":1,"host":"a.example.com:1","url":"https://a.example.com:1","id":null,"state":"unknown","seen_epoch":null,"using":true,"target":null,"stale":false},
+          {"n":2,"host":"b.example.com:2","url":"https://b.example.com:2","id":"00112233445566ff","state":"later-state","seen_epoch":0,"using":false,"target":"root@192.0.2.10","stale":true},
+          {"n":3,"host":"","url":""}],
+         "leftovers":[{"host":"c.example.com:3","id":"ffeeddccbbaa9988","target":"ops@c.example.com"}],"notes":["有入口还指着原来的服务器","",3]}
+        """#.utf8))
+    check("入口：成员的设备不知道编号、问不到状态（只有地址）；不认识的状态照问不到显示；没有地址的一行不要；加满了；装在别的地址上的说哪台；留在那台机器上的、提醒照 cca 给的",
+          oddEntries?.list.count == 2 && oddEntries?.list[0].key == nil && oddEntries?.list[0].state == .unknown && oddEntries?.list[0].using == true && oddEntries?.direct == false
+          && oddEntries?.list[1].state.isKnown == false && oddEntries?.full == true && oddEntries?.notes == ["有入口还指着原来的服务器"]
+          && oddEntries.map { Texts.teamEntryLine($0.list[0], now: 0) } == "a.example.com:1 · 这台 Mac 现在经它连接"
+          && oddEntries.map { Texts.teamEntryLine($0.list[1], now: 0) } == "b.example.com:2 · 经 SSH 装在 root@192.0.2.10 · 还指向原来的服务器"
+          && oddEntries.map { Texts.teamEntryLeftover($0.leftovers[0]) } == "c.example.com:3 已经不是入口，程序还装在 ops@c.example.com 上")
     let noFwd = try? JSONDecoder().decode(TeamDevicesDoc.self, from: Data((twoTools + #","mail_forwarders":[]}"#).utf8))
     check("team devices：信任的转发中转（3.7.11 起 mail_forwarders）：空的是一个都不信；旧版 cca 没有这一项是 nil（App 不给这一行）",
           flatOnly?.mailForwarders == nil && noFwd?.mailForwarders == [] && loadFixture(TeamDevicesDoc.self, "team_devices.json")?.mailForwarders == ["relay.example.com"])
@@ -225,6 +263,15 @@ func teamFixtureTests() {
           && Handoff.teamDeploy(team: teamA).arguments == ["team", "deploy", teamA] && Handoff.teamDeploy(team: teamA).needsForms
           && Handoff.teamDelete(team: teamA).arguments == ["team", "leave", teamA] && Handoff.teamDelete(team: teamA).inApp
           && ResultCode.allKnown.contains(.teamCreated) && ResultCode.allKnown.contains(.teamDeployed) && ResultCode.allKnown.contains(.teamLeft))
+    check("入口的提问会话：添加（和部署同一套表单）、更新（带上这台 Mac 上次装到的那台：cca 预填它）、去掉（先同意，再卸载）、手动添加地址；结果码、同意项、提醒",
+          Handoff.teamEntryAdd(team: teamA).arguments == ["team", "entry", teamA, "add"] && Handoff.teamEntryAdd(team: teamA).inApp
+          && Handoff.teamEntryAdd(team: teamA).needsForms
+          && Handoff.teamEntryAdd(team: teamA, target: "root@entry.example.com").arguments == ["team", "entry", teamA, "add", "root@entry.example.com"]
+          && Handoff.teamEntryRemove(team: teamA, host: "entry.example.com:18445").arguments == ["team", "entry", teamA, "rm", "entry.example.com:18445"]
+          && Handoff.teamEntryRemove(team: teamA, host: "x").inApp
+          && Handoff.teamEntryUse(team: teamA).arguments == ["team", "entry", teamA, "use"] && Handoff.teamEntryUse(team: teamA).needsForms
+          && ResultCode.teamEntryAdded.isKnown && ResultCode.teamEntryRemoved.isKnown && ResultCode.teamEntryUsed.isKnown
+          && ConsentItem.teamEntryRm.isKnown && FailCode.teamEntryReach.isKnown && FailCode.teamEntriesStale.isKnown)
     check("hello 的 team_config；旧版 cca 没有", (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"team":1,"team_config":1}"#
         .utf8)))?.teamConfig == TeamAPI.config
           && (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"team":1}"#.utf8)))?.teamConfig == nil)
@@ -684,6 +731,74 @@ enum TierMarkKnown { static func has(_ t: PlanTier) -> Bool { [PlanTier.entry, .
     check("删掉这个 Team…（管理员）：开提问会话 cca team leave", await waitUntil { !t3.started.isEmpty } && t3.started == [["team", "leave", teamA]]
           && !teamRuns(t3).contains(["team", "leave", teamA]), "\(t3.started)")
     m3.shutdown()
+    // 入口：建 Team 的设备「添加入口…」「更新…」「去掉…」各开一个提问会话，成没成都再问一次设备和配置（入口那一块照它列）；
+    // 成员的 Team、cca 没给 entries 的（旧版、用不了入口）不做
+    do {
+        let s = ScriptedSession(), s2 = ScriptedSession(), s3 = ScriptedSession()
+        let t4 = transport(hello)
+        t4.sessions = [s, s2, s3]
+        let m4 = makeModel(t4)
+        await m4.start()
+        m4.addTeamEntry(m4.teams[1])
+        m4.removeTeamEntry(m4.teams[1], host: "entry.example.com:18445")
+        m4.useTeamEntry(m4.teams[1])
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        check("设计组（成员，cca 没给 entries）：不加、不去掉入口，也不手动添加地址", t4.started.isEmpty && m4.flow == nil)
+        m4.toggleTeam(m4.teams[0])
+        _ = await waitUntil { m4.teamSnapshot(m4.teams[0])?.doc != nil && !m4.teamLoading.contains(teamA) }
+        check("展开书房组：问到的设备和配置带着入口", m4.teamSnapshot(m4.teams[0])?.doc?.entries?.list.count == 2)
+        func devicesRuns() -> Int { teamRuns(t4).filter { $0.prefix(2) == ["team", "devices"] }.count }
+        var before = devicesRuns()
+        m4.addTeamEntry(m4.teams[0])
+        check("「添加入口…」：开提问会话 cca team entry Team add",
+              await waitUntil { !t4.started.isEmpty } && t4.started == [["team", "entry", teamA, "add"]] && m4.flow != nil, "\(t4.started)")
+        let said = "「书房组」的入口装好了（entry2.example.com:18445）"
+        s.feed(.result(ResultEvent(code: .teamEntryAdded, route: nil, node: nil, port: nil, message: said)))
+        s.finish(0)
+        check("装好了：提示 cca 的原话，展开着的 Team 再问一次设备和配置",
+              await waitUntil { m4.flow == nil && devicesRuns() > before } && m4.toast?.text == said, "\(teamRuns(t4)) \(m4.toast?.text ?? "")")
+        _ = await waitUntil { !m4.teamLoading.contains(teamA) }
+        m4.addTeamEntry(m4.teams[0], target: "root@entry.example.com")
+        check("入口那一行的「更新…」：带上这台 Mac 上次装到的那台（cca 预填它再问）",
+              await waitUntil { t4.started.count == 2 } && t4.started.last == ["team", "entry", teamA, "add", "root@entry.example.com"], "\(t4.started)")
+        s2.finish(0)
+        _ = await waitUntil { m4.flow == nil && !m4.teamLoading.contains(teamA) }
+        before = devicesRuns()
+        m4.removeTeamEntry(m4.teams[0], host: "entry.example.com:18445")
+        check("「去掉…」：开提问会话 cca team entry Team rm 主机:端口（同意在会话里问）",
+              await waitUntil { t4.started.count == 3 } && t4.started.last == ["team", "entry", teamA, "rm", "entry.example.com:18445"], "\(t4.started)")
+        s3.feed(.fail(FailEvent(code: FailCode(rawValue: "team_ssh"), message: "没卸掉 root@entry.example.com 上的入口：SSH 连不上。登记已经去掉了")))
+        s3.finish(1)
+        let failed = m4.flow
+        _ = await waitUntil { if let f = failed, case .failed = f.phase { return true }; return false }
+        check("登记去掉了、那台机器上的没卸成（失败收场）：留在失败页上，还没再问", m4.flow != nil && devicesRuns() == before)
+        if let failed { m4.closeFlow(failed) }
+        check("点了「好」：照样再问一次设备和配置（名单已经变了）",
+              await waitUntil { devicesRuns() > before }, "\(teamRuns(t4))")
+        m4.shutdown()
+    }
+    // 「手动添加入口地址…」：cca 给了 entries 的 Team 谁都能用（这里是成员的设备），开提问会话 cca team entry Team use；成员不能加、不能去掉
+    do {
+        let withEntries = state.replacingOccurrences(of: #""seq": 2, "accounts": 0, "joined_epoch": 1793000000}"#,
+                                                     with: #""seq": 2, "accounts": 0, "joined_epoch": 1793000000, "entries": [], "via": null}"#)
+        let t5 = ScriptedTransport { r, _ in
+            let a = r.arguments
+            if a == ["_gui", "hello"] { return response(0, stdout: hello) }
+            if a == ["_gui", "state"] { return response(0, stdout: withEntries) }
+            if a.first == "team" { return response(0) }
+            return response(0, stdout: SampleDocs.clientUpdates)
+        }
+        let m5 = makeModel(t5)
+        await m5.start()
+        m5.addTeamEntry(m5.teams[1])
+        m5.removeTeamEntry(m5.teams[1], host: "entry.example.com:18445")
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        check("成员的设备：不加、不去掉入口", withEntries != state && m5.teams[1].entries == [] && t5.started.isEmpty)
+        m5.useTeamEntry(m5.teams[1])
+        check("「手动添加入口地址…」：开提问会话 cca team entry Team use（地址在会话里问）",
+              await waitUntil { !t5.started.isEmpty } && t5.started == [["team", "entry", teamB, "use"]], "\(t5.started)")
+        m5.shutdown()
+    }
 }
 
 

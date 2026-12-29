@@ -592,6 +592,7 @@ final class DemoBackend: Backend {
 
     // 演示模式不登记推送、不碰钥匙串
     func servers() -> [ServerRef] { [] }
+    func paths(on server: ServerRef) -> ServerPaths { ServerPaths() }
     func pushSet(on server: ServerRef, token: String, env: String, sids: [String]?, usage: Bool?) async -> PushSetResult {
         .failed(RemoteFailure("demo"))
     }
@@ -744,7 +745,7 @@ enum DemoAccounts {
         accounts = tweaks.apply(accounts, pid: pid, machine: machine, now: now)
         // 和真的一样经 JSON 读一遍（数、true / false 的样子和服务器给的一样）
         var doc: [String: Any] = ["v": 1, "machine": machine, "accounts": accounts, "at": now - 180]
-        let host = "team.example.com:18445"
+        let host = "team.example.com:18445", entry = "entry.example.com:18445"
         switch pid.prefix(2) {
         case "a1":
             // 这台电脑在设备列表里的编号、它自己认不出是哪个账号的用量（「无法识别账号」那一组；unattributed 是它近 30 天的）
@@ -752,8 +753,9 @@ enum DemoAccounts {
             doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 240).rounded(), "unattributed": (o["sum"] as? [Int])?.last ?? 0,
                            "me": studio, "orphan": o, "removed": removed(now), "sessions": sessions(pid, now: now),
                            "sessions_by_usd": sessionsByUSD(pid, now: now)]
+            // Team 有一个入口：这台直接连着服务器，另一台经入口连
             doc["team"] = ["name": "示例 Team", "role": "admin", "state": "ok", "seq": 12, "accounts": 3, "device": "studio-mac", "host": host,
-                           "joined": (now - 40 * 86400).rounded(), "plan": plan(now)]
+                           "joined": (now - 40 * 86400).rounded(), "plan": plan(now), "entries": [entry]]
             // 电脑上 cca 的版本、「远程会话」的开关开着、这台手机能操作、能远程管理
             doc["cca"] = "3.8.1"
             doc["remote"] = tweaks.remote[pid] ?? true
@@ -788,7 +790,7 @@ enum DemoAccounts {
             doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 3600).rounded(), "me": air, "sessions": sessions(pid, now: now),
                            "sessions_by_usd": sessionsByUSD(pid, now: now)]
             doc["team"] = ["name": "示例 Team", "role": "member", "state": "pending", "seq": 11, "accounts": 3, "device": "macbook-air",
-                           "host": host, "joined": (now - 9 * 86400).rounded(), "plan": plan(now)]
+                           "host": host, "joined": (now - 9 * 86400).rounded(), "plan": plan(now), "entries": [entry], "via": entry]
             // 旧一点的 cca（有新版本：总览上一条提示）；「远程会话」的开关关着（之前起的会话照样接得上）；共享设置里有一项会盖掉账号的
             // 接口、后台刷新 ChatGPT 的用量失败了（各在那个工具的总览上一条提示）
             doc["cca"] = "3.8.0"

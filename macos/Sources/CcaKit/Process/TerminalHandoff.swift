@@ -289,6 +289,28 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
                 message: "在终端中删除：先经 SSH 卸载它的同步服务器（ssh 需要的密码、私钥密码在终端中输入），再删除这台 Mac 上的根密钥。", inApp: true, needsForms: true)
     }
 
+    /// 给一个 Team 加入口、更新这台 Mac 装的入口（建 Team 的设备：`cca team entry <Team> add [用户@主机]`，PROTOCOL 4.14「入口」）：和部署
+    /// 同步服务器一样问那台机器的地址、SSH 用户和端口（`hub.deploy`），这台 Mac 的密钥登录不了时问密码（`hub.password`），只认密钥时给出
+    /// 加公钥的那一行（`hub.pubkey`）；装好了登记上、发布配置。target 是这台 Mac 上次把它装到的那台：预填它，再装一次就是更新
+    static func teamEntryAdd(team: String, target: String? = nil) -> Handoff {
+        Handoff(arguments: ["team", "entry", team, "add"] + (target.map { [$0] } ?? []), title: target == nil ? "添加入口" : "更新入口",
+                message: "在终端中填写那台机器的地址、SSH 用户和端口，然后安装（ssh 需要的密码、私钥密码也在终端中输入）。", inApp: true, needsForms: true)
+    }
+
+    /// 去掉一个入口（建 Team 的设备：`cca team entry <Team> rm <主机:端口>`）：先问同意（`consent.team_entry_rm`：说服务器不再认它、这台 Mac
+    /// 装的接着经 SSH 卸载），卸载时登录不了和部署一样问密码、给出加公钥的那一行
+    static func teamEntryRemove(team: String, host: String) -> Handoff {
+        Handoff(arguments: ["team", "entry", team, "rm", host], title: "去掉入口",
+                message: "在终端中去掉：先取消登记，这台 Mac 装的再经 SSH 卸载（ssh 需要的密码、私钥密码在终端中输入）。", inApp: true, needsForms: true)
+    }
+
+    /// 手动加上一个入口的地址（`cca team entry <Team> use` 不写地址，谁都能用）：这台 Mac 连不上服务器、手里的配置里又还没有入口时，
+    /// 问管理员告诉的地址（`team.entry_use`；地址不对、经它连不上服务器时带着原因重问），通了才记下、马上同步一次
+    static func teamEntryUse(team: String) -> Handoff {
+        Handoff(arguments: ["team", "entry", team, "use"], title: "手动添加入口地址",
+                message: "在终端里运行 cca team entry Team use https://入口地址:端口（地址由管理员提供）。", inApp: true, needsForms: true)
+    }
+
     /// 恢复所有账号的默认别名（`cca team reset-aliases`，cca 3.8.6 起，PROTOCOL 4.14）：有账号在几个 Team 里都有别名时先问优先用哪个 Team 给的
     /// （`alias.team_all`），再列出要改的、问过（`alias.reset_all`）；做完是 `result` 的 `alias_reset`
     static let teamResetAliases = Handoff(arguments: ["team", "reset-aliases"], title: "恢复默认别名",

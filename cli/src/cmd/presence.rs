@@ -9,6 +9,7 @@ use super::hub::{hub_of, hubs, route, Hub, HubKind};
 use super::keyshare::{is_num, keyshare_error, keyshare_kick, keyshare_sync, KEYSHARE_EVERY};
 use super::session::{cli_alive, cli_marks_at, lstart_epoch, proc_scan, proc_starts, ps_lstart, ps_rows, ProcInfo};
 use super::table::account_named;
+use super::team::route::{self, Routes};
 use super::usage::{ago, day_gap, span, weekday_clock};
 use super::{arity, Cmd};
 use crate::core::base::{CCA_HOME, CFG, SELF_PATH};
@@ -555,8 +556,52 @@ pub fn presence_get(cfg: &Dict, path: &str, timeout: i64) -> R<(i64, Dict)> {
     hub_curl(cfg, path, &[], None, timeout)
 }
 
-/// presence_post、presence_get 共用：curl 连服务器的 `地址/路径`，extra 是请求头这些（插在 -w 前面），有 body 时经 stdin 发
+/// presence_post、presence_get 共用：curl 连服务器的 `地址/路径`，extra 是请求头这些（插在 -w 前面），有 body 时经 stdin 发。
+/// 服务器有别的地址时（入口，team/route.rs）照记着的先后一个个试：只有请求确实没发出去的（TLS 的握手都没完成：连不上、超时、
+/// 对面不是这台服务器）才换下一个地址；发出去了、没等到回话的不换地址重发（说不准服务器收没收到：邀请只能用一次，签过名的请求
+/// 再发一遍是重放）。几个地址合起来不比 timeout 长
 fn hub_curl(cfg: &Dict, path: &str, extra: &[String], body: Option<&[u8]>, timeout: i64) -> R<(i64, Dict)> {
+    let routes = Routes::of(cfg, route::Lane::Api);
+    let begin = monotonic();
+    let mut failed: Vec<String> = Vec::new();
+    let mut why = "unreachable";
+    for (i, url) in routes.order().iter().enumerate() {
+        let left = timeout as f64 - (monotonic() - begin);
+        if i > 0 && left < 2.0 {
+            break;
+        }
+        let secs = if i == 0 { timeout } else { left.ceil() as i64 };
+        match curl_once(cfg, url, path, extra, body, secs)? {
+            Sent::Reply(code, j) => {
+                routes.settle(Some(url), &failed)?;
+                return Ok((code, j));
+            }
+            Sent::Lost => break,
+            Sent::Unsent(w) => {
+                // 证书不对比连不上要紧：有一个地址是这样就照它说
+                if w != "unreachable" {
+                    why = w;
+                }
+                failed.push(url.clone());
+            }
+        }
+    }
+    routes.settle(None, &failed)?;
+    Ok((0, dict! { "error" => why }))
+}
+
+/// 一个地址上试一次的结果
+#[derive(Debug)]
+enum Sent {
+    /// 服务器回了话：(HTTP 状态码, JSON)
+    Reply(i64, Dict),
+    /// 请求没发出去（握手都没完成；证书不是钉住的那张、验不过）：原因是 unreachable | pin | cert。可以换个地址
+    Unsent(&'static str),
+    /// 发出去了、没等到回话（或者 curl 没跑成）：说不准服务器收没收到
+    Lost,
+}
+
+fn curl_once(cfg: &Dict, url: &str, path: &str, extra: &[String], body: Option<&[u8]>, timeout: i64) -> R<Sent> {
     let pins: Vec<String> = cfg.list("pins").map(|p| p.items().iter().map(|x| x.py_str()).collect()).unwrap_or_default();
     // 钉住公钥时不看证书机构（自签的证书）；没有指纹时照系统的证书机构验（-k、--pinnedpubkey 都不带，别的参数先后照旧）
     let pinned = !pins.is_empty();
@@ -573,34 +618,42 @@ fn hub_curl(cfg: &Dict, path: &str, extra: &[String], body: Option<&[u8]>, timeo
         args.extend(["--pinnedpubkey".to_string(), pins.join(";")]);
     }
     args.extend(extra.iter().cloned());
-    args.extend(["-w", "\n%{http_code}"].map(String::from));
-    args.push(format!("{}/{path}", cfg.at("url").py_str()));
+    // time_appconnect：TLS 的握手什么时候完成的（没完成是 0）——请求有没有发出去照它分
+    args.extend(["-w", "\n%{http_code} %{time_appconnect}"].map(String::from));
+    args.push(format!("{url}/{path}"));
     let mut p = Proc::new(args).stdout(Out::Capture).stderr(Out::Null).timeout((timeout + 5) as f64);
     if let Some(b) = body {
         p = p.input(b);
     }
     let sent = p.run();
     signal::check()?;
-    let Ok(r) = sent else {
-        return Ok((0, dict! { "error" => "unreachable" }));
-    };
-    if r.rc == 90 {
+    match sent {
+        Ok(r) => sent_of(r.rc, &r.out(), pinned),
+        Err(_) => Ok(Sent::Lost),
+    }
+}
+
+/// curl 的退出码和输出（最后一行是 `状态码 握手完成的时间`）→ 这一次的结果
+fn sent_of(rc: i32, out: &str, pinned: bool) -> R<Sent> {
+    if rc == 90 {
         // CURLE_SSL_PINNEDPUBKEYNOTMATCH：证书不是配置里钉住的那张
-        return Ok((0, dict! { "error" => "pin" }));
+        return Ok(Sent::Unsent("pin"));
     }
-    if pins.is_empty() && matches!(r.rc, 51 | 60) {
+    if !pinned && matches!(rc, 51 | 60) {
         // CURLE_PEER_FAILED_VERIFICATION（老版本是 51）：证书不是受信任的机构签的，或者和地址对不上
-        return Ok((0, dict! { "error" => "cert" }));
+        return Ok(Sent::Unsent("cert"));
     }
-    let text_ = r.out();
-    let (out, _, code) = text::rpartition(&text_, "\n");
-    if r.rc != 0 || !text::isdigit(code) || code == "000" {
-        return Ok((0, dict! { "error" => "unreachable" }));
+    let (out, _, tail) = text::rpartition(out, "\n");
+    let mut words = tail.split(' ');
+    let code = words.next().unwrap_or("");
+    let shook = words.next().and_then(|t| t.parse::<f64>().ok());
+    if rc != 0 || !text::isdigit(code) || code == "000" {
+        return Ok(if shook == Some(0.0) { Sent::Unsent("unreachable") } else { Sent::Lost });
     }
     let j = json::loads(out).ok().and_then(|j| j.as_dict()).unwrap_or_default();
     let code =
         text::to_int(code).ok_or_else(|| Fail::Value(format!("invalid literal for int() with base 10: {}", repr_str(code))))?;
-    Ok((code, j))
+    Ok(Sent::Reply(code, j))
 }
 
 /// 请求没成的原因（给人看的）：Team 的同步服务器的说法（team::hub_why；3.6.0 以前还有维护者的服务器的另一套）
@@ -1298,6 +1351,37 @@ mod tests {
         let moved = hub(team, Some(1.5));
         moved.cfg.set("url", "https://192.0.2.11:18443");
         assert!(!o.same(&moved), "换了地址");
+    }
+
+    /// curl 的一次结果：服务器回了话、请求没发出去（可以换个地址）、发出去了没等到回话（不换地址重发）
+    #[test]
+    fn what_one_curl_run_means() {
+        let reply = |s: R<Sent>| match s.unwrap() {
+            Sent::Reply(code, j) => (code, json::dumps(&V::Dict(j), json::Fmt::new().compact())),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(reply(sent_of(0, "{\"ok\":true}\n200 0.213456", true)), (200, r#"{"ok":true}"#.to_string()));
+        assert_eq!(reply(sent_of(0, "{\"error\":\"busy\"}\n429 0.2", true)), (429, r#"{"error":"busy"}"#.to_string()));
+        // 以前的写法（只有状态码）、回的不是 JSON
+        assert_eq!(reply(sent_of(0, "{}\n200", true)), (200, "{}".to_string()));
+        assert_eq!(reply(sent_of(0, "<html>\n502 0.1", false)), (502, "{}".to_string()));
+        // 握手都没完成：连不上（7）、解析不了（6）、超时（28）、对面不是 TLS（35：入口说它连不上服务器）、被重置（56）
+        for rc in [6, 7, 28, 35, 56] {
+            assert!(matches!(sent_of(rc, "\n000 0.000000", true), Ok(Sent::Unsent("unreachable"))), "{rc}");
+        }
+        // 握完手、请求发出去以后超时、断了：说不准服务器收没收到
+        for rc in [28, 52, 56] {
+            assert!(matches!(sent_of(rc, "\n000 0.184211", true), Ok(Sent::Lost)), "{rc}");
+        }
+        // 没有那一行（curl 被掐了）、看不懂的：也当说不准
+        assert!(matches!(sent_of(28, "", true), Ok(Sent::Lost)));
+        assert!(matches!(sent_of(0, "{}\nxyz 0.1", true), Ok(Sent::Lost)));
+        assert!(matches!(sent_of(7, "\n000", true), Ok(Sent::Lost)), "以前的写法分不出来：不重发");
+        // 证书：钉住的不是这张；照证书机构验不过（钉着指纹的不看证书机构）
+        assert!(matches!(sent_of(90, "\n000 0.000000", true), Ok(Sent::Unsent("pin"))));
+        assert!(matches!(sent_of(60, "\n000 0.000000", false), Ok(Sent::Unsent("cert"))));
+        assert!(matches!(sent_of(51, "\n000 0.000000", false), Ok(Sent::Unsent("cert"))));
+        assert!(matches!(sent_of(60, "\n000 0.000000", true), Ok(Sent::Unsent("unreachable"))));
     }
 
     /// 去看账号目录和开始盯着它之间又变了（登记出现、消失）：不睡到下一次心跳，马上回去再看

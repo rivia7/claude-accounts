@@ -11,6 +11,7 @@ import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.HostTeam
 import com.cca.remote.kit.HostToolReviewer
 import com.cca.remote.kit.Peer
+import com.cca.remote.kit.ServerPaths
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.kit.roundAway
 import com.cca.remote.model.AccountMood
@@ -64,6 +65,7 @@ import com.cca.remote.ui.reviewOutcome
 import com.cca.remote.ui.reviewTalkLine
 import com.cca.remote.ui.reviewTalkName
 import com.cca.remote.ui.teamBrowser
+import com.cca.remote.ui.teamEntries
 import com.cca.remote.ui.teamStanding
 import com.cca.remote.ui.usageEmptyReason
 import com.cca.remote.ui.usageError
@@ -738,6 +740,27 @@ class AccountPagesTest {
         val two = with(studio, plan)
         assertEquals(listOf("premium", "standard", null), listOf(two.teamTier("示例 Team", studio), two.teamTier("示例 Team", air), two.teamTier("示例 Team")))
         assertEquals(listOf("standard", "standard"), listOf(with(studio, null).teamTier("示例 Team"), with(studio, null).teamTier("示例 Team", studio)))
+    }
+
+    @Test
+    fun teamEntriesSayWhichWay() {
+        val base: Map<String, Any?> = mapOf("name" to "示例 Team", "role" to "member", "state" to "ok")
+        fun team(vararg more: Pair<String, Any?>) = HostTeam.fromJson(base + more)!!
+        // 那台电脑没给 entries（用不了入口的 Team、旧版的 cca）、还没有入口：不说
+        assertNull(Texts.teamEntries(team()))
+        assertNull(Texts.teamEntries(team("entries" to emptyList<String>())))
+        assertEquals("入口 1 个 · 这台电脑现在经 a.example.com:1 连接服务器", Texts.teamEntries(team("entries" to listOf("a.example.com:1"), "via" to "a.example.com:1")))
+        assertEquals("入口 2 个 · 这台电脑现在直接连接服务器", Texts.teamEntries(team("entries" to listOf("a.example.com:1", "b.example.com:2"))))
+        // 没同步成：不知道走哪条路，只说有几个；via 不在入口里的不算
+        assertEquals("入口 2 个", Texts.teamEntries(team("state" to "error", "entries" to listOf("a.example.com:1", "b.example.com:2"), "via" to "c.example.com:3")))
+        // 演示的两台电脑：一台直接连着服务器，一台经入口
+        val lines = state.peers.map { p -> state.listings.getValue(p.pid).status?.team?.let { Texts.teamEntries(it) } }
+        assertEquals(listOf("入口 1 个 · 这台电脑现在直接连接服务器", "入口 1 个 · 这台电脑现在经 entry.example.com:18445 连接服务器"), lines)
+        // 设置里配对的电脑下面：这台手机经入口连着时才说（请求走的那个先说）
+        assertNull(Texts.peerEntry(null))
+        assertNull(Texts.peerEntry(ServerPaths(entries = listOf("a.example.com:1"))))
+        assertEquals("这台手机现在经入口 a.example.com:1 连接服务器", Texts.peerEntry(ServerPaths(listOf("a.example.com:1", "b.example.com:2"), api = "a.example.com:1", relay = "b.example.com:2")))
+        assertEquals("这台手机现在经入口 b.example.com:2 连接服务器", Texts.peerEntry(ServerPaths(listOf("b.example.com:2"), relay = "b.example.com:2")))
     }
 
     @Test

@@ -27,6 +27,8 @@ protocol Backend: AnyObject {
     func fingerprint(on server: ServerRef) -> String?
     /// 配对的电脑所在的服务器（每台一次）
     func servers() -> [ServerRef]
+    /// 这台手机到这台服务器现在怎么走（RemoteClient.paths：有哪些入口、现在经哪个；演示的直接连着）
+    func paths(on server: ServerRef) -> ServerPaths
     /// 在这台服务器上登记推送（Pusher）；sids：只推这几个会话，nil 是都推；usage：也推额度的通知，nil 是不说
     func pushSet(on server: ServerRef, token: String, env: String, sids: [String]?, usage: Bool?) async -> PushSetResult
     /// 通知扩展用的通知密钥照配对表重写一遍（一样就不动）
@@ -117,6 +119,8 @@ final class LiveBackend: Backend {
     func fingerprint(on server: ServerRef) -> String? { client.fingerprint(on: server) }
 
     func servers() -> [ServerRef] { client.servers() }
+
+    func paths(on server: ServerRef) -> ServerPaths { client.paths(on: server) }
 
     func pushSet(on server: ServerRef, token: String, env: String, sids: [String]?, usage: Bool?) async -> PushSetResult {
         await client.pushSet(on: server, token: token, env: env, sids: sids, usage: usage)
