@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 77, date: "12 月 30 日", title: "Team 的入口：连不上服务器的设备，换一条路照样同步", points: [
+            .init(symbol: "point.3.connected.trianglepath.dotted", text: "Team 的服务器可以有入口了：另一台机器上只转发连接的小程序。手机连不上服务器、连得上入口时，经它照样看账号、接远程会话。"),
+            .init(symbol: "lock.shield", text: "入口看不到内容，加密的另一头还是服务器。它的地址由配对的二维码和配对的电脑带给手机，不用自己填；有几个时手机自己挑连得上的。"),
+            .init(symbol: "person.3", text: "「共享与同步」里每台电脑多一行：这个 Team 有几个入口，那台电脑现在是直接连接服务器，还是经哪个入口连接。手机自己经入口连着时，设置里那台电脑下面也写着。"),
+            .init(symbol: "desktopcomputer", text: "添加入口要在电脑上做（创建这个 Team 的那台）。电脑上的 cca 要更新到 4.2.4，Team 的服务器也要更新才认得入口；没有入口的 Team 和以前一样。"),
+        ], art: "office"),
         ReleaseNote(n: 76, date: "12 月 29 日", title: "看 Gemini 账号实际回答的是不是你选的模型", points: [
             .init(symbol: "tablecells", text: "Gemini 账号的账号页多了「实际模型」：Antigravity 的每次请求（命令行和 App 里的都算），你选的模型和服务器报的、实际回答的模型是否一致，列出近 30 天各有几次。"),
             .init(symbol: "equal.circle", text: "结论有一致、变体、不一致三种：变体是名称比选的模型多出几段的版本，多半是灰度、试验中的。只比对模型名：名称一致不代表没有「降智」，那个用「模型检测」查。"),

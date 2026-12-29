@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.2.4", title: "Team 的入口：连不上服务器的设备，换一条路照样同步", points: [
+            .init(symbol: "point.3.connected.trianglepath.dotted",
+                  text: "有的设备连不上 Team 的服务器，却连得上另一台机器。在那台机器上装一个入口，这些设备就经它同步配置和用量、接远程会话，和直接连一样。"),
+            .init(symbol: "lock.shield",
+                  text: "入口只转发连接，看不到内容：加密的另一头还是服务器。一个 Team 最多 8 个，各台设备自己挑连得上的，连不上的过一阵再试。"),
+            .init(symbol: "plus.circle",
+                  text: "创建 Team 的设备在 Team 卡片里点「添加入口…」，或者运行 cca team entry。已经连不上服务器的设备，用「更多」里的「手动添加入口地址…」。"),
+            .init(symbol: "arrow.triangle.2.circlepath",
+                  text: "用之前：Team 的服务器要先更新（重新部署），才认得入口；手机的 App 也要更新，才看得到入口、经它连接。不加入口的 Team 不用动。"),
+        ], art: "route"),
         ReleaseNote(version: "4.2.3", title: "用 iPhone 登录时另开一个窗口，cca 照常能用", points: [
             .init(symbol: "macwindow.on.rectangle",
                   text: "在 iOS 设备上登录要几分钟，以前会挡住整个 cca。现在它另开一个窗口：左边是手机的画面，右边是进度和要你答的话，主窗口照常用。"),

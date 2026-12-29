@@ -21,6 +21,17 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.2.4",
+            title = "Team 的入口：连不上服务器的设备，换一条路照样同步",
+            points = listOf(
+                CardPoint(Glyph.Server, "Team 的服务器可以有入口了：另一台机器上只转发连接的小程序。手机连不上服务器、连得上入口时，经它照样看账号、接远程会话。"),
+                CardPoint(Glyph.LockShield, "入口看不到内容，加密的另一头还是服务器。它的地址由配对的二维码和配对的电脑带给手机，不用自己填；有几个时手机自己挑连得上的。"),
+                CardPoint(Glyph.People, "「共享与同步」里每台电脑多一行：这个 Team 有几个入口，那台电脑现在是直接连接服务器，还是经哪个入口连接。手机自己经入口连着时，设置里那台电脑下面也写着。"),
+                CardPoint(Glyph.Computer, "添加入口要在电脑上做（创建这个 Team 的那台）。电脑上的 cca 要更新到 4.2.4，Team 的服务器也要更新才认得入口；没有入口的 Team 和以前一样。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.2.1",
             title = "看 Gemini 账号实际回答的是不是你选的模型",
             points = listOf(
