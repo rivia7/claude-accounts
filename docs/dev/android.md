@@ -150,7 +150,7 @@ Gradle 的依赖校验开着：`android/gradle/verification-metadata.xml` 记着
 - `image`：照 Dockerfile 建镜像（名字是 Dockerfile 的 SHA-256 前 12 位：改了它就是新镜像，以前的删掉）。头一次十分钟上下，日志在测试机的 `logs/`
 - `status`、`clean`：测试机上属于这里的东西、全删掉
 
-测试机上只动这几样（不装宿主的包、不改 crontab、不 `docker image prune`），一次只跑一个 box.sh（`flock`）：
+测试机上只动这几样（不装宿主的包、不改 crontab、不 `docker image prune`），一次只跑一个 box.sh（`flock`；别的正在用时说一句、等它用完，最多一个钟头：`LOCK_WAIT`，用得最久的一次是整套 `shots`，十八分钟上下）：
 
 | 东西 | 是什么 |
 |---|---|

@@ -38,6 +38,9 @@ EMU=cca-android-emu           # 模拟器的容器
 GRADLE_VOL=cca-android-gradle # Gradle 的缓存：下载的依赖、编译的缓存
 AVD_VOL=cca-android-avd       # 模拟器的设备（api37、api26、tablet）和调试版签名的钥匙（镜像里的 ANDROID_USER_HOME）
 PKG=com.cca.remote
+# 别的 box.sh 正在用测试机时最多等几秒。要比用得最久的一次长得多：整套 shots 现在十八分钟上下（截图越加越多），e2e 十一分钟；
+# 以前等一刻钟，排在一次 shots 后面的还没等到就停了。一个钟头：排在两个后面也等得到
+LOCK_WAIT=3600
 TASKS=(:kit:test :app:testDebugUnitTest :guest:installDist :app:assembleDebug) # build 默认编的、deps 照着记校验和的
 # 发布用的签名证书的 SHA-256（DER 的；apksigner verify --print-certs 打的就是它）：这台 Mac 上的钥匙、签好的安装包都对着它查
 # （docs/dev/android.md「签名和发布」）。换钥匙的话装过的手机要先卸载才装得上新的：别换
@@ -1158,7 +1161,10 @@ box_main() {
 	shift
 	mkdir -p "$DIR" "$OUT" "$LOGS"
 	exec 9>"$DIR/.lock"
-	flock -w 900 9 || die "别的 box.sh 一刻钟还没用完测试机（${DIR}/.lock）"
+	if ! flock -n 9; then
+		say "别的 box.sh 正在用测试机，等它用完（最多 $((LOCK_WAIT / 60)) 分钟）"
+		flock -w "$LOCK_WAIT" 9 || die "别的 box.sh $((LOCK_WAIT / 60)) 分钟还没用完测试机（${DIR}/.lock）"
+	fi
 	case "$cmd" in
 	build | gradle | deps | image | e2e | release-build)
 		[ "$cmd" != e2e ] || { rm -rf "$OUT/e2e" && mkdir -p "$OUT/e2e"; } # 后面哪一步没成，拿回去的都是空的，不是上一次的
