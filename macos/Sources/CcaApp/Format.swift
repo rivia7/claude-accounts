@@ -301,6 +301,23 @@ struct UseFirstMark: View {
     }
 }
 
+/// 账号正在做的事前面的记号：转圈；在 iOS 设备上登录、停下来等人的是一只手（橙色：要去处理）。字另外写（`Texts.activity`），读屏不念它。
+struct ActivityMark: View {
+    let kind: ActivityKind
+    var size: ControlSize = .small
+
+    var body: some View {
+        if kind == .iosLogin(.waiting) {
+            Image(systemName: "hand.raised.fill")
+                .font(.system(size: size == .mini ? 10 : 13))
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+        } else {
+            ProgressView().controlSize(size)
+        }
+    }
+}
+
 /// 账号头像：和启动器图标右下角一样的标识（文字 + 颜色）；API 账号是钥匙。最高档的套餐（Ultra、Pro 500）只在侧栏里有光晕：
 /// 一道细的渐变环，环外一层很淡的柔光。光晕画在头像外面、不改变占的位置，最远伸出 haloRoom：放它的地方得留出这么宽，
 /// 不然会被裁掉（侧栏的一格只到头像的边）。

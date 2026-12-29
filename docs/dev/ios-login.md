@@ -93,6 +93,8 @@ bash 的 `ios_remote_login`（Claude、Codex）、`ios_agy_login`、`ios_login_p
    Codex 给出登录网址以后自己只等 10 分钟（`ios_agent.rs` 的 `CODEX_WAIT`），过了授权也没用。所以退出码 20 时 stdout 头一行是为什么停下、要人做什么，Codex 的第二行是最晚几点要做完，都写在那一问里（App 里只看得到那一问）；`login-page --ios` 的是在别的机器上开始的，不知道是几点，只说尽快。登录已经自己结束了的（`ios_login_gone`：要叫人、要请 Gemini 以前，还有答完以后都看），当场说清楚为什么、锁屏，不再问、也不再让手机接着走；
 5. 先结束画面、等它断开，再锁屏（`ios-run … lock`，后台做，退出以前等它）。开着画面时 `ios-run` 带 `keep`：拿到授权码自己不锁屏。没开画面时照旧在同一次里锁；
 6. `ios_finish`（各个登录的 EXIT）：画面、锁屏都收尾，`py ios-cleanup` 给没锁上的锁上、让设备解析程序还原。取消、Ctrl-C、App 的「停止」都走这里。
+   收尾在登录那一层子 shell 里做，App 等的是外面的 cca 退出，所以 `cmd_login` 里有 `trap 'exit 143' TERM`：收到 TERM 等那一层退了自己才退。不写的话它马上就没了，手机还没锁屏，App 就当停好了，
+   又能在同一台手机上开始下一次登录。
 
 手机没事、swipt 却报超时的有两处，脚本自己再试，别处不直接调：打开 App 一律经 `launchApp`（swipt 只等 3.5 秒，iOS 27 上有时 App 已经打开了才答：照前台是哪个 App 认，看了 5.5 秒还不是它才再打开，最多 3 次），
 读屏幕一律经 `readAgain`（`readScreen`、`readText`）。没装、锁着、断开了这些再试也没用的当场报错。
@@ -227,6 +229,21 @@ agy 1.6.3 上量过的（2026-12-24，离线：假的登录、假的 API）：
 - 起它的不能是 bash 的函数（`py`）：`$!` 要是它本身，TERM 才到得了、`wait` 才等得到画面真的断开。它每 250 毫秒看一次父进程和会话文件，cca 没了自己退。
 - 画面结束要在锁屏以前：录屏停下来的那条系统通知在下一次锁屏 / 解锁时出，锁了屏再断开，它会挡着下一次登录。
 
+## App 的登录窗口（`PhoneLoginWindow`、`AppModel.phoneLogin`）
+
+一次登录要几分钟，还可能停下来等人。以前它是主窗口上的弹层：这段时间主窗口什么都点不了，别的提问会话也开不了。现在它有自己的窗口，左边是手机的画面（跟着窗口放大），右边是 cca 现在说的、问的，主窗口照常用。
+
+- **只有这个账号在忙**：`AppModel.phoneLogin` 记着是哪个账号、它的提问会话，不占 `flow`；`activity` 照它现算（`ActivityKind.iosLogin`），所以这个账号的打开、检测、改别名、删除都要等：登录的命令从头到尾用着开始时的键。
+  登录邮件不用等（`mailBusy`）：手机上要验证码时，正好在 App 里复制。
+- **一次一个**（`phoneLoginBlocks`）：同一个账号再点登录是把窗口放到前面；别的账号在手机上登录要等它（几个账号可能是同一台手机）；ChatGPT 账号正在手机上登录时，别的 ChatGPT 账号在这台 Mac 上登录也要等（都用 1455 端口，后开的会让先开的退出）。
+  别的在这台 Mac 上登录的不用等。正在测试它的连接、正在更新 App 时不开始；登录着时 App 不更新（更新完要重新打开）。
+- **什么时候出来**（`PhoneLoginSignal`）：开始时放到最前面。关掉它，登录照常进行，只是画面断开；停下来问、没登录成、做完了有要留意的时候它自己出来，不抢键盘（人可能正在别处打字），cca 不在最前面时另弹一条通知。同一题换了说明再发，不重复叫人。
+  登录好了它自己关掉，主窗口上有一条提示，看不到主窗口时是通知。要找它：账号页的「显示窗口」、菜单栏面板里的那一行、那条通知。
+- **停止**：窗口留着写「正在停止」，cca 退出了（上面第 6 步）才算完，这以前别的账号还不能在手机上登录。不给 Esc：在画面里敲键盘时容易碰到。真的退出 cca（菜单栏、应用菜单的「退出」）先问一句（`confirmQuit`；注销、关机不问），
+  登录就停了；App 不在了，手机照样由 cca 锁屏：它的输出接的是文件，不会因为没人读断掉。
+- **放在哪**（`PhoneLogin.place`）：头一次在主窗口右边，放不下放左边，再不行靠屏幕右边、往下错开一点；以后照上次放的（`phone-login`）。它是自己建的 `NSWindow`，不是 SwiftUI 的窗口：主窗口没开、只有菜单栏图标时也要打得开，露出来时抢不抢键盘要自己定。
+  数主窗口的地方（`WindowOpener.main`、再打开 App 时）用 `PhoneLoginWindow.owns` 排除它。
+
 ## 测试
 
 - `cargo test`：`login::ios*`（先后、名字、目录、Team 的设备解析程序同意过才运行、自己配的怎么盖过 Team 的、`remote_swipt_command`、在那台 Mac 上起设备解析程序的那段 perl（这台机器上有的几种 shell 都真的跑一遍，断开时只收到一次中断、来得及收尾）、桥：没有凭证进不来、令牌不出现、只有轮到人时能操作、断开以前松开、换上游、先看不了的等会话文件再看一次、
@@ -234,9 +251,10 @@ agy 1.6.3 上量过的（2026-12-24，离线：假的登录、假的 API）：
   解码器坏了、画布空了、重新连接。要 Node）。真的解码要在真的浏览器里看：假手机推一路 HEVC，在无界面的 Chrome 里喂一帧长度写错的、经 CDP 的 `Browser.crashGpuProcess` 让显卡进程重启。
 - regress `10f2.ios`：假的 `swipt`（`tests/setup.sh`：核对脚本经 stdin、网址不进命令行）、假 ssh 的 `swiptmac`（控机：自己的 HOME、自己的 swipt）、`ios_hub.rb`（假的 Device Hub）、`ios_view.rb`（扮 App：看画面、在不该点的时候点一下）。
   `$T/swipt_need_human` 停一次等人，`$T/swipt_hold` 让手机的操作停住（测试要在这时候看画面），`$T/swipt_fail` 是报错；`$T/hub_hold` 让控机的画面一直连不上（`late_run`：等那一问出来了才放开，测画面来得晚），
-  等画面的 5 秒用 `CCA_SCREEN_WAIT=1` 调短。
+  等画面的 5 秒用 `CCA_SCREEN_WAIT=1` 调短。停掉的两种（问着的时候取消、操作着的时候给整个进程组发 TERM）看的是先锁屏、cca 再退出（`stop_seq`）。
 - 请 Gemini 接着做：suite 的 `ios_helper`（真的 `cca-core`，bash 那一头由假的 `cca` 顶着：能请谁、给它的限制、每个工具、看到什么、不该看的没看到、没做成的各种、停止、第二回）；`tests/tool/fake/ios.rs`（假的 swipt、假 agy 的 `acp`：照 `ios_helper` 里一行一步地用工具，
   收到什么记在 `helper.log`；超过 10240 字节的图和真的一样不给）；regress `10f2.gem`（真的 cca 从头走一遍：怎么问、怎么记、怎么起 agy、限制加没加上）。
   真的 agy 离线跑一遍：临时的 HOME 里放一份假的登录文件，`CLOUD_CODE_URL` 指到本机假的 API（回的是照着用工具的 `functionCall`），`ios-assist` 起的 `CCA_SELF` 换成直接 `exec agy` 的脚本；看请求里的 `functionResponse` 有没有 `inlineData`。agy 换了大版本就跑一次。
-- App：契约测试 `FlowTests` 的 `iosRemoteTests`（事件、谁能操作、画面晚到；拿真的解码器喂坏的一帧，看它自己要一帧完整的）；`flow-ios-verify`、`flow-ios`（画面）、`flow-ios-nopicture`、`flow-ios-failed`、`account-ios` 几个截图场景。
+- App：契约测试 `FlowTests` 的 `iosRemoteTests`（事件、谁能操作、画面晚到；拿真的解码器喂坏的一帧，看它自己要一帧完整的）、`PhoneLoginTests`（登录窗口：谁在忙、谁要等、什么时候叫人、停止等 cca 退出、放在哪）；截图场景 `flow-ios-verify`、`flow-ios`（画面）、`flow-ios-nopicture`、`flow-ios-failed` 是登录窗口的几种样子，
+  `flow-ios-main` 是登录着时的账号页、总览、菜单栏面板，另有 `account-ios`。窗口的开关、键盘、退出时那一问要真的点一遍，截图看不出来。
 - 真的手机上：要维护者同意（真的账号、真的手机）。

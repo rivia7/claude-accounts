@@ -42,6 +42,8 @@ enum ActivityKind: Sendable, Equatable {
     case iosPrepare
     /// 改用 Team 写的怎么连手机：先和 Team 同步一次
     case iosImport
+    /// 在 iOS 设备上登录：几分钟，问答在它自己的窗口里（AppModel.phoneLogin）
+    case iosLogin(PhoneLogin.Step)
 }
 
 /// 一个账号正在做的事（按钮旁边显示进度）。
@@ -141,6 +143,8 @@ struct AppHooks {
     /// 复制密文（API key）：剪贴板标成机密，过一会儿还是它就清掉（App 里是 SecretClipboard）。不进提示、不进读屏。
     var copySecret: @MainActor (String) -> Void = { _ in }
     var showMainWindow: @MainActor () -> Void = {}
+    /// 在 iOS 设备上登录的窗口：打开、叫人、关掉（App 里是 PhoneLoginWindow）
+    var phoneLogin: @MainActor (PhoneLoginSignal) -> Void = { _ in }
     var terminate: @MainActor () -> Void = {}
     /// 读屏软件播报（提示条出现时）。
     var announce: @MainActor (String) -> Void = { _ in }
@@ -1037,7 +1041,7 @@ final class AppModel {
             // 一个工具一次只测一批；正在查用量时等下一分钟（两边都要核实路由器上的节点，错开）
             guard !exitPolling.contains(t), !usageRefreshing.contains(t),
                   !usageRefreshingKeys.contains(where: { $0.tool == t }) else { continue }
-            let items = accounts(t).filter { $0.can.check && ($0.isAPI || $0.login == .loggedIn) && activities[$0.ref] == nil }.map { a in
+            let items = accounts(t).filter { $0.can.check && ($0.isAPI || $0.login == .loggedIn) && activity($0.ref) == nil }.map { a in
                 // 换了节点的旧结果说的不是现在的出口：算没测过
                 UsagePolling.Item(key: a.key, inUse: a.appRunning || a.cliSessions > 0,
                                   updated: max(a.health?.applies == true ? a.health?.checkedAt ?? 0 : 0, exitAttempted[a.ref] ?? 0))
@@ -1145,7 +1149,7 @@ final class AppModel {
     }
 
     private func launch(_ ref: AccountRef, kind: ActivityKind, command: CcaCommand, title: String) {
-        guard phase == .ready, let client, activities[ref] == nil else { return }
+        guard phase == .ready, let client, activity(ref) == nil else { return }
         activities[ref] = Activity(kind: kind)
         let prompter = hooks.prompter
         Task { [weak self] in
@@ -1165,7 +1169,7 @@ final class AppModel {
 
     /// 出口检测（`cca [codex] check KEY --json`）。
     func checkExit(_ ref: AccountRef) {
-        guard phase == .ready, let client, activities[ref] == nil else { return }
+        guard phase == .ready, let client, activity(ref) == nil else { return }
         activities[ref] = Activity(kind: .check)
         let prompter = hooks.prompter
         track { [weak self] in
@@ -1189,7 +1193,7 @@ final class AppModel {
         let now = Date().timeIntervalSince1970
         for t in visibleTools where toolState(t)?.enabled ?? (t == .claude) {
             guard !exitPolling.contains(t) else { continue }   // 这个工具正好在后台测，跳过
-            let keys = accounts(t).filter { $0.can.check && ($0.isAPI || $0.login == .loggedIn) && activities[$0.ref] == nil }.map(\.key)
+            let keys = accounts(t).filter { $0.can.check && ($0.isAPI || $0.login == .loggedIn) && activity($0.ref) == nil }.map(\.key)
             guard !keys.isEmpty else { continue }
             for k in keys { exitAttempted[AccountRef(tool: t, key: k)] = now }
             exitPolling.insert(t)
@@ -1262,6 +1266,10 @@ final class AppModel {
     /// 开始改别名：选中这个账号，它的名字变成输入框。别名被 Team 锁定了的不改（cca 也不让改：`alias_locked`）
     func beginRename(_ ref: AccountRef) {
         guard account(ref)?.aliasLocked != true else { return }
+        if phoneLoginRunning(ref) {   // 登录的命令一直用着现在的键
+            showToast("\(accountName(ref)) 正在 iOS 设备上登录，完成后再改别名", .info)
+            return
+        }
         renameError = nil
         show(ref)
         aliasEditing = ref
@@ -1276,7 +1284,7 @@ final class AppModel {
     /// 改别名（`cca [codex] rename KEY 新别名`；新别名空着就去掉别名、只留邮箱）。成功后输入框收起、选中改名后的账号
     /// （新的键是 cca 打在 stdout 上的，App 不自己拼）；cca 说不行时把原因写在输入框下面，接着改。
     func rename(_ ref: AccountRef, to alias: String) {
-        guard phase == .ready, let client, activities[ref] == nil else { return }
+        guard phase == .ready, let client, activity(ref) == nil else { return }
         let wanted = alias.trimmingCharacters(in: .whitespacesAndNewlines)
         activities[ref] = Activity(kind: .rename)
         renameError = nil
@@ -1320,7 +1328,7 @@ final class AppModel {
     /// （和改别名一样：转圈、提示 cca 的那句话、选中改名后的账号；新的键是 cca 给的，App 不自己拼）；几个时走提问会话，由 cca 问用哪个
     /// （`alias.team`，默认是现在照的那个）。改别名的输入框开着时先收起
     func resetAlias(_ ref: AccountRef) {
-        guard phase == .ready, let client, activities[ref] == nil, let a = account(ref), aliasResettable(a) else { return }
+        guard phase == .ready, let client, activity(ref) == nil, let a = account(ref), aliasResettable(a) else { return }
         if aliasEditing == ref { cancelRename() }
         if a.teamAliases.count > 1 {
             let h = Handoff.aliasTeam(prefix: prefix(ref.tool), key: ref.key, name: a.displayName)
@@ -1397,8 +1405,10 @@ final class AppModel {
         h.inApp && promptSupported && (!h.needsForms || formsSupported)
     }
 
-    /// 运行一条要和用户交互的命令：能在 App 里问完的在 App 里问，否则（cca 太旧、这条还没搬过来）开终端。
+    /// 运行一条要和用户交互的命令：能在 App 里问完的在 App 里问，否则（cca 太旧、这条还没搬过来）开终端。在 iOS 设备上登录的在它自己的窗口里问。
     func run(_ h: Handoff) {
+        if let ref = h.loginAccount, phoneLoginBlocks(ref, onPhone: h.onPhone) { return }
+        if h.onPhone, canAskInApp(h) { return runOnPhone(h) }
         guard canAskInApp(h), flow == nil, let client else {
             if flow == nil { runInTerminal(h) }
             return
@@ -1478,6 +1488,101 @@ final class AppModel {
         sheet = nil
     }
 
+    // MARK: 在 iOS 设备上登录（PROTOCOL 4.15）
+
+    /// 在 iOS 设备上登录的那一次：要几分钟，问答和手机的画面在它自己的窗口里（PhoneLoginWindow），不占 `flow`、不弹在主窗口上，App 照常用，
+    /// 只有这个账号在忙（`activity`）。没登录成、做完了要提醒的留着，看过了（closePhoneLogin）才没有。同一时间一个
+    private(set) var phoneLogin: PhoneLogin?
+
+    /// 这个账号正在 iOS 设备上登录（停的时候在收尾也算）；不写账号的是有没有
+    func phoneLoginRunning(_ ref: AccountRef? = nil) -> Bool {
+        guard let p = phoneLogin, p.flow.isRunning else { return false }
+        return ref == nil || p.ref == ref
+    }
+
+    /// 要人过来：停下来在问、没登录成、做完了要提醒（菜单栏图标带标记）
+    var phoneLoginWaiting: Bool { phoneLogin.map { $0.flow.phase != .working } ?? false }
+
+    /// 登录邮件现在打不开、验证码复制不了（这个账号在做别的）。在 iOS 设备上登录着的不算：手机上要验证码时，正好在这里复制
+    func mailBusy(_ ref: AccountRef) -> Bool { activities[ref] != nil }
+
+    /// 把那个窗口放到最前面（关掉了的重新打开）
+    func showPhoneLogin() {
+        if phoneLogin != nil { hooks.phoneLogin(.show) }
+    }
+
+    /// 看过了（没登录成、要提醒的那一页点了「好」，或者关掉了窗口）。还在登录的不动：关掉窗口，登录照常进行
+    func closePhoneLogin() {
+        guard phoneLogin != nil, !phoneLoginRunning() else { return }
+        phoneLogin = nil
+        hooks.phoneLogin(.close(nil))
+    }
+
+    func accountName(_ ref: AccountRef) -> String { account(ref)?.displayName ?? ref.key }
+
+    /// 有账号正在 iOS 设备上登录，要登录 ref 的这一次开不了：把那个窗口放到前面，返回 true。同一个账号不再开一次（后开的会把先开的挤掉）；在手机上
+    /// 一次只登录一个（几个账号可能是同一台手机）；ChatGPT 账号在哪登录都一次一个（都用这台 Mac 的 1455 端口，后开的会让先开的退出）
+    private func phoneLoginBlocks(_ ref: AccountRef, onPhone: Bool) -> Bool {
+        guard phoneLoginRunning(), let p = phoneLogin else { return false }
+        if p.ref != ref {
+            guard onPhone || (ref.tool == .codex && p.ref.tool == .codex) else { return false }
+            showToast(Texts.phoneLoginBusy(accountName(p.ref), stopping: p.flow.stopping, next: accountName(ref)), .info)
+        }
+        showPhoneLogin()
+        return true
+    }
+
+    private func runOnPhone(_ h: Handoff) {
+        guard let client, let ref = h.loginAccount else { return runInTerminal(h) }
+        if updating {   // 更新完 App 要重新打开
+            showToast("正在更新 cca App，更新完再登录", .info)
+            return
+        }
+        if let kind = activities[ref]?.kind, [.ios, .iosPrepare, .iosImport].contains(kind) {
+            showToast("正在连接 \(accountName(ref)) 的 iOS 设备，完成后再登录", .info)
+            return
+        }
+        do {
+            let session = try client.startSession(h.arguments)
+            // 上一次的那一页话（没登录成……）还留着的换成这一次
+            phoneLogin = PhoneLogin(ref: ref, flow: FlowModel(handoff: h, session: session, onMove: { [weak self] f, was in
+                self?.phoneLoginMoved(f, from: was)
+            }, onEnd: { [weak self] f, end in
+                self?.phoneLoginEnded(f, end)
+            }))
+            showPhoneLogin()
+        } catch {
+            runInTerminal(h)
+        }
+    }
+
+    private func phoneLoginMoved(_ f: FlowModel, from was: FlowModel.Phase) {
+        guard let p = phoneLogin, p.flow === f else { return }
+        if case .asking(let e) = f.phase, case .asking(let prev) = was, prev.q == e.q { return }   // 同一题换了说明再发：叫过了
+        if let notice = Texts.phoneLoginNotice(p.ref, name: accountName(p.ref), f.phase) { hooks.phoneLogin(.attention(notice)) }
+        if !f.isRunning { Task { [weak self] in await self?.afterAction() } }   // 没登录成的，原来的登录可能已经退出了
+    }
+
+    private func phoneLoginEnded(_ f: FlowModel, _ end: FlowModel.End) {
+        guard let p = phoneLogin, p.flow === f else { return }
+        let name = accountName(p.ref)
+        phoneLogin = nil
+        switch end {
+        case .success(let r):
+            reloginStarted[p.ref] = Date().timeIntervalSince1970   // 从登录好了起盯着它的用量：点的时候可能是十几分钟以前了
+            let said = nonEmpty(r?.message) ?? "\(name) 已在 iOS 设备上登录"
+            showToast(said, .success)
+            hooks.phoneLogin(.close(Texts.phoneLoginDone(p.ref, name: name, said)))
+        case .cancelled:
+            showToast("已停止登录 \(name)", .info)
+            hooks.phoneLogin(.close(nil))
+        case .terminal(let t):
+            hooks.phoneLogin(.close(nil))
+            present(.handoff(Handoff(event: t)))
+        }
+        Task { [weak self] in await self?.afterAction() }
+    }
+
     /// cca 说这一步要用户来做（`terminal` 事件）：配置路由器、配置本机 Clash、准备账号专属的浏览器能在 App 里问，别的交给终端。
     private func presentHandoff(_ e: TerminalEvent) {
         let form: Handoff? = e.code == .routerSetup ? .routerSetup : e.code == .localSetup ? .localSetup
@@ -1552,6 +1657,10 @@ final class AppModel {
     /// 在终端里用这个账号：不给文件夹就用最近用的那个，一个都没有时先选一个。review：这个会话打开并行评审（要 `sessionReviewer`），不记。
     func openSession(_ ref: AccountRef, directory: String? = nil, review: Bool = false) {
         guard let a = account(ref), a.can.cli else { return }
+        if phoneLoginRunning(ref) {   // 还没登录好的会再问一次登录
+            showToast("\(a.displayName) 正在 iOS 设备上登录，完成后再打开", .info)
+            return
+        }
         guard let dir = directory ?? sessionDirectories.first ?? (isFixtureMode ? homeDir : nil) else {
             chooseSessionDirectory(ref, review: review)
             return
@@ -1798,7 +1907,7 @@ final class AppModel {
     }
 
     func iosTest(_ ref: AccountRef) {
-        guard phase == .ready, let client, iosLoginSupported, activities[ref] == nil else { return }
+        guard phase == .ready, let client, iosLoginSupported, activity(ref) == nil else { return }
         activities[ref] = Activity(kind: account(ref)?.iosLogin?.takesMinutes == true ? .iosPrepare : .ios)
         let prompter = hooks.prompter
         Task { [weak self] in
@@ -1811,7 +1920,7 @@ final class AppModel {
     }
 
     func iosAuto(_ ref: AccountRef, on: Bool) {
-        guard phase == .ready, let client, iosLoginSupported, activities[ref] == nil else { return }
+        guard phase == .ready, let client, iosLoginSupported, activity(ref) == nil else { return }
         activities[ref] = Activity(kind: .ios)
         let prompter = hooks.prompter
         Task { [weak self] in
@@ -1826,7 +1935,7 @@ final class AppModel {
 
     /// 在 iOS 设备上登录时显不显示手机的实时画面：这台 Mac 上的账号都照它（ref 只是从哪个账号的页面点的）
     func iosScreen(_ ref: AccountRef, on: Bool) {
-        guard phase == .ready, let client, iosLoginSupported, activities[ref] == nil else { return }
+        guard phase == .ready, let client, iosLoginSupported, activity(ref) == nil else { return }
         activities[ref] = Activity(kind: .ios)
         let prompter = hooks.prompter
         Task { [weak self] in
@@ -1843,7 +1952,7 @@ final class AppModel {
 
     /// 登录的脚本没走完时请谁接着做：这台 Mac 上的账号都照它（ref 只是从哪个账号的页面点的）
     func setIOSHelper(_ ref: AccountRef, _ who: IOSHelper) {
-        guard phase == .ready, let client, let now = state?.config?.iosLogin?.helper, now != who, iosLoginSupported, activities[ref] == nil else { return }
+        guard phase == .ready, let client, let now = state?.config?.iosLogin?.helper, now != who, iosLoginSupported, activity(ref) == nil else { return }
         activities[ref] = Activity(kind: .ios)
         let prompter = hooks.prompter, name = iosHelpers.first { .account($0.key) == who }?.displayName
         Task { [weak self] in
@@ -1863,7 +1972,7 @@ final class AppModel {
 
     /// 照 Team 写的怎么连手机来（`cca ios import <Team>`）：要在这台 Mac 上运行它的设备解析程序、要去掉这台 Mac 上自己配的时 cca 先问（`consent.ios_import`）
     func iosImport(_ ref: AccountRef, _ team: IOSTeamHost) {
-        guard phase == .ready, let client, iosLoginSupported, activities[ref] == nil else { return }
+        guard phase == .ready, let client, iosLoginSupported, activity(ref) == nil else { return }
         activities[ref] = Activity(kind: .iosImport)
         let prompter = hooks.prompter
         Task { [weak self] in
@@ -1876,7 +1985,7 @@ final class AppModel {
     }
 
     func iosForget(_ ref: AccountRef, scope: IOSForgetScope) {
-        guard phase == .ready, let client, iosLoginSupported, activities[ref] == nil else { return }
+        guard phase == .ready, let client, iosLoginSupported, activity(ref) == nil else { return }
         activities[ref] = Activity(kind: .ios)
         let prompter = hooks.prompter
         Task { [weak self] in
@@ -2614,6 +2723,7 @@ final class AppModel {
 
     /// 登录、重新登录。默认开启了 iOS 设备登录的账号直接在 App 提问会话里经 Swipt 完成；其余在终端里打开账号专属的浏览器。
     func relogin(_ a: Account) {
+        if phoneLoginBlocks(a.ref, onPhone: false) { return }
         reloginStarted[a.ref] = Date().timeIntervalSince1970
         if iosLoginSupported, a.iosLogin?.ready == true, a.iosLogin?.auto == true {
             reloginOnIOS(a)
@@ -2627,7 +2737,7 @@ final class AppModel {
         }
     }
 
-    /// 通过配好的远程 iOS 设备完成登录（在 App 提问会话里运行 `cca [codex|agy] login KEY --ios`）。
+    /// 通过配好的远程 iOS 设备完成登录（提问会话，在它自己的窗口里：`cca [codex|agy] login KEY --ios`）。
     func reloginOnIOS(_ a: Account) {
         guard iosLoginSupported else { return }
         reloginStarted[a.ref] = Date().timeIntervalSince1970
@@ -2636,6 +2746,7 @@ final class AppModel {
 
     /// 强制在终端里用这台 Mac 上的浏览器登录（`cca [codex|agy] login KEY --local`）。
     func reloginLocal(_ a: Account) {
+        if phoneLoginBlocks(a.ref, onPhone: false) { return }
         reloginStarted[a.ref] = Date().timeIntervalSince1970
         let h = Handoff.localLogin(prefix: prefix(a.tool), key: a.key, name: a.displayName, relogin: a.login != .loggedOut)
         if a.login == .loggedIn, !loginExpired(a) {
@@ -2651,7 +2762,7 @@ final class AppModel {
     /// 会用掉一次重置机会），同意后重置，带回重置后的用量。用量还不需要重置时 OpenAI 不扣次数，只提示一句。
     /// 同意之后就会用掉一次：跑完为止，App 退出也不杀（PROTOCOL 1），所以不登记到 cancelOnQuit。
     func resetQuota(_ ref: AccountRef) {
-        guard phase == .ready, let client, activities[ref] == nil else { return }
+        guard phase == .ready, let client, activity(ref) == nil else { return }
         activities[ref] = Activity(kind: .reset)
         let prompter = hooks.prompter
         Task { [weak self] in
@@ -4455,9 +4566,17 @@ final class AppModel {
             showToast("演示模式：不会更新", .info)
             return nil
         }
-        guard let client, updateStep == nil else { return nil }
+        guard let client, updateStep == nil, !phoneLoginBlocksUpdate() else { return nil }
         updateStep = step
         return client
+    }
+
+    /// 更新完 App 要重新打开，在 iOS 设备上登录着的就断了：等它完成（窗口放到前面）
+    private func phoneLoginBlocksUpdate() -> Bool {
+        guard phoneLoginRunning(), let p = phoneLogin else { return false }
+        showToast("\(accountName(p.ref)) 正在 iOS 设备上登录，完成后再更新", .info)
+        showPhoneLogin()
+        return true
     }
 
     /// 检查更新找到新版本时的「更新并重新打开」（PROTOCOL 5.1）：先 `cca update 版本号` 把 cca 换成新版本（失败就显示原因，
@@ -4536,7 +4655,7 @@ final class AppModel {
             showToast("演示模式：不会更新", .info)
             return
         }
-        guard editionSwitchAvailable, updateStep == nil else { return }
+        guard editionSwitchAvailable, updateStep == nil, !phoneLoginBlocksUpdate() else { return }
         run(h)
     }
 
@@ -4562,7 +4681,7 @@ final class AppModel {
     /// 下载同版本的 App、重新打开（私有版的 App 也在私有仓库的发布里，cca 带着令牌下载）
     private func afterEditionSwitch() async {
         updateInfo = nil
-        guard versionMismatch, !isFixtureMode, updateStep == nil else { return }
+        guard versionMismatch, !isFixtureMode, updateStep == nil, !phoneLoginRunning() else { return }   // 登录着的：窗口顶上有「更新并重新打开」
         await relaunchIntoNewApp()
     }
 
@@ -4678,6 +4797,7 @@ final class AppModel {
     /// 它们的输出接文件，App 退出后照样跑完。内置代理的内核停掉并等它退出（App 托管它，App 退出它就停）。
     func shutdown() {
         for t in remoteTerminals { t.close() }   // 界面里的终端：都断开（会话在那边照常运行）
+        phoneLogin?.flow.stop()   // 没人答它问的了；手机由 cca 接着锁屏
         coreHost?.shutdown()
         scheduler.stop()
         watcher?.stop()
@@ -4734,7 +4854,10 @@ final class AppModel {
 
     func liveSlot(for ref: AccountRef) -> LiveSlot? { live?.slot(for: ref) }
 
-    func activity(_ ref: AccountRef) -> Activity? { activities[ref] }
+    func activity(_ ref: AccountRef) -> Activity? {
+        if let p = phoneLogin, p.ref == ref, let step = p.step { return Activity(kind: .iosLogin(step), started: p.started) }
+        return activities[ref]
+    }
 
     func isUsageRefreshing(_ ref: AccountRef) -> Bool {
         usageRefreshing.contains(ref.tool) || usageRefreshingKeys.contains(ref)
@@ -4748,6 +4871,7 @@ final class AppModel {
 
     /// 菜单栏图标要不要带标记。
     var needsAttention: Bool {
+        if phoneLoginWaiting { return true }
         let now = Date().timeIntervalSince1970
         // 没登录的账号这台电脑上用不了，额度用了多少（Team 里别的设备查到的）不用在这儿提醒
         let usages = visibleTools.flatMap { t in accounts(t).filter { $0.login == .loggedIn }.compactMap { usage(for: $0) } }

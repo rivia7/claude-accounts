@@ -240,7 +240,7 @@ private struct DeskCard: View {
             }
             HStack(alignment: .center, spacing: 6) {
                 if let act = model.activity(a.ref) {
-                    ProgressView().controlSize(.mini)
+                    ActivityMark(kind: act.kind, size: .mini)
                     Text(Texts.activity(act, appLabel: model.appLabel(a.tool))).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 } else {
                     DeskMoodMark(employee: e)
@@ -579,7 +579,7 @@ private struct DeskRow: View {
         let act = model.activity(a.ref)
         return HStack(alignment: .firstTextBaseline, spacing: Self.markGap) {
             Text(verbatim: " ").frame(width: Self.mark).overlay {
-                if act != nil { ProgressView().controlSize(.mini) } else { DeskMoodMark(employee: e) }
+                if let act { ActivityMark(kind: act.kind, size: .mini) } else { DeskMoodMark(employee: e) }
             }
             Text(act.map { Texts.activity($0, appLabel: model.appLabel(a.tool)) } ?? deskMood(e, appLabel: model.appLabel(a.tool), now: now))
                 .lineLimit(lines)

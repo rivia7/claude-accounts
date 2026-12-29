@@ -3576,6 +3576,9 @@ cmd_login() {   # cca [codex|agy] login <账号> [--ios [设备] | --local]：�
 			tool wipe
 		fi
 	fi
+	# 在 iOS 设备上登录的，停掉它（App 的「停止」给整个进程组发 TERM，取消时 gui_abort 只给这个进程发）要等手机锁好屏、收完尾（ios_finish）才退出，
+	# App 等的就是它退出。不写 trap 的话 bash 收到 TERM 马上就没了，收尾的还在后面跑；写了的等前台那条登录退了才执行
+	! login_use_ios || trap 'exit 143' TERM
 	if ! ensure_login; then
 		[ -z "$LOGIN_KEPT" ] || [ -z "$(auth_email)" ] || info "${ACC_NAME} 原来的登录还在，没有退出"
 		exit 1

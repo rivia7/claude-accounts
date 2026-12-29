@@ -292,7 +292,7 @@ struct MailRowView: View {
     let now: Double
 
     var body: some View {
-        let busy = model.activity(account.ref) != nil
+        let busy = model.mailBusy(account.ref)
         let hasBrowser = model.toolState(account.tool)?.chrome ?? true
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 10) {

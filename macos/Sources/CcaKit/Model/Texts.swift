@@ -882,7 +882,51 @@ enum Texts {
         case .ios: return "连接 iOS 设备…"
         case .iosPrepare: return "准备 iOS 设备，可能要几分钟…"
         case .iosImport: return "和 Team 同步设置…"
+        case .iosLogin(.working): return "在 iOS 设备上登录…"
+        case .iosLogin(.waiting): return "登录停下来等你"
+        case .iosLogin(.stopping): return "正在停止登录…"
         }
+    }
+
+    // MARK: 在 iOS 设备上登录（自己的窗口）
+
+    /// 菜单栏面板里的那一行：谁在登录、走到哪了
+    static func phoneLoginLine(_ name: String, _ phase: FlowModel.Phase, stopping: Bool) -> String {
+        switch phase {
+        case .working: return stopping ? "正在停止 \(name) 的登录…" : "\(name) 正在 iOS 设备上登录…"
+        case .asking: return "\(name) 的登录停下来等你"
+        case .warned: return "\(name) 登录完成，有要留意的"
+        case .failed: return "\(name) 没有登录成"
+        }
+    }
+
+    /// 要人过来的通知（停下来问、没登录成、做完了要提醒）；cca 还在操作的不用叫人，是 nil
+    static func phoneLoginNotice(_ account: AccountRef, name: String, _ phase: FlowModel.Phase) -> PhoneLoginNotice? {
+        let who = name + " · " + product(account.tool)
+        switch phase {
+        case .working: return nil
+        case .asking(let e): return PhoneLoginNotice(account: account, title: "登录停下来等你", subtitle: who, body: nonEmpty(e.title) ?? e.message)
+        case .warned(_, let warnings): return PhoneLoginNotice(account: account, title: "登录完成，有要留意的", subtitle: who, body: warnings.joined(separator: "\n"))
+        case .failed(let f): return PhoneLoginNotice(account: account, title: "没有登录成", subtitle: who, body: f.message)
+        }
+    }
+
+    /// 登录好了的通知
+    static func phoneLoginDone(_ account: AccountRef, name: String, _ message: String) -> PhoneLoginNotice {
+        PhoneLoginNotice(account: account, title: "登录完成", subtitle: name + " · " + product(account.tool), body: message)
+    }
+
+    /// 窗口左边没有手机的画面时写在那里的话。on：设置里开着实时画面；had：这一次看到过
+    static func phonePictureIdle(why: String?, on: Bool, had: Bool, running: Bool) -> String {
+        if !running { return had ? "登录已经结束，手机的画面关了" : "登录已经结束" }
+        if let why = nonEmpty(why) { return "这次没有手机的实时画面：\(why)。登录照常进行。" }
+        if !on { return "设置里没有开手机的实时画面，轮到你操作时才显示" }
+        return had ? "画面已经关了，cca 在给手机锁屏" : "正在等手机的画面…"
+    }
+
+    /// 已经有一个在 iOS 设备上登录着，别的账号开不了：为什么、等到什么时候
+    static func phoneLoginBusy(_ running: String, stopping: Bool, next: String) -> String {
+        (stopping ? "正在停止 \(running) 的登录" : "\(running) 正在 iOS 设备上登录") + "，完成后再登录 \(next)"
     }
 
     // MARK: 模型检测（PROTOCOL 3.6）

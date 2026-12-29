@@ -93,6 +93,7 @@ if fullMode {
     await flowModelTests()
     await flowProcessTests()
     await iosRemoteTests()
+    await phoneLoginTests()
     await riskTests()
 }
 try? FileManager.default.removeItem(at: tmpRoot)

@@ -185,6 +185,8 @@ final class TriggerSink: @unchecked Sendable {
     var shown = 0
     var terminated = 0
     var announced: [String] = []
+    /// 在 iOS 设备上登录的窗口要做的事
+    var phone: [PhoneLoginSignal] = []
 }
 
 @MainActor func makeHooks(_ log: HookLog, _ prompter: Prompter) -> AppHooks {
@@ -200,6 +202,7 @@ final class TriggerSink: @unchecked Sendable {
              announce: { log.announced.append($0) })
     h.chooseBrowserSaveFile = { log.saveNames.append($0); return log.savePath }
     h.chooseBrowserOpenFile = { log.openAsked += 1; return log.openPath }
+    h.phoneLogin = { log.phone.append($0) }
     return h
 }
 

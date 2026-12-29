@@ -38,11 +38,15 @@ final class FlowModel: Identifiable {
 
     nonisolated let id = UUID()
     let handoff: Handoff
-    private(set) var phase: Phase = .working
+    private(set) var phase: Phase = .working {
+        didSet { if phase != oldValue { onMove?(self, oldValue) } }
+    }
     /// cca 最新的一行输出（等待时显示）。
     private(set) var output = ""
     /// 在 iOS 设备上登录时手机的实时画面（`screen` 事件）：开着的，或者这次看不了的（带原因）；没有、结束了是 nil。
     private(set) var screen: ScreenEvent?
+    /// 看到过手机的画面：现在没有的，是已经结束了
+    private(set) var hadPicture = false
     /// 开始等 cca 的时间（等太久时给“停止”按钮）。
     private(set) var workingSince = Date()
     /// 当前这一页的草稿（字段 id → 值），密文不在这里。
@@ -52,6 +56,8 @@ final class FlowModel: Identifiable {
     @ObservationIgnored private let secrets = SecretDrafts()
     @ObservationIgnored private let session: CcaSession
     @ObservationIgnored private let onEnd: @MainActor (FlowModel, End) -> Void
+    /// 换了一步（现在的在 `phase` 里，给的是换之前的）：在 iOS 设备上登录的据此叫人（AppModel.phoneLoginMoved）
+    @ObservationIgnored private let onMove: (@MainActor (FlowModel, Phase) -> Void)?
     /// cca 说做完了什么（“做完了，要提醒”的页面关掉时，App 据此选中新账号）。
     @ObservationIgnored private(set) var result: ResultEvent?
     @ObservationIgnored private var fails: [FailEvent] = []
@@ -68,9 +74,19 @@ final class FlowModel: Identifiable {
         return p.hands
     }
 
-    init(handoff: Handoff, session: CcaSession, onEnd: @escaping @MainActor (FlowModel, End) -> Void) {
+    /// cca 还在跑：问着、等着，或者停的时候在收尾。做完了要提醒、没做成的只剩那一页话
+    var isRunning: Bool {
+        switch phase {
+        case .working, .asking: return true
+        case .warned, .failed: return false
+        }
+    }
+
+    init(handoff: Handoff, session: CcaSession, onMove: (@MainActor (FlowModel, Phase) -> Void)? = nil,
+         onEnd: @escaping @MainActor (FlowModel, End) -> Void) {
         self.handoff = handoff
         self.session = session
+        self.onMove = onMove
         self.onEnd = onEnd
         let updates = session.updates
         Task { [self] in
@@ -92,7 +108,9 @@ final class FlowModel: Identifiable {
         case .event(.result(let r)): result = r
         case .event(.fail(let f)): fails.append(f)
         case .event(.terminal(let t)): terminal = t
-        case .event(.screen(let s)): screen = s.ws == nil && s.why == nil ? nil : s
+        case .event(.screen(let s)):
+            screen = s.ws == nil && s.why == nil ? nil : s
+            if s.ws != nil { hadPicture = true }
         case .event: break
         case .output(let line): output = line
         case .finished(let resp): finished(resp)
@@ -122,7 +140,11 @@ final class FlowModel: Identifiable {
 
     private func finished(_ resp: CcaResponse) {
         screen = nil
-        if cancelled { return }
+        if cancelled, resp.exitCode != 0 || !handoff.onPhone {
+            if handoff.onPhone { onEnd(self, .cancelled) }   // 收完尾了；别的流程取消的时候就算完了
+            return
+        }
+        // 在 iOS 设备上登录的，停的那一下正好登录完了：照做完了算
         if resp.exitCode == 0 {
             if fails.isEmpty {
                 onEnd(self, .success(result))
@@ -215,21 +237,31 @@ final class FlowModel: Identifiable {
         return kind == .secret ? s : s.trimmingCharacters(in: .whitespaces)
     }
 
-    /// 用户取消（问题挂着的时候）：关掉答案管道，cca 自己退出，什么都不再问。
+    /// 用户取消（问题挂着的时候）：关掉答案管道，cca 自己退出，什么都不再问。在 iOS 设备上登录的等 cca 退出了才算完（`stopping`）
     func cancel() {
         guard !cancelled else { return }
         cancelled = true
         session.closeAnswers()
         secrets.removeAll()
-        onEnd(self, .cancelled)
+        guard handoff.onPhone else {
+            onEnd(self, .cancelled)
+            return
+        }
+        filledSecrets = []
+        draft = [:]
+        workingSince = Date()
+        stopping = true
+        phase = .working
     }
 
     /// 按了「停止」，在等 cca 收尾：在 iOS 设备上登录的要先给手机锁屏（ProcessTransport.startSession）
     private(set) var stopping = false
 
-    /// 步骤卡住了：停掉进程（结果按失败显示）。
+    /// 步骤卡住了：停掉进程（结果按失败显示）。在 iOS 设备上登录的随时能停，是用户自己要停的，停好了就是取消了，不算没做成
     func stop() {
+        guard !stopping else { return }
         stopping = true
+        if handoff.onPhone { cancelled = true }
         session.stop()
     }
 }

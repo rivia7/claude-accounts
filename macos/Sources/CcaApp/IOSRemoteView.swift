@@ -3,7 +3,7 @@ import AVFoundation
 import Observation
 import SwiftUI
 
-/// 流程页上的手机画面：比流程的一页活得长（换页时画面不断），照 `FlowModel.picture` 连上、换掉、关掉。
+/// 在 iOS 设备上登录的窗口里那个手机画面：比流程的一页活得长（换页时画面不断），照 `FlowModel.picture` 连上、换掉、关掉。
 @MainActor @Observable
 final class IOSPicture {
     private(set) var session: IOSRemoteSession?
@@ -437,119 +437,180 @@ private struct IOSHoldButton: View {
     }
 }
 
-/// 流程页左边的手机（在 iOS 设备上登录时）：实时画面，下面一行写是哪台、现在谁在操作。轮到人验证时另有一排按键和文字输入，画面里也能直接
-/// 点按、敲键盘。
+/// 在 iOS 设备上登录的窗口左边的手机：实时画面照窗口的大小放到最大，下面一行写是哪台、现在谁在操作。轮到人验证时另有一排按键和文字输入，画面里
+/// 也能直接点按、敲键盘。没有画面的时候照样占着地方、写着为什么，那排按键不用时也留着空：画面来了、走了，轮到谁，别的都不挪位置。
 struct IOSRemoteBox: View {
-    @Bindable var session: IOSRemoteSession
-    /// 照 iPhone SE 的屏幕定的（750 × 1334），别的比例左右留黑边
-    static let width: CGFloat = 244
-    private static let height: CGFloat = 434
+    /// 现在的画面；没有是 nil（还在等、这次看不了、已经结束了）
+    let session: IOSRemoteSession?
+    /// 没有画面时写在那里的话、手机的名字（知道的话）
+    let idle: String
+    let label: String?
+
+    /// 屏幕的宽比高：照手机说的（转了就反过来），还不知道时照 iPhone SE 的（750 × 1334）
+    private var ratio: CGFloat {
+        guard let video = session?.hello?.video, video.width > 0, video.height > 0 else { return 750 / 1334 }
+        let r = CGFloat(video.width) / CGFloat(video.height)
+        return (session?.turns ?? 0) % 2 == 0 ? r : 1 / r
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        let touch = session?.canTouch == true
+        IOSPhoneColumn(ratio: ratio) {
             ZStack {
-                Color.black
-                IOSRemoteScreenRepresentable(session: session)
-                overlay
-            }
-            .overlay(alignment: .top) {
-                if let notice = session.notice {
-                    Text(notice)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).fill(Color.black.opacity(0.75)))
-                        .padding(8)
+                if let session {
+                    Color.black
+                    IOSRemoteScreenRepresentable(session: session)
+                    IOSRemoteOverlay(session: session)
+                } else {
+                    Rectangle().fill(.quaternary.opacity(0.6))
+                    VStack(spacing: 10) {
+                        Image(systemName: "iphone").font(.system(size: 30, weight: .light))
+                        Text(idle).font(.callout).multilineTextAlignment(.center).textSelection(.enabled)
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(20)
                 }
             }
-            .frame(width: Self.width, height: Self.height)
             .clipShape(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
-                    .strokeBorder(session.canTouch ? Color.orange : Color.primary.opacity(0.14), lineWidth: session.canTouch ? 2 : 0.5)
+                    .strokeBorder(touch ? Color.orange : Color.primary.opacity(0.14), lineWidth: touch ? 2 : 0.5)
             )
-            caption
-            if session.handsOn { controls }
+            VStack(alignment: .leading, spacing: 9) {
+                caption
+                IOSRemoteControls(session: session)
+                    .opacity(session?.handsOn == true ? 1 : 0)
+                    .disabled(!touch)
+                    .accessibilityHidden(session?.handsOn != true)
+                if let session, session.handsOn, session.typing { IOSRemoteTyping(session: session).disabled(!touch) }
+            }
         }
-        .frame(width: Self.width)
     }
 
     private var caption: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(nonEmpty(session.name) ?? "手机的实时画面").font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                Text(session.handsOn ? "轮到你了：在画面里点按、输入" : "cca 正在操作，只能看")
+                Text(nonEmpty(session?.name) ?? nonEmpty(label) ?? " ").font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                Text(session == nil ? " " : session?.handsOn == true ? "轮到你了：在画面里点按、输入" : "cca 正在操作，只能看")
                     .font(.caption)
-                    .foregroundStyle(session.handsOn ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(session?.handsOn == true ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                    .lineLimit(1)
             }
             Spacer(minLength: 4)
-            Group {
-                Button { session.send(.keyframe) } label: { Image(systemName: "arrow.clockwise") }
-                    .help("画面花了、不动了时刷新一下")
-                    .accessibilityLabel("刷新画面")
-                    .disabled(!session.isLive)
-                if let url = session.webURLString.flatMap(URL.init(string:)) {
-                    Button { NSWorkspace.shared.open(url) } label: { Image(systemName: "arrow.up.right") }
-                        .help("在浏览器里打开这个画面，窗口可以拉大（只有这台 Mac 打得开，登录完就关了）")
-                        .accessibilityLabel("在浏览器里打开")
+            if let session {
+                Group {
+                    Button { session.send(.keyframe) } label: { Image(systemName: "arrow.clockwise") }
+                        .help("画面花了、不动了时刷新一下")
+                        .accessibilityLabel("刷新画面")
+                        .disabled(!session.isLive)
+                    if let url = session.webURLString.flatMap(URL.init(string:)) {
+                        Button { NSWorkspace.shared.open(url) } label: { Image(systemName: "arrow.up.right") }
+                            .help("在浏览器里打开这个画面（只有这台 Mac 打得开，登录完就关了）")
+                            .accessibilityLabel("在浏览器里打开")
+                    }
                 }
+                .buttonStyle(.borderless)
             }
-            .buttonStyle(.borderless)
         }
     }
+}
 
-    private var controls: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                IOSHoldButton("主屏幕") { session.send(.button("home", down: $0)) }
-                IOSHoldButton("电源") { session.send(.button("power", down: $0)) }
-                IOSHoldButton("解锁") { if $0 { session.send(.unlock) } }
-                Spacer(minLength: 0)
-                Button { session.typing.toggle() } label: { Image(systemName: "keyboard") }
-                    .buttonStyle(.borderless)
-                    .help("输入文字：中文和长的在这里写好再发过去；英文、数字点一下画面直接敲")
-                    .accessibilityLabel("输入文字")
-            }
-            if session.typing {
-                HStack(spacing: 6) {
-                    TextField("写好后按回车发到手机", text: $session.draft)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { session.sendDraft() }
-                    Button { session.send(.key("backspace")) } label: { Image(systemName: "delete.left") }
-                        .buttonStyle(.borderless)
-                        .help("在手机上删掉一个字")
-                        .accessibilityLabel("退格")
-                }
-                .controlSize(.small)
-            }
-        }
-        .disabled(!session.canTouch)
+/// 画面在上、说明和按键在下，一样宽、左右居中：先给下面那块留够高，剩下的照比例放到最大。
+private struct IOSPhoneColumn: Layout {
+    /// 画面的宽比高
+    var ratio: CGFloat
+    private static let spacing: CGFloat = 9
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 292, height: 598))
     }
 
-    @ViewBuilder
-    private var overlay: some View {
-        switch session.phase {
-        case .connecting:
-            VStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("正在连接手机的画面…").font(.caption).foregroundStyle(.white.opacity(0.85))
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2, ratio > 0 else { return }
+        let below = subviews[1].sizeThatFits(ProposedViewSize(width: bounds.width, height: nil)).height
+        let width = max(0, min(bounds.width, (bounds.height - below - Self.spacing) * ratio)).rounded(.down)
+        let height = (width / ratio).rounded(.down), x = (bounds.midX - width / 2).rounded(.down)
+        subviews[0].place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: width, height: height))
+        subviews[1].place(at: CGPoint(x: x, y: bounds.minY + height + Self.spacing), proposal: ProposedViewSize(width: width, height: below))
+    }
+}
+
+/// 手机的几个硬件按键，和「输入文字」的开关。还没有画面时也画（看不见，只占地方）
+private struct IOSRemoteControls: View {
+    let session: IOSRemoteSession?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            IOSHoldButton("主屏幕") { session?.send(.button("home", down: $0)) }
+            IOSHoldButton("电源") { session?.send(.button("power", down: $0)) }
+            IOSHoldButton("解锁") { if $0 { session?.send(.unlock) } }
+            Spacer(minLength: 0)
+            Button { session?.typing.toggle() } label: { Image(systemName: "keyboard") }
+                .buttonStyle(.borderless)
+                .help("输入文字：中文和长的在这里写好再发过去；英文、数字点一下画面直接敲")
+                .accessibilityLabel("输入文字")
+        }
+    }
+}
+
+/// 写好了再发到手机上的文字（中文、长的）
+private struct IOSRemoteTyping: View {
+    @Bindable var session: IOSRemoteSession
+
+    var body: some View {
+        HStack(spacing: 6) {
+            TextField("写好后按回车发到手机", text: $session.draft)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { session.sendDraft() }
+            Button { session.send(.key("backspace")) } label: { Image(systemName: "delete.left") }
+                .buttonStyle(.borderless)
+                .help("在手机上删掉一个字")
+                .accessibilityLabel("退格")
+        }
+        .controlSize(.small)
+    }
+}
+
+/// 盖在画面上的话：正在连、断开了为什么、刚才那一下没做成
+private struct IOSRemoteOverlay: View {
+    let session: IOSRemoteSession
+
+    var body: some View {
+        Group {
+            switch session.phase {
+            case .connecting:
+                VStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在连接手机的画面…").font(.caption).foregroundStyle(.white.opacity(0.85))
+                }
+                .environment(\.colorScheme, .dark)
+            case .live:
+                if !session.showing {
+                    ProgressView().controlSize(.small).environment(\.colorScheme, .dark)
+                }
+            case .ended(let why):
+                VStack(spacing: 8) {
+                    Text(why).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    Text("正在重新连接…登录不受影响").foregroundStyle(.white.opacity(0.7))
+                }
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.9))
+                .padding(14)
+                .background(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous).fill(Color.black.opacity(0.72)))
+                .padding(12)
             }
-            .environment(\.colorScheme, .dark)
-        case .live:
-            if !session.showing {
-                ProgressView().controlSize(.small).environment(\.colorScheme, .dark)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) {
+            if let notice = session.notice {
+                Text(notice)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).fill(Color.black.opacity(0.75)))
+                    .padding(8)
             }
-        case .ended(let why):
-            VStack(spacing: 8) {
-                Text(why).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                Text("正在重新连接…登录不受影响").foregroundStyle(.white.opacity(0.7))
-            }
-            .font(.caption)
-            .foregroundStyle(.white.opacity(0.9))
-            .padding(14)
-            .frame(maxWidth: Self.width - 24)
-            .background(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous).fill(Color.black.opacity(0.72)))
         }
     }
 }

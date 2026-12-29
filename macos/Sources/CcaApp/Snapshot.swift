@@ -41,6 +41,7 @@ enum Snapshot {
         window.setContentSize(size)
         window.orderBack(nil)
         FullScreenWindow.native = false   // 全屏显示远程会话的场景只看排版：窗口进了系统的全屏就到另一个桌面去了
+        PhoneLoginWindow.shared.quiet = true
         model.refreshUsage(manual: false)
         model.refreshLive()
         // 第一次打开时的卡片教程先关掉（它自己有场景 tutorial）
@@ -555,7 +556,8 @@ enum Snapshot {
             guide.sheet = nil
             try? await Task.sleep(nanoseconds: 600_000_000)
         }
-        // 在 App 里问完的流程（提问会话）：每一页截一张弹层（CCA_GUI_FIXTURES 里的 flow_*.flow）。写 flow 是全部，也能只写其中几个的名字
+        // 在 App 里问完的流程（提问会话）：每一页截一张弹层，在 iOS 设备上登录的截它自己的窗口（CCA_GUI_FIXTURES 里的 flow_*.flow）。写 flow 是
+        // 全部，也能只写其中几个的名字
         if only.isEmpty || only.contains(where: { $0.hasPrefix("flow") }) {
             func demo(_ name: String, _ title: String) -> Handoff { Handoff(arguments: [name], title: title, inApp: true) }
             func ios(_ key: String) -> Handoff { .iosLogin(prefix: [], key: key, name: "grace@example.com", relogin: true) }
@@ -595,7 +597,7 @@ enum Snapshot {
                 model.run(handoff)
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 for _ in 0..<pages {
-                    guard let f = model.flow, case .asking(let e) = f.phase else { break }
+                    guard let f = handoff.onPhone ? model.phoneLogin?.flow : model.flow, case .asking(let e) = f.phase else { break }
                     for x in e.fields {
                         if x.kind == .secret { f.setSecret(x.id, "demo-demo") } else if (f.draft[x.id] ?? "").isEmpty { f.draft[x.id] = "demo" }
                     }
@@ -605,11 +607,38 @@ enum Snapshot {
                 for (label, appearance) in appearances {
                     NSApp.appearance = NSAppearance(named: appearance)
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
-                    if let sheet = window.attachedSheet {
-                        await capture(sheet, to: dir.appendingPathComponent("\(name)-\(label).png"))
+                    if let shown = handoff.onPhone ? PhoneLoginWindow.shared.window : window.attachedSheet {
+                        await capture(shown, to: dir.appendingPathComponent("\(name)-\(label).png"))
                     }
                 }
                 model.flow?.cancel()
+                model.closePhoneLogin()
+                model.phoneLogin?.flow.stop()
+                try? await Task.sleep(nanoseconds: 700_000_000)
+            }
+            // 在 iOS 设备上登录着：别的照常用。停下来等人时那个账号的页面、总览，cca 在操作时的菜单栏面板
+            if only.isEmpty || only.contains("flow") || only.contains("flow-ios-main"), let a = first(.claude, { $0.can.iosLogin && !$0.isAPI }) {
+                model.tool = .claude
+                model.run(.iosLogin(prefix: [], key: a.key, name: model.accountName(a), relogin: true))
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                for (name, item) in [("flow-ios-account", SidebarItem.account(a)), ("flow-ios-office", .office)] {
+                    model.selection = item
+                    for (label, appearance) in appearances {
+                        NSApp.appearance = NSAppearance(named: appearance)
+                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                        await capture(window, to: dir.appendingPathComponent("\(name)-\(label).png"))
+                    }
+                }
+                model.phoneLogin?.flow.submit()
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                for (label, appearance) in appearances {
+                    NSApp.appearance = NSAppearance(named: appearance)
+                    let panel = menuPanel(model: model)
+                    try? await Task.sleep(nanoseconds: 900_000_000)
+                    await capture(panel, to: dir.appendingPathComponent("flow-ios-menubar-\(label).png"))
+                    panel.close()
+                }
+                model.phoneLogin?.flow.stop()
                 try? await Task.sleep(nanoseconds: 700_000_000)
             }
         }

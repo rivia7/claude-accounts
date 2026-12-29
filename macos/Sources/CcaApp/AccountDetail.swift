@@ -116,11 +116,16 @@ struct DetailHeader: View {
                 }
             }
             if let busy = model.activity(a.ref) {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(Texts.activity(busy, appLabel: model.appLabel(a.tool))).font(.callout).foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    HStack(spacing: 8) {
+                        ActivityMark(kind: busy.kind)
+                        Text(Texts.activity(busy, appLabel: model.appLabel(a.tool))).font(.callout).foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                    if case .iosLogin = busy.kind {   // 问答在它自己的窗口里
+                        SectionAction("显示窗口", systemImage: "macwindow.on.rectangle") { model.showPhoneLogin() }
+                    }
                 }
-                .accessibilityElement(children: .combine)
             } else {
                 // 给新手的一句话：现在能不能用、下一步点哪个按钮（和时间有关，每 30 秒重算）
                 TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -197,7 +202,7 @@ struct DetailHeader: View {
         let needsLogin = a.login == .loggedOut || a.login == .emailMismatch || model.loginExpired(a)
         let hasApp = model.features(a.tool).app
         GlassRow(spacing: 8) {
-            if needsLogin {
+            if needsLogin, !model.phoneLoginRunning(a.ref) {
                 Button {
                     model.relogin(a)
                 } label: {

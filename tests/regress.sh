@@ -2963,6 +2963,24 @@ run cca ios setup --hub-port "" --hub-token-file "" >/dev/null 2>&1
 ok "终端里登录：打出手机画面的链接、在浏览器里打开（经 stdin 给 osascript）；经 SSH 连过来的不打开、不提；--screen off 以后也不开（state 的 config.ios_login.screen），要人验证时照样给得出链接" '[ "$scr1" = "0 1 1 1 1" ] && [ "$scr_lock" = 1 ] && [ "$scr2" = "0 0 1 0" ] && [ $rc -eq 0 ] && printf "%s" "$st_scr" | jok "d[\"config\"][\"ios_login\"][\"screen\"] is False" && [ "$scr3" = "0 0 1 0" ] && printf "%s" "$st_scr2" | jok "d[\"config\"][\"ios_login\"][\"screen\"] is True"'
 scr_run; ok "这次看不了画面（没有在跑的 Device Hub）：说一声原因，登录照样" '[ "$scr_rc $scr_n $scr_ask" = "0 0 0" ] && printf "%s" "$scr_out" | grep -q "这次没有手机画面：.*Device Hub" && printf "%s" "$scr_out" | grep -q "已重新登录"'
 
+# 5b) App 里停掉，三种工具一样：停在那一问上的关掉答案管道，手机正走着的给整个进程组发 TERM。App 等 cca 退出才说停好了，那时手机要已经锁了屏（cmd_login 的 trap）
+stop_seq() { grep -oE "phase=(start|collect|lock)" "$T/swipt.log" | tr "\n" " "; }
+stop_ready() { : > "$T/swipt.log"; echo st-ios-again > "$T/oauth_flow"; echo st-ios-agy > "$T/agy_state"; }
+stop_got=""; stop_ev=""; stop_want="143 phase=start phase=lock 143 phase=start phase=lock 0 "
+run cca ios bind alice iPhone-SE3-2 >/dev/null 2>&1   # 这时 alice 的 ChatGPT、Gemini 账号还没有手机
+for w in "login 苹号" "codex login alice" "agy login alice"; do
+	stop_ready; touch "$T/swipt_need_human"
+	sess '{}' --eof-at ios.verify -- env CCA_SCREEN_WAIT=1 cca $w --ios >/dev/null 2>&1; stop_got="$stop_got$? $(stop_seq)"
+	evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"cancelled\""; stop_ev="$stop_ev$? $(asks) "
+	stop_ready; rm -f "$T/swipt_need_human" "$T/stop.pid"; touch "$T/swipt_hold"
+	run CCA_PROMPT=1 CCA_EVENTS="$T/ios_ev.jsonl" "$TESTBIN" exec --setsid -- /bin/bash -c 'echo $$ > "$CCA_T/stop.pid"; exec cca $0 --ios' "$w" </dev/null >/dev/null 2>&1 3</dev/null & lp=$!
+	sl_wait "phase=start" "$T/swipt.log"; kill -TERM "-$(cat "$T/stop.pid")"; wait "$lp"; stop_got="$stop_got$? $(stop_seq)"
+	stop_ready; rm -f "$T/swipt_hold" "$T/stop.pid"
+	run cca $w --ios >/dev/null 2>&1; stop_got="$stop_got$? "   # 手机空出来了：接着再登录照样成
+done
+rm -f "$T/oauth_flow" "$T/agy_state"
+ok "在 iOS 设备上登录时在 App 里停掉（三种工具一样）：停在要人验证的那一问上的、手机正走着的，cca 都等手机锁好屏、收完尾才退出（App 照它说停好了，这时手机才空出来），接着再登录照样成" '[ "$stop_got" = "$stop_want$stop_want$stop_want" ] && [ "$stop_ev" = "0 ios.verify 0 ios.verify 0 ios.verify " ]'
+
 # 6) 手机是 Team 指定的（cca team ios，docs/dev/team.md「iOS 登录」；管理员那一半在 11b3d，两种账号共用、导出导入在 tests/team.rs 的 phones）：这台 Mac 上
 #    什么都没配，登录时也照它：经 SSH 问控机上登记了哪些手机，找到设备名和它的配置目录
 run cca ios forget --account alice >/dev/null 2>&1; run cca ios forget --default >/dev/null 2>&1

@@ -88,6 +88,18 @@ struct MenuBarContent: View {
                         .help("把这台 Mac 的账号表同步到路由器（可能要重载 OpenClash / ShellCrash，会先问你）")
                 }
             }
+            // 在 iOS 设备上登录：窗口关掉了、压在下面时从这里找回来
+            if let login = model.phoneLogin {
+                HStack(spacing: 8) {
+                    ActivityMark(kind: .iosLogin(login.step ?? .waiting))
+                    Text(Texts.phoneLoginLine(model.accountName(login.ref), login.flow.phase, stopping: login.flow.stopping))
+                        .font(.callout).lineLimit(2)
+                    Spacer(minLength: 6)
+                    Button("显示窗口") { model.showPhoneLogin() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+            }
             if model.listedTools.count > 1 {
                 ToolPicker()
                     .pickerStyle(.segmented)
@@ -172,7 +184,7 @@ struct MenuRow: View {
     var body: some View {
         let a = account
         let u = model.usage(for: a)
-        let busy = model.activity(a.ref) != nil
+        let act = model.activity(a.ref)
         let issue = problem(a, u)
         HStack(spacing: 10) {
             AccountAvatar(account: a, size: 28, dot: 9)
@@ -195,8 +207,8 @@ struct MenuRow: View {
             if let u, u.source != .none {
                 UsageStack(usage: u, width: 26)
             }
-            if busy {
-                ProgressView().controlSize(.small).frame(width: 44)
+            if let act {
+                ActivityMark(kind: act.kind).frame(width: 44)
             } else if !a.isAPI {
                 // 第三方 API 账号没有桌面 App：不放按钮
                 // 面板是玻璃：小的 bordered 按钮，不用玻璃按钮

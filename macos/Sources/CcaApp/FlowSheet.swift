@@ -2,51 +2,40 @@ import CoreImage
 import SwiftUI
 
 /// 在 App 里问完的流程（提问会话，PROTOCOL 4.6）：cca 问一页，这里显示一页。问题、默认值、错误都是 cca 给的。
-/// 在 iOS 设备上登录时左边是手机的实时画面（4.15）：从开始一直到登录完，换页时不断。
+/// 在 iOS 设备上登录的不在这里：它有自己的窗口（PhoneLoginWindow）。
 struct FlowSheet: View {
-    /// 左边的手机照这两样：给看的画面、轮没轮到人操作
-    private struct Phone: Equatable {
-        var picture: ScreenEvent?
-        var handsOn: Bool
-    }
-
     @Environment(AppModel.self) private var model
     let flow: FlowModel
-    private let picture = State(initialValue: IOSPicture())
 
     var body: some View {
-        let phone = picture.wrappedValue.session
-        HStack(alignment: .top, spacing: 22) {
-            if let phone { IOSRemoteBox(session: phone) }
-            page.frame(width: phone == nil ? 436 : 372)
-        }
-        .padding(22)
-        .interactiveDismissDisabled(true)
-        .onChange(of: Phone(picture: flow.picture, handsOn: flow.handsOn), initial: true) { _, now in
-            picture.wrappedValue.show(now.picture, handsOn: now.handsOn)
-        }
-        .onDisappear { picture.wrappedValue.show(nil, handsOn: false) }
+        FlowContent(flow: flow) { model.closeFlow(flow) }
+            .frame(width: 436)
+            .padding(22)
+            .interactiveDismissDisabled(true)
     }
+}
 
-    private var page: some View {
-        Group {
-            switch flow.phase {
-            case .working:
-                FlowWorking(flow: flow)
-            case .asking(let e):
-                if let c = e.confirmField {
-                    FlowConfirm(flow: flow, ask: e, field: c).id(e.seq)
-                } else {
-                    FlowPage(flow: flow, ask: e).id(e.seq)
-                }
-            case .warned(let message, let warnings):
-                FlowWarned(message: message, warnings: warnings) { model.closeFlow(flow) }
-            case .failed(let f):
-                FailureContent(title: "未能完成：\(flow.handoff.title)", failure: f, terminal: flow.handoff.afterFailure,
-                               terminalTitle: flow.handoff.onPhone ? "改在这台 Mac 上登录" : "改在终端里完成") {
-                    model.closeFlow(flow)
-                }
+/// 流程现在的这一页：等着 cca、它问的、做完了要提醒的、没做成的。主窗口的弹层和在 iOS 设备上登录的窗口共用。
+struct FlowContent: View {
+    let flow: FlowModel
+    /// 看过了（提醒页、失败页的「好」）
+    let done: () -> Void
+
+    var body: some View {
+        switch flow.phase {
+        case .working:
+            if flow.handoff.onPhone { PhoneWorking(flow: flow) } else { FlowWorking(flow: flow) }
+        case .asking(let e):
+            if let c = e.confirmField {
+                FlowConfirm(flow: flow, ask: e, field: c).id(e.seq)
+            } else {
+                FlowPage(flow: flow, ask: e).id(e.seq)
             }
+        case .warned(let message, let warnings):
+            FlowWarned(message: message, warnings: warnings, done: done)
+        case .failed(let f):
+            FailureContent(title: "未能完成：\(flow.handoff.title)", failure: f, terminal: flow.handoff.afterFailure,
+                           terminalTitle: flow.handoff.onPhone ? "改在这台 Mac 上登录" : "改在终端里完成", done: done)
         }
     }
 }
@@ -63,19 +52,6 @@ private struct FlowHeader: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// 在 iOS 设备上登录、这次看不了手机的画面：为什么（cca 说的）。停下来等人验证的那一页也写着：那一页可能刚说过画面还在连。
-private struct NoPicture: View {
-    let flow: FlowModel
-
-    var body: some View {
-        if let why = flow.screen?.why {
-            Text("这次没有手机的实时画面：\(why)。登录照常进行。")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
     }
 }
 
@@ -113,7 +89,6 @@ private struct FlowPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             FlowHeader(title: nonEmpty(ask.title) ?? flow.handoff.title, message: ask.message)
-            NoPicture(flow: flow)
             if ask.fields.count > 6 {   // 字段多的表单（账号表）自己滚动，弹层不会撑得比屏幕还高
                 ScrollView { fields.padding(.trailing, 14) }
                     .frame(height: 440)
@@ -126,8 +101,9 @@ private struct FlowPage: View {
                 }
                 Spacer()
                 SheetButtons {
-                    Button("取消") { flow.cancel() }
-                        .keyboardShortcut(.cancelAction)
+                    // 在 iOS 设备上登录的是停掉整个登录（已经等了几分钟）：不给 Esc，在画面里敲键盘时容易碰到
+                    Button(flow.handoff.onPhone ? "停止" : "取消") { flow.cancel() }
+                        .keyboardShortcut(flow.handoff.onPhone ? nil : .cancelAction)
                     if !ask.displayOnly {
                         Button(nonEmpty(ask.submit) ?? "继续") { flow.submit() }
                             .keyboardShortcut(.defaultAction)
@@ -470,27 +446,53 @@ private struct FlowWorking: View {
     let flow: FlowModel
 
     var body: some View {
-        let onPhone = flow.handoff.onPhone
         VStack(alignment: .leading, spacing: 14) {
             FlowHeader(title: flow.handoff.title, message: "")
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 ProgressView().controlSize(.small)
                 Text(flow.stopping ? "正在停止…" : nonEmpty(flow.output) ?? "正在处理…")
                     .foregroundStyle(.secondary)
-                    .lineLimit(onPhone ? 6 : 2)
+                    .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            NoPicture(flow: flow)
             TimelineView(.periodic(from: .now, by: 5)) { ctx in
-                // 在手机上登录本来就要几分钟，看着画面觉得不对随时能停；别的步骤久了才给
-                if !flow.stopping, onPhone || ctx.date.timeIntervalSince(flow.workingSince) > 30 {
+                if !flow.stopping, ctx.date.timeIntervalSince(flow.workingSince) > 30 {
                     HStack {
-                        if !onPhone { Text("这一步比平时久。").font(.callout).foregroundStyle(.secondary) }
+                        Text("这一步比平时久。").font(.callout).foregroundStyle(.secondary)
                         Spacer()
                         Button("停止") { flow.stop() }
                             .buttonStyle(.glass)
                     }
                 }
+            }
+        }
+    }
+}
+
+/// 在 iOS 设备上登录、cca 在操作的时候（账号的名字在窗口的标题上）：做到哪了。本来就要几分钟，看着画面觉得不对随时能停。
+private struct PhoneWorking: View {
+    let flow: FlowModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            FlowHeader(title: flow.stopping ? "正在停止" : "正在登录",
+                       message: flow.stopping ? "先给手机锁屏，好了这个窗口会自己关掉。"
+                           : "要几分钟，可以先去做别的。关掉这个窗口登录也会接着做，要你操作时它会再出来。")
+            if !flow.stopping {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(nonEmpty(flow.output) ?? "正在处理…")
+                        .foregroundStyle(.secondary)
+                        .lineLimit(6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                HStack {
+                    Spacer()
+                    Button("停止") { flow.stop() }
+                        .buttonStyle(.glass)
+                }
+            } else {
+                ProgressView().controlSize(.small)
             }
         }
     }

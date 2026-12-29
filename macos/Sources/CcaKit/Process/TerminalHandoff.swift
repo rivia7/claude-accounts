@@ -113,6 +113,14 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
     /// 在 iOS 设备上登录一个账号的那条（`login KEY --ios`）：几分钟，看得到手机的画面。
     var onPhone: Bool { arguments.contains("login") && arguments.last == "--ios" }
 
+    /// 登录的是哪个账号（`[codex|agy] login KEY …`，在哪登录都算）；不是登录的是 nil。
+    var loginAccount: AccountRef? {
+        let tool = ToolID.allKnown.first { !$0.defaultPrefix.isEmpty && arguments.starts(with: $0.defaultPrefix) } ?? .claude
+        let rest = arguments.dropFirst(tool.defaultPrefix.count)
+        guard rest.first == "login", let key = rest.dropFirst().first else { return nil }
+        return AccountRef(tool: tool, key: key)
+    }
+
     /// 没做成时改在终端里做的那一条：在 iOS 设备上登录的换成用这台 Mac 上的浏览器（手机连不上的，在终端里再来一次还是一样），别的就是它自己。
     var afterFailure: Handoff {
         guard onPhone else { return self }

@@ -66,14 +66,17 @@ enum RemoteNotifier {
             done([.banner, .sound])
         }
 
-        // 点了通知：会话的回到那个终端，额度的（UsageNotifier）打开那个账号
+        // 点了通知：会话的回到那个终端，额度的（UsageNotifier）打开那个账号，在 iOS 设备上登录的（PhoneLoginWindow）打开它的窗口
         func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                     withCompletionHandler done: @escaping () -> Void) {
             let info = response.notification.request.content.userInfo
             let id = info["terminal"] as? String
             let tool = info["tool"] as? String, account = info["account"] as? String
+            let phoneLogin = info["phoneLogin"] as? Bool == true
             DispatchQueue.main.async {
-                if let tool, let account {
+                if phoneLogin, let tool, let account {
+                    PhoneLoginWindow.openFromNote(tool: tool, key: account)
+                } else if let tool, let account {
                     UsageNotifier.open(tool: tool, key: account)
                 } else {
                     RemoteNotifier.open(id)

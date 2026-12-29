@@ -168,6 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RemoteNotifier.installDelegate()
         UsageNotifier.shared.model = model
         SafeguardNotifier.shared.model = model
+        PhoneLoginWindow.shared.model = model
         model.hooks.accountsChanged = {
             UsageNotifier.shared.check()
             SafeguardNotifier.shared.check()
@@ -188,6 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.hooks.copy = { Platform.copy($0) }
         model.hooks.copySecret = { Platform.secrets.copy($0) }
         model.hooks.showMainWindow = { WindowOpener.shared.showMain() }
+        model.hooks.phoneLogin = { PhoneLoginWindow.shared.handle($0) }
         model.hooks.terminate = { AppExit.quit() }
         // 提示条出现时让读屏软件播报
         model.hooks.announce = { text in
@@ -254,11 +256,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
-    /// 不是真的要退出（Dock 里的“退出”）：回到后台继续运行。等着「App管理」的权限时系统设置要 cca 退出：照办，重新打开以后回到「客户端更新」页
+    /// 不是真的要退出（Dock 里的“退出”）：回到后台继续运行。等着「App管理」的权限时系统设置要 cca 退出：照办，重新打开以后回到「客户端更新」页。
+    /// 有账号正在 iOS 设备上登录时先问（注销、关机的不问）
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let event = NSAppleEventManager.shared().currentAppleEvent
         let pending = model.waitingForAppManagement
         if AppExit.shouldExit(policy: sender.activationPolicy(), event: event, permissionPending: pending) {
+            guard AppExit.systemEnding || AppExit.systemQuit(event) || PhoneLoginWindow.confirmQuit(model) else { return .terminateCancel }
             if pending && AppExit.quitFromElsewhere(event) { AppExit.markReopen() }
             return .terminateNow
         }
@@ -266,8 +270,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateCancel
     }
 
+    /// 只开着在 iOS 设备上登录的窗口也算没有：再打开 App（Dock、访达、`cca gui`）是要用主窗口
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { WindowOpener.shared.showMain() }
+        if !flag || PhoneLoginWindow.shared.window != nil && WindowOpener.shared.main == nil { WindowOpener.shared.showMain() }
         return true
     }
 

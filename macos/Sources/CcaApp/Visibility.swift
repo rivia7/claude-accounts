@@ -144,7 +144,7 @@ private struct MotionAnimation<V: Equatable>: ViewModifier {
     }
 }
 
-/// 主窗口的开和关，连带 App 是普通 App（有 Dock 图标）还是在后台（只有菜单栏图标）。
+/// 主窗口、在 iOS 设备上登录的窗口的开和关，连带 App 是普通 App（有 Dock 图标）还是在后台（只有菜单栏图标）。
 /// 打开主窗口的办法：SwiftUI 的 openWindow 只能从视图里拿到，主窗口和菜单栏面板出现时登记。
 @MainActor
 final class WindowOpener {
@@ -154,28 +154,48 @@ final class WindowOpener {
     weak var panel: NSWindow?
     var dismissPanel: (() -> Void)?
 
-    /// 占着 Dock 图标的窗口：主窗口、设置（菜单栏面板、弹层、对话框不算）。
+    /// 占着 Dock 图标的窗口：主窗口、设置、在 iOS 设备上登录的（菜单栏面板、弹层、对话框不算）。
     private var windows: [NSWindow] {
         NSApp.windows.filter { $0.styleMask.contains(.titled) && !($0 is NSPanel) && $0.sheetParent == nil && ($0.isVisible || $0.isMiniaturized) }
     }
 
+    /// 开着的主窗口（缩到 Dock 里的也算）
+    var main: NSWindow? {
+        windows.first { !PhoneLoginWindow.owns($0) && $0.identifier?.rawValue.contains("Settings") != true }
+    }
+
     func showMain() {
+        bringForward({ [weak self] in self?.main }) {
+            if let open {
+                open()
+            } else if let w = NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) && !PhoneLoginWindow.owns($0) }) {
+                w.makeKeyAndOrderFront(nil)
+            }
+        }
+    }
+
+    /// 自己建的窗口（在 iOS 设备上登录的）放到最前面。now：稍后再放一次时是哪个窗口（这期间关掉了就没有）
+    func show(_ w: NSWindow, now: @escaping () -> NSWindow?) {
+        bringForward(now) {
+            if w.isMiniaturized { w.deminiaturize(nil) }
+            w.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    private func bringForward(_ window: @escaping () -> NSWindow?, opening: () -> Void) {
         hidePanel()
         let fromBackground = NSApp.activationPolicy() != .regular
         if fromBackground { NSApp.setActivationPolicy(.regular) }
         NSApp.activate()
-        if let open {
-            open()
-        } else if let w = NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) }) {
-            w.makeKeyAndOrderFront(nil)
-        }
+        opening()
         guard fromBackground else { return }
         // 刚换成普通 App 时激活不一定马上生效，窗口又是新建的：稍等再激活一次，把窗口放到最前面，免得压在别的 App 下面
         Task {
             try? await Task.sleep(nanoseconds: 150_000_000)
             NSApp.activate()
-            windows.first?.makeKeyAndOrderFront(nil)
-            windows.first?.orderFrontRegardless()
+            let w = window()
+            w?.makeKeyAndOrderFront(nil)
+            w?.orderFrontRegardless()
         }
     }
 
@@ -203,7 +223,7 @@ final class WindowOpener {
         return NSApp.windows.filter { String(describing: type(of: $0)).contains("NSStatusBar") }.compactMap { find($0.contentView) }
     }
 
-    /// 回到后台。窗口上还挂着弹层（问题没答完之类）时不关，和点窗口的关闭按钮一样要先处理它：切回来让用户看到。
+    /// 回到后台。窗口上还挂着弹层（问题没答完之类）时不关，和点窗口的关闭按钮一样要先处理它：切回来让用户看到。在 iOS 设备上登录的照常进行。
     func toBackground() {
         let open = windows
         if let busy = open.first(where: { $0.attachedSheet != nil }) {
@@ -263,7 +283,7 @@ enum AppExit {
     }
 
     /// 注销、重启、关机发来的退出事件里写着原因；拦住它们，系统会说 cca 中断了关机。
-    private static func systemQuit(_ event: NSAppleEventDescriptor?) -> Bool {
+    static func systemQuit(_ event: NSAppleEventDescriptor?) -> Bool {
         let reason = event?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) ?? event?.paramDescriptor(forKeyword: AEKeyword(kAEQuitReason))
         guard let code = reason?.enumCodeValue else { return false }
         return [kAELogOut, kAEReallyLogOut, kAEShowRestartDialog, kAERestart, kAEShowShutdownDialog, kAEShutDown].contains(code)
