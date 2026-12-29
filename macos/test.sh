@@ -60,13 +60,14 @@ if [ -x "$BIN" ] && [ "$(cat "$BIN.sum" 2>/dev/null)" = "$SUM" ]; then
 else
 	printf '• 编译契约测试（%s）…\n' "$ARCH" >&2
 	rm -f "$BIN.sum"
-	# 分成几批同时编（swiftc 不说的话是一个文件一个进程、一个接一个，要两分多钟；这样十几秒）。分批编要写明每个源文件编出来的放哪
+	# 分成几批同时编（swiftc 不说的话是一个文件一个进程、一个接一个，要两分多钟；12 个核全用上十几秒）。同时几个问 tests/jobs.sh
+	# （macOS 上默认三分之一的核，JOBS=N 另给）。分批编要写明每个源文件编出来的放哪
 	{
 		printf '{'; i=0
 		for f in "${SOURCES[@]}"; do [ $i -eq 0 ] || printf ','; printf '\n"%s": {"object": "%s/%d.o"}' "$f" "$TMP" $i; i=$((i + 1)); done
 		printf '\n}\n'
 	} > "$TMP/outputs.json"
-	swiftc -Onone -swift-version 5 -module-name cca -target "$ARCH-apple-macos26.0" -enable-batch-mode -j "$(sysctl -n hw.ncpu)" \
+	swiftc -Onone -swift-version 5 -module-name cca -target "$ARCH-apple-macos26.0" -enable-batch-mode -j "$(bash "$HERE/../tests/jobs.sh")" \
 		-output-file-map "$TMP/outputs.json" "${SOURCES[@]}" -o "$TMP/contract-tests"
 	mv -f "$TMP/contract-tests" "$BIN"   # 换上去（别处正在跑的还是原来那一份）
 	printf '%s\n' "$SUM" > "$BIN.sum"

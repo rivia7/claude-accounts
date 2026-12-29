@@ -3,7 +3,7 @@
 回归（`tests/regress.sh`）和 Linux 测试（`tests/linux.sh`）的通用写法。某一块的测试怎么写（假命令怎么扮演、在回归的哪一节）在 `docs/dev/` 对应那一份的「测试」；界面 App 接口的测试（10g、提问会话）在 `docs/dev/gui-contract.md`。
 
 ## 命令
-- `bash tests/regress.sh` — 全流程回归（含 App 的契约测试），约 4 分钟；只在 macOS 上跑（BSD sed、/bin/dash、ruby），全用假的路由器 / claude / curl / ssh / GitHub，不联网、不碰真实 `~/.cca`。开头编好辅助程序、`cca-test`、suite（`CCA_HELPER` / `CCA_TEST_BIN` / `CCA_SUITE_BIN=路径` 给了的不编），余下的交给 `cca-test regress`（`tests/tool/regress/mod.rs`）：各节、suite 的各份、单元测试排进一个队同时跑（`JOBS`，默认 CPU 的个数），unit 一节（最后）一样一行报 suite 各模块和 `cargo test` 的结果。开关：`KEEP=1` 留下各节的沙箱和这一次的目录；`DEBUG_OUT=1` 失败的用例附上 `$out` 的最后几行；`TIMING=文件` 每个用例记一行（耗时、行号、起了几次辅助程序、sleep 了几秒）
+- `bash tests/regress.sh` — 全流程回归（含 App 的契约测试），约 9 分钟；只在 macOS 上跑（BSD sed、/bin/dash、ruby），全用假的路由器 / claude / curl / ssh / GitHub，不联网、不碰真实 `~/.cca`。开头编好辅助程序、`cca-test`、suite（`CCA_HELPER` / `CCA_TEST_BIN` / `CCA_SUITE_BIN=路径` 给了的不编），余下的交给 `cca-test regress`（`tests/tool/regress/mod.rs`）：各节、suite 的各份、单元测试排进一个队同时跑（`JOBS`，默认核数的三分之一：`tests/jobs.sh`），unit 一节（最后）一样一行报 suite 各模块和 `cargo test` 的结果。开关：`KEEP=1` 留下各节的沙箱和这一次的目录；`DEBUG_OUT=1` 失败的用例附上 `$out` 的最后几行；`TIMING=文件` 每个用例记一行（耗时、行号、起了几次辅助程序、sleep 了几秒）
 - `bash tests/linux.sh [--docker [镜像…]]` — Linux 上的测试，测什么见 docs/dev/linux.md「测试」。要联网；在别人的机器上跑 `--docker` 前后比一比 `docker images`，删掉拉下来的镜像；端口池固定从 7901 起，被占用时不跑。不用 python3（只有「cca 不用 python3」那一条在 PATH 里藏起它）；测试程序有 cargo 时自己编，没有时用 `CCA_TEST_BIN`、`CCA_SUITE_BIN`、`CCA_HELPER` 指的或者 `cli/target/<目标>/kit/` 下编好的。suite 不认识的模块（名字写错了，或者 suite 比脚本旧）、一个用例都没跑都算失败，不算跳过
 - `cd cli && cargo test --profile kit -p cca-tests --test suite -- web_relay` — 远程会话的网页端（先 `cargo build --release`）：浏览器那一份（`server/web/core.js`，经 `tests/web_client.mjs`）要 Node 22 以上，真的页面（`tests/web_page.mjs`）还要 Chrome（`CCA_CHROME` 换路径，`CCA_WEB_SHOTS=目录` 留下截图）；没有时那几个用例自己跳过、回归照样过，但那一半这次就是没测。`cd cli && cargo run --profile kit -p cca-tests --bin cca-test -- web-demo` 在本机跑起来看。见 docs/dev/remote.md「网页端」
 - `cd cli && cargo test --profile kit -p cca-tests --test suite -- ios_kit` — iOS 的协议核心（`ios/CcaRemoteKit`）：swiftc 编成 macOS 上的程序，和 `kit::spec` 对照、和真的服务器和 cca 端到端（手机那一头是 `ios/tools/ccaguest`）；没有 swiftc 时跳过。`CCA_IOS_SIM=1` 另在模拟器里开真的 App（要 Xcode，先 `bash ios/test.sh`）。见 docs/dev/ios.md
@@ -13,7 +13,7 @@
 - 每节写成 `if sect 名字 [after 哪一节|-] [with 哪几节|suite|swift]; then … fi`（tests/tool/regress/plan.rs）：一节一个进程，在自己的一份沙箱里跑——它接着的那一节（不写是上面那一节）跑完时的沙箱，连同那时的变量、函数复制过来；`with` 是还要等的（`suite`：suite 和单元测试，`swift`：App 的契约测试编好）。所以一节只看得到开头那一段、它自己和它接着的那一串：变量、函数有 `cca-test lint sects` 查（没定义的让 `! grep …` 空过），文件、后台进程自己备好（别的节的不在这一份里）。长的一节拆成带点的几份（`10f3.lim`），点名 `10f3` 是它和它的各份
 - `bash tests/regress.sh 10f3 usage_view team::join`：只跑这几节、suite 的这几个模块 / 用例，接着的那一串自己带上；`--list` 列出有哪些、接在谁后面、大约几秒
 - `bash tests/regress.sh --changed [提交] [-n]`：只跑这次的改动碰得到的（不写提交是和 main 分开的地方；`-n` 只说跑哪些、为什么）。改了的函数照 `tests/regress.map`（哪些节、用例跑到过它；map 比它旧、找不到谁跑到它的是全量），tests/ 里的照名字，cca 最外层的代码、setup.sh 是全量；每次都带上查约定的那一节和还没记进 map 的。小改动跑它就够、不用全量；挑出来的过了不等于全量会过（存坏了的要后面哪一节读到才看得出来），改得多的、改了存下来的格式的跑全量，release.sh 总是全量
-- `bash tests/regress.sh --record`：在一份拷贝里带着记录全量跑一遍（全在这台 Mac 上，约 5 分钟），重写 `tests/regress.map`，`tests/regress.times`（排先后、拆模块看的各样几秒）换成这一次的。加了、挪了不少节、模块、函数以后记一次，和改动一起提交
+- `bash tests/regress.sh --record`：在一份拷贝里带着记录全量跑一遍（全在这台 Mac 上，约 19 分钟），重写 `tests/regress.map`，`tests/regress.times`（排先后、拆模块看的各样几秒）换成这一次的。加了、挪了不少节、模块、函数以后记一次，和改动一起提交
 - suite 里什么都不要的用例（`suite --list --needs` 后面没有一栏的）默认交给测试机（`tests/box.sh`：Linux 的 Docker 里编、跑；什么时候不交、没跑成怎样见 docs/dev/rust.md「测试机」），要什么的在这台 Mac 上跑。只在 macOS 上对的用例（假的 `ps`、钥匙串、账号浏览器……）写 `.needs(&[Need::MacOs])`，不然在测试机上没过
 
 ## 测试程序

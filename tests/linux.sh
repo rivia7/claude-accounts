@@ -32,6 +32,11 @@
 set -u
 R=$(cd "$(dirname "$0")/.." && pwd)
 case "$(uname -m)" in x86_64|amd64) HT=x86_64-unknown-linux-musl ;; aarch64|arm64) HT=aarch64-unknown-linux-musl ;; *) HT="" ;; esac
+# 有 cargo 时自己编（Mac 上 --docker 是交叉编译）：同时几个编译进程问 tests/jobs.sh（macOS 上默认三分之一的核，不把那台 Mac 占满；Linux 上是核数，
+# 和不设一样）。给了 CARGO_BUILD_JOBS 的照它；没问到就不设
+if [ -z "${CARGO_BUILD_JOBS:-}" ]; then
+	CARGO_BUILD_JOBS=$(bash "$R/tests/jobs.sh" 2>/dev/null) && [ -n "$CARGO_BUILD_JOBS" ] && export CARGO_BUILD_JOBS || unset CARGO_BUILD_JOBS
+fi
 helper_build() {   # 这台机器（容器和宿主机是同一种芯片）的辅助程序：编出来；没有 cargo 时用已经编好的
 	[ -n "$HT" ] || { echo "辅助程序没有这种机器的（$(uname -m)）" >&2; return 1; }
 	if command -v cargo >/dev/null 2>&1; then

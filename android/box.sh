@@ -110,6 +110,9 @@ sources() { # sources [再加的…]：编要用的打成 tar 写到 stdout：an
 
 musl() { # musl 目录：照测试机的芯片交叉编辅助程序、测试程序（和 tests/linux.sh 的 helper_build、kit_build 一样的编法），放进这个目录
 	local t j ks
+	# 这一步在这台 Mac 上编：同时几个编译进程问 tests/jobs.sh（macOS 上默认三分之一的核，不把这台 Mac 占满；给了 CARGO_BUILD_JOBS 的照它）
+	[ -n "${CARGO_BUILD_JOBS:-}" ] || CARGO_BUILD_JOBS=$(bash "$ROOT/tests/jobs.sh") || die "不知道同时编几样（tests/jobs.sh 没跑成）"
+	export CARGO_BUILD_JOBS
 	t=$(on_box uname -m)
 	case "$t" in
 	x86_64 | amd64) t=x86_64-unknown-linux-musl ;;

@@ -75,9 +75,9 @@ if [ "${1:-}" = --check ]; then swiftterm_patched "$2"; no_test_driver "$3"; ats
 command -v xcodebuild >/dev/null && xcodebuild -version >/dev/null 2>&1 || fail "要 Xcode（只有命令行工具编不了 iOS App）"
 mkdir -p "$OUT"
 
-build() {   # 配置 SDK 目标 日志
+build() {   # 配置 SDK 目标 日志。同时编几样问 tests/jobs.sh（macOS 上默认三分之一的核，JOBS=N 另给）
 	xcodebuild -project "$HERE/cca.xcodeproj" -scheme cca -configuration "$1" -sdk "$2" -destination "$3" -derivedDataPath "$DD" \
-		build "${@:5}" >"$4" 2>&1 || { grep -E "error:" "$4" | sort -u | head -20 >&2; fail "没编过（${1}，${2}；全部输出在 ${4}）"; }
+		-jobs "$(bash "$ROOT/tests/jobs.sh")" build "${@:5}" >"$4" 2>&1 || { grep -E "error:" "$4" | sort -u | head -20 >&2; fail "没编过（${1}，${2}；全部输出在 ${4}）"; }
 	# cca 自己的代码不许有警告（SwiftTerm 是上游的，照它自己的写法）
 	if grep -E "^/.*warning:" "$4" | grep -v "/Vendor/\|/macos/Vendor/" | sort -u | grep .; then fail "有警告（${1}，${2}）"; fi
 }

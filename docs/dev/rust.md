@@ -88,6 +88,18 @@ cargo build --release --locked --target x86_64-unknown-linux-musl   # 交叉编�
 - `bash tests/box.sh cargo 参数…`：在容器里的 `cli/` 下运行 cargo，输出照原样、退出码是 cargo 的。Linux 那一半的 clippy 就这样查（`CC_x86_64_unknown_linux_musl`、`AR_…` 指到容器里的 gcc、ar：只查代码、不链接）；`cargo test --locked` 看单元测试在 Linux 上过不过也行
 - 量过的（2026-12-21，测试机 64 核）：头一次建镜像几分钟、从头编 64 秒；改一点以后整套 suite 的那一半 60～130 秒（最长的那一份定），挑几个模块约 10 秒；clippy 的 Linux 那一半从头 36 秒、改一点以后几秒
 
+## 在这台 Mac 上：限制资源占用
+
+macOS 本机上的测试、编译不把核占满（维护者 2026-12-30 定的：这台 Mac 上同时开着好几个会话，人也在用；以前回归默认把核全用上，几个会话一起跑时 12 核的机器负载到过 15）。能放到测试机的照旧放过去（上一节），非这台 Mac 不可的照下面几条：
+
+- 同时跑几样只问 `tests/jobs.sh`：`JOBS=N` 给了就是它；没给时 macOS 上是核数的三分之一（至少 2，12 核的是 4），别的系统是核数。`tests/regress.sh`（`cca-test regress` 排队的 `JOBS`，开头和各样里 cargo 的 `CARGO_BUILD_JOBS`）、`macos/test.sh`（`swiftc -j`）、`ios/test.sh`（`xcodebuild -jobs`）都问它，在这台 Mac 上交叉编译 Linux 那一份的两处（`android/box.sh e2e`、`tests/linux.sh`，都是 `CARGO_BUILD_JOBS`）也是；`macos/build.sh` 同时最多编两个架构，本来就不超过。新写的在 macOS 上跑的测试、编译脚本也问它，别自己取核数（回归第 11 节查）
+- release.sh 跑的回归和 `macos/test.sh` 也照它（赶时间的那一次 `JOBS=12 ./release.sh`）；它自己编四个目标的那一条 cargo、`ios/testflight.sh` 的归档是发布要的编译，没限
+- 直接跑 cargo 的自己带上（cargo 的配置分不了系统，写进 `.cargo/config.toml` 的话测试机也照它）：`cargo build -j "$(bash ../tests/jobs.sh)" …`，或者在这个 shell 里先 `export CARGO_BUILD_JOBS=$(bash ../tests/jobs.sh)`；单元测试同时跑几个是 `-- --test-threads N`，suite 同时跑几个模块是 `--jobs N`（默认 4）
+- 量过的（2026-12-30，12 核的那台，别的程序同时占着三四个核）：默认 4 路的全量回归 537～571 秒（suite 里不要 macOS 的 65 份在测试机上），整棵进程树的 CPU 时间加起来 1330 秒，平均占 2.5 个核；照各样记着的秒数排，12 路是 190 秒上下。全在这台 Mac 上跑的（release.sh 那样）照记着的秒数排是 4 路 15 分钟、12 路 5 分钟：发布一次多 10 分钟左右（没实测）。`--record` 4 路 1110 秒。`macos/test.sh` 编好以后跑一遍 66 秒，`macos/build.sh --debug` 353 秒（只占一个核），`ios/test.sh --build` 180 秒
+- 重的（发布版的编译、回归、`macos/test.sh`、`ios/test.sh`）一次只跑一样；别的会话正在跑时（会话开始时 `tree-status.sh` 说的，或者看 `ps`、`uptime`）能等就等
+- 不靠调低优先级来限：`nice` 在 macOS 上不改调度优先级（`ps` 里 PRI 还是 31）；`taskpolicy -c utility`（PRI 20）、`-b`（PRI 4，只用能效核）改得了，可是测试在那样的优先级下不准（`macos/test.sh` 有两个用例总是不过，看时间的用例会超时），所以测试只限同时跑几样、优先级照常。只是编译的那一步可以放在 `taskpolicy -c utility` 下面
+- 模拟器开着要占几 GB 内存：用到才开，用完就关（`ios/test.sh` 自己关）
+
 ## 量过的
 
 同一台 Mac（Apple 芯片），各自热身以后取平均；原来的 Python 照 `cca` 的办法起（编译缓存在、用真正的 python3）。整条 `cca` 命令的那几行是在回归的沙箱里量的（装好了、有账号、路由器同步过；claude、curl、ssh 这些都是假的，两边一样，所以剩下的时间里有一截是假命令自己的）：CPU 连子进程一起算。换完以后一条命令的时间大头在 bash 自己身上（解析 6800 行、`locale charmap`、`getconf`、几十个小的外部命令），那是下一步的事。

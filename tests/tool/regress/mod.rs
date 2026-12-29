@@ -389,7 +389,7 @@ fn list(all: &All) {
     say(&text);
 }
 
-/// 同时跑几样
+/// 同时跑几样：regress.sh 照 tests/jobs.sh 给 JOBS（macOS 上默认三分之一的核）；直接起、没给时是 CPU 的个数
 fn slots() -> usize {
     let cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
     std::env::var("JOBS").ok().and_then(|n| n.parse().ok()).unwrap_or(cpus).max(1)

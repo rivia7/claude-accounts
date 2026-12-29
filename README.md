@@ -218,7 +218,7 @@ Team 是一组设备加一份配置：用哪些账号、每个账号走哪个节
 
 `cca` 是一个 bash 脚本，后面接着 Rust 写的辅助程序（源码在 `cli/`，Team 的同步服务器也在里面：`cli/src/server/`）；`macos/` 是 SwiftUI 写的 cca App，`server/` 放同步服务器的安装脚本和线上格式说明。
 
-- 全流程回归：`bash tests/regress.sh`（只在 macOS 上跑，路由器、claude、GitHub 全是假的，不联网，约 4 分钟）；小改动用 `bash tests/regress.sh --changed`，只跑这次的改动碰得到的
+- 全流程回归：`bash tests/regress.sh`（只在 macOS 上跑，路由器、claude、GitHub 全是假的，不联网；默认只用三分之一的核，12 核的 Mac 上约 15 分钟，`JOBS=12` 把核全用上约 5 分钟）；小改动用 `bash tests/regress.sh --changed`，只跑这次的改动碰得到的
 - Linux 上的测试：`bash tests/linux.sh`（要联网）
 - 辅助程序：`cd cli && cargo build --release --locked && cargo test --locked`
 - cca App：`bash macos/build.sh`、`bash macos/test.sh`（只要苹果的命令行工具，不用 Xcode）

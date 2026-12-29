@@ -8,6 +8,7 @@
 #                                             只跑这次的改动碰得到的（不写提交是和 main 分开的地方比；-n 只说跑哪些、为什么）
 #   bash tests/regress.sh --list              有哪些节、哪些模块，大约多久
 #   bash tests/regress.sh --record            重新记下各样跑到哪些函数、要多久（tests/regress.map、regress.times；全在这台 Mac 上跑）
+#   JOBS=N bash tests/regress.sh …            同时跑 N 样（没给照 tests/jobs.sh：macOS 上只用三分之一的核，不把这台 Mac 占满）
 # suite 里什么都不要的用例默认交给测试机（tests/box.sh，docs/dev/rust.md「测试机」）：CCA_REGRESS_BOX=off、指了 CCA_HELPER、连不上时
 # 都在这台 Mac 上跑
 # 这个脚本先编好要用的程序，余下的交给 cca-test regress（tests/tool/regress/mod.rs）：一节一个进程（还是这个脚本，CCA_SECT 是节名）、
@@ -17,6 +18,8 @@ CCA="$D/../cca"; CCA=$(cd "$(dirname "$CCA")" && pwd)/cca
 if [ -z "${CCA_SECT:-}" ]; then
 	# 指了 CCA_HELPER 的（release.sh 指到要发布的那一份）：suite 也要测这一份，测试机上编的不是它，都在这台 Mac 上跑
 	[ -z "${CCA_HELPER:-}" ] || export CCA_REGRESS_BOX=off
+	# 同时跑几样（tests/jobs.sh）：cca-test regress 排队照它，这里和各样里 cargo 的编译也照它
+	JOBS=$(bash "$D/jobs.sh") || exit 1; export JOBS; export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$JOBS}"
 	# 辅助程序（cli/ 的 Rust 程序）、测试用的小工具 cca-test（断言的求值器、假命令扮演的角色、造测试数据……见 tests/CLAUDE.md）、各份把 cca
 	# 当黑盒的测试（tests/<模块>.rs）合成的 suite、单元测试：一条 cargo 命令都编出来。--profile kit（cli/Cargo.toml）：改一处几秒钟就编好，
 	# 发布那一档要两分多钟；溢出、debug_assert 的检查也开着。没改过就是零点几秒；--locked --offline：照 Cargo.lock、不联网，依赖没下过的先在
@@ -5171,6 +5174,10 @@ ok "lint：lint_dollar 列的脚本、App 里拼的 bash 都没有 \$变量 紧�
 # 给 Claude 看的规矩（CLAUDE.md、.claude/rules/*.md）有大小上限：超了就把只跟某一块有关的挪进 .claude/rules/ 或者 docs/dev/（见 tests/claude_md_size.sh）
 lcm=$(bash "$D/claude_md_size.sh" "$D/..")
 ok "lint：CLAUDE.md、.claude/rules/*.md 都没有超过各自的大小上限${lcm#ok}" '[ "$lcm" = ok ]'
+# 同时跑几样只问 tests/jobs.sh（macOS 上默认三分之一的核：不把维护者的 Mac 占满）：在 macOS 上跑的测试、编译脚本别自己取核数
+jobs_n=$(JOBS=3 bash "$D/jobs.sh"); jobs_bad=$(JOBS=many bash "$D/jobs.sh"); jobs_def=$(env -u JOBS bash "$D/jobs.sh"); jobs_cpu=$(sysctl -n hw.ncpu)
+jobs_raw=$(grep -nE 'hw\.(ncpu|logicalcpu|physicalcpu)|nproc|NPROCESSORS' "$D/regress.sh" "$D/../macos/test.sh" "$D/../macos/build.sh" "$D/../ios/test.sh" | grep -v 'jobs_' | cut -d: -f1,2 | tr '\n' ' ')
+ok "同时跑几样（tests/jobs.sh）：JOBS 给了数就是它；没给、给的不是数时 macOS 上是核数的三分之一（至少 2）；回归、App 的测试和编译、在这台 Mac 上交叉编译的两处（android/box.sh 的 e2e、tests/linux.sh）都问它，不自己取核数${jobs_raw:+：$jobs_raw}" '[ "$jobs_n" = 3 ] && [ "$jobs_bad" = "$jobs_def" ] && [ "$jobs_def" -ge 2 ] && { [ "$jobs_def" -eq $((jobs_cpu / 3)) ] || [ "$jobs_def" = 2 ]; } && [ -z "$jobs_raw" ] && grep -q "tests/jobs.sh" "$D/../macos/test.sh" && grep -q "tests/jobs.sh" "$D/../ios/test.sh" && grep -q "tests/jobs.sh" "$D/../android/box.sh" && grep -q "tests/jobs.sh" "$D/linux.sh"'
 # 仓库里不再有 Python 的程序（辅助程序、服务端、测试、小工具都是 Rust）：.py 这类文件、python 的 shebang 都算（见 tests/tool/lint.rs）
 lpy=$("$TESTBIN" lint nopython "$D/..")
 ok "lint：仓库里没有 Python 的程序（.py 文件、第一行是 python 的脚本）${lpy#ok}" '[ "$lpy" = ok ]'
