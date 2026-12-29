@@ -21,6 +21,17 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.2.1",
+            title = "看 Gemini 账号实际回答的是不是你选的模型",
+            points = listOf(
+                CardPoint(Glyph.Table, "Gemini 账号的账号页多了「实际模型」：Antigravity 的每次请求（命令行和 App 里的都算），你选的模型和服务器报的、实际回答的模型是否一致，列出近 30 天各有几次。"),
+                CardPoint(Glyph.Equal, "结论有一致、变体、不一致三种：变体是名称比选的模型多出几段的版本，多半是灰度、试验中的。只比对模型名：名称一致不代表没有「降智」，那个用「模型检测」查。"),
+                CardPoint(Glyph.PersonQuestion, "Antigravity App 里的请求、不经 cca 直接运行 agy 的请求，认不出是哪个账号的，单独列在「无法识别账号」里。"),
+                CardPoint(Glyph.Computer, "电脑上的 cca 更新到 4.2.1 才有这一节，看的是那台电脑上的记录。更新以后，那台电脑的折合金额会从头重算一遍，Gemini 的变体照原来的模型估算（金额前面写「≈」）。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Stats,
+        ),
+        ReleaseNote(
             version = "4.2.0",
             title = "并行评审做到一半也评，长提示显示完整",
             points = listOf(

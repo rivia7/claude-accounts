@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 76, date: "12 月 29 日", title: "看 Gemini 账号实际回答的是不是你选的模型", points: [
+            .init(symbol: "tablecells", text: "Gemini 账号的账号页多了「实际模型」：Antigravity 的每次请求（命令行和 App 里的都算），你选的模型和服务器报的、实际回答的模型是否一致，列出近 30 天各有几次。"),
+            .init(symbol: "equal.circle", text: "结论有一致、变体、不一致三种：变体是名称比选的模型多出几段的版本，多半是灰度、试验中的。只比对模型名：名称一致不代表没有「降智」，那个用「模型检测」查。"),
+            .init(symbol: "person.crop.circle.badge.questionmark", text: "Antigravity App 里的请求、不经 cca 直接运行 agy 的请求，认不出是哪个账号的，单独列在「无法识别账号」里。"),
+            .init(symbol: "desktopcomputer", text: "电脑上的 cca 更新到 4.2.1 才有这一节，看的是那台电脑上的记录。更新以后，那台电脑的折合金额会从头重算一遍，Gemini 的变体照原来的模型估算（金额前面写「≈」）。Team 的服务器不用更新。"),
+        ], art: "stats"),
         ReleaseNote(n: 75, date: "12 月 29 日", title: "并行评审做到一半也评，菜单里的小字看得到了", points: [
             .init(symbol: "text.bubble", text: "打开了并行评审的会话，一轮做很久时不用等到最后：大约每隔 15 到 45 分钟，改过东西就评一次；查了 10 分钟以上才动手改的，刚动手时先评它打算怎么做。"),
             .init(symbol: "bell", text: "评审有意见时，这台手机会收到通知。点开那个会话，在终端上面选「交给 …」或者「不交」。"),

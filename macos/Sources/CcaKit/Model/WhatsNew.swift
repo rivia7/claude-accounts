@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.2.1", title: "看 Gemini 账号实际回答的是不是你选的模型", points: [
+            .init(symbol: "tablecells",
+                  text: "Gemini 账号的账号页多了「实际模型」：Antigravity 的每次请求（命令行和 App 里的都算），你选的模型和服务器报的、实际回答的模型是否一致，列出近 30 天各有几次。"),
+            .init(symbol: "equal.circle",
+                  text: "结论有一致、变体、不一致三种：变体是名称比选的模型多出几段的版本，多半是灰度、试验中的。只比对模型名：名称一致不代表没有「降智」，那个用「模型检测」查。"),
+            .init(symbol: "terminal",
+                  text: "终端里运行 cca agy cost actual 也能看。只算这台电脑上的会话，不和别的设备同步；Antigravity App 里的、直接运行 agy 的请求单独列在「无法识别账号」里。"),
+            .init(symbol: "dollarsign.circle",
+                  text: "折合金额里，Gemini 的变体照原来的模型估算（金额前面写「≈」），更新以后各台设备从头重算一遍。手机上也有「实际模型」：手机的 App 要更新，Team 的服务器不用。"),
+        ], art: "sidebar"),
         ReleaseNote(version: "4.2.0", title: "并行评审：一轮做很久时，做到一半也会评", points: [
             .init(symbol: "text.bubble",
                   text: "打开了并行评审的会话，一轮做很久时不用等到最后：大约每隔 15 到 45 分钟，改过东西就评一次，尽量等到测试跑完或者提交的时候。"),
