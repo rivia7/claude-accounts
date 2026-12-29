@@ -6568,6 +6568,9 @@ ok "cca team ios Team --resolver-over-ssh on：设备解析程序就在手机接
 rm -f "$ph_kh" "$H"/.ssh/phones* "$T"/ph-mac* "$T/ph-export.json"; [ ! -f "$T/ph-known.bak" ] || mv "$T/ph-known.bak" "$ph_kh"
 run cca team ios 书房组 --ssh "" --swipt-config "" >/dev/null 2>&1
 run cca team grant 书房组 dan-air -codex:carol@example.com >/dev/null 2>&1
+# 上面的管理员命令一条条都要问服务器：这一节单独跑（跑得快）时，服务器给根密钥的限流名额（cli/src/server/limits.rs 的 ROOT_RATE）到这里就用完了，
+# 后面的 cca team revoke 被回 429「请求太频繁」。服务器重启一次（状态文件留着，接着用），名额从头算
+tm_stop "$TMAPID"; tm_srv "$TMA" "$TMROOT" "$TMAPORT"; TMAPID=$TMPID
 # cca team admin（3.6.15 起）：建 Team 的设备给一台加入了的设备管理员身份、收回；先问同意（范围是设备编号）
 out=$(runev cca team admin 书房组 add dan-air 2>&1); rc=$?
 TMADEV=$("$TESTBIN" val -s "a1=$T/ev.jsonl" 'next(e["scope"] for e in map(json.loads, open(a1)) if e.get("ev") == "consent")' 2>/dev/null)
