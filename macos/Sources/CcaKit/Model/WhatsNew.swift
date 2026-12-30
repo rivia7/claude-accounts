@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.2.5", title: "把一个远程会话共享给别人，Team 外面的人只能看", points: [
+            .init(symbol: "person.2",
+                  text: "「远程会话」里，这台 Mac 上的会话多了「共享…」：从 Team 里挑一台设备，对方的会话列表里就有它。可以只让对方看，也可以让对方操作（会先问你）。"),
+            .init(symbol: "link",
+                  text: "给 Team 外面的人是一个链接：10 分钟内有效，只能一台设备打开，只能看、打不了字。对方用手机扫码，或者在电脑上粘贴，都不用加入 Team。"),
+            .init(symbol: "lock.shield",
+                  text: "对方只看得到这一个会话，改不了名，也结束不了它。内容端到端加密，服务器看不到。随时能停止共享；到时间了、会话结束了，自己就停。"),
+            .init(symbol: "arrow.triangle.2.circlepath",
+                  text: "用之前：Team 的服务器要先更新（重新部署），对方的 cca、手机的 App 也要更新。更新以后新启动的会话才能共享。终端里的命令是 cca remote share。"),
+        ], art: "sidebar"),
         ReleaseNote(version: "4.2.4", title: "Team 的入口：连不上服务器的设备，换一条路照样同步", points: [
             .init(symbol: "point.3.connected.trianglepath.dotted",
                   text: "有的设备连不上 Team 的服务器，却连得上另一台机器。在那台机器上装一个入口，这些设备就经它同步配置和用量、接远程会话，和直接连一样。"),

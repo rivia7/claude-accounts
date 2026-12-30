@@ -21,6 +21,17 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.2.5",
+            title = "把一个远程会话共享给别人，Team 外面的人只能看",
+            points = listOf(
+                CardPoint(Glyph.People, "会话的菜单里多了「共享…」：给 Team 里的设备，只能看或者能操作；给 Team 外面的人一个链接、二维码，只能看。那台电脑要允许这台手机远程管理。"),
+                CardPoint(Glyph.Qr, "别人共享给你的会话：在配对那一页扫对方的二维码，或者粘贴链接，不用加入 Team。打开后在「共享给你的」一组里。"),
+                CardPoint(Glyph.LockShield, "链接 10 分钟内有效，只能一台设备打开；对方看不到别的会话。随时能停止共享；到时间、会话结束都会自己停。"),
+                CardPoint(Glyph.Computer, "电脑上的 cca 要更新到 4.2.5，之后新启动的会话才能共享；Team 的服务器也要更新。"),
+            ),
+            art = CardArt.Sessions,
+        ),
+        ReleaseNote(
             version = "4.2.4",
             title = "Team 的入口：连不上服务器的设备，换一条路照样同步",
             points = listOf(
