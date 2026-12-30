@@ -29,7 +29,7 @@
 //! 时间：`handle`、`admit`、`answer` 自己看钟；测试用带 `_at` 的那几个，时间是给的。
 
 use super::http::{Method, Request};
-use super::store::{say, Invite};
+use super::store::{say, Invite, Store};
 use super::{remote, sshsig, wire, ws, Ctx};
 use super::{
     API, LEVEL, MAX_BODY, MAX_SIG, MAX_SYNC_BODY, NS_REPORT, RELAY_OPS, SYNC_OPS, TEAM_ADMIN_OPS, TEAM_OPS, TEAM_ROOT_OPS,
@@ -52,6 +52,23 @@ pub enum Outcome {
     Upgrade { accept: String, ip: String },
     /// 不回，直接断开（处理时出了错：已经在日志里说过了）
     Close,
+}
+
+/// 中转拿着 Remote 的锁回头问设备的名单（先 Remote 后 Store）
+struct Listed<'a>(&'a Mutex<Store>);
+
+impl remote::Roster for Listed<'_> {
+    fn name(&self, fp: &str) -> Option<String> {
+        lock(self.0).name_of(fp)
+    }
+
+    fn key(&self, fp: &str) -> Option<String> {
+        lock(self.0).machine_key(fp)
+    }
+
+    fn members(&self, now: f64) -> Vec<remote::Member> {
+        lock(self.0).members(now)
+    }
 }
 
 /// 拿锁。别的线程拿着它时 panic 了（发布版是 abort，到不了；测试里会）也接着用：里面的状态每一步都是完整的
@@ -330,7 +347,7 @@ fn post(ctx: &Ctx, req: &Request, n: usize, now: f64, mono: f64) -> Outcome {
     let done = if TEAM_OPS.contains(&op) {
         team_op(ctx, op, fp, &jv, now)
     } else if let Some(sh) = relay {
-        remote::handle_op(sh, op, fp, &jv, now, guest.as_deref(), &|fp| lock(&ctx.store).name_of(fp))
+        remote::handle_op(sh, op, fp, &jv, now, guest.as_deref(), &Listed(&ctx.store))
     } else {
         lock(&ctx.store).op(op, fp, &jv, now)
     };

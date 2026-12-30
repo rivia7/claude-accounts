@@ -163,7 +163,9 @@ shot() {   # 文件名 启动参数…（都在演示模式里，在 SIM 那台�
 	local wait=3
 	# 看板要展开一条的全文：再进一次启动器（同一台手机两次要隔 3.2 秒）
 	case "$1" in
-	terminal | terminal-full | terminal-keys | terminal-review | ipad-deck | ipad-deck-full | ipad-deck-keys | swarm-board) wait=7 ;;
+	# 会话共享：share-control 停在电脑上的 cca 问的那一句（进两次启动器），share-link 是同意了、链接开好了（进三次）
+	terminal | terminal-full | terminal-keys | terminal-review | ipad-deck | ipad-deck-full | ipad-deck-keys | swarm-board | share-control) wait=7 ;;
+	share-link) wait=12 ;;
 	cemetery* | ipad-cemetery) wait=5 ;;   # 夜景一打开从左到右长出来，等它画完
 	esac
 	xcrun simctl terminate "$SIM" "$BUNDLE" >/dev/null 2>&1 || true
@@ -234,6 +236,13 @@ for mode in light dark; do
 	# 多账号协作：领队那一行的「看板」（展开另存了全文的那一条）、「⋯」里的「判别器…」（在改一类）
 	shot swarm-board -screen swarm-board
 	shot swarm-route -screen swarm-route
+	# 会话共享：给 Team 里的设备（挑了一台；另一台已经共享着）、让它操作前问的那一句、给 Team 外面的人开好的链接；别人共享来的：没配对过电脑
+	# 只有它的那一页、点了别人给的链接先问的那一句
+	shot share -screen share
+	shot share-control -screen share-control
+	shot share-link -screen share-link
+	shot shared-only -screen shared-only
+	shot shared-ask -screen shared-ask
 	# 小组件（照小组件的尺寸画的，GlanceGallery）：Claude 的小、中、大和锁屏上的；ChatGPT、Antigravity 的，还没配对过时的
 	shot widgets -screen widgets
 	shot widgets-more -screen widgets-more

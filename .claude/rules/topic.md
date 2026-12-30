@@ -24,7 +24,7 @@ Codex、agy 的通知在 `notify.md`，帧、配对别的成对修改在 `remote
 - 会话的说明里的：`set_topic` → 转接进程（`local.rs` 的 `TOPIC` 0x1b，`link.rs` 的 `TOPIC_GAP`）→ `far.rs` 的 `dir_doc`；怎么清理、最长几个字（`local.rs` 的 `topic_text`、`TOPIC_MAX`）↔
   `server/web/core.js` 的 `TOPIC_MAX`、`dirOpen` ↔ CcaRemoteKit 的 `SessionInfo.topicMax`、`dirOpen`、`topicText` ↔ Mac App 的 `RemoteSession`（`plainLine`，80）↔ `tests/kit/phone.rs` 的 `dir`、
   `tests/web_relay.rs` 的 `the_same_numbers`
-- 接着的马上知道：宿主 → 接入方的 `TOPIC`（同一个 0x1b；说过 HELLO 的接上时说一次、在回放前面，空的也说，`set_topic` 变了再说）↔ `link.rs` 的 `bridge`（只看的也转）↔ server/README.md
+- 接着的马上知道：宿主 → 接入方的 `TOPIC`（同一个 0x1b；说过 HELLO 的接上时说一次、在回放前面，空的也说，`set_topic` 变了再说）↔ `link.rs` 的 `bridge`（只看的也转，打开共享链接的不转：`share.md`）↔ server/README.md
   「两头之间的通道」↔ `tests/kit/relay.rs` 的 `TOPIC`（`remote_relay.rs`、`remote_launch.rs` 里核对接入方收到哪几种帧的那几处，`agy_topics_reach_the_other_machine` 的另写的接入方）↔
   CcaRemoteKit 的 `Frame.topic`、`Attachment.onTopic` ↔ 两份 ccaguest 的 `topic`（`tests/kit/phone.rs` 的 `pair_list_attach_type`）↔ KitTests 的「TOPIC」那一项；`cca remote attach` 不写它（`attach.rs`）
 - 终端上面那一行（三种工具一样，不用会话里的程序设的终端标题）：iOS 的 `TerminalSession.topic`（宿主说的为准，旧版的宿主不说时照说明里的）、`Texts.terminalPlace` ↔ Android 的 `TermUi.topic`、

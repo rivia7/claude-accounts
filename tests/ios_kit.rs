@@ -5,7 +5,8 @@
 //! - pair_list_attach_type、wrong_pin_and_used_code、session_ends、a_phone_renames_and_pastes、a_phone_decides_review_findings、
 //!   lan_direct_from_the_phone、
 //!   a_phone_launches_a_session、
-//!   a_phone_manages_the_host、a_phone_manages_team_things、pushes_reach_the_phone、accounts_reach_the_phone、a_phone_behind_an_entry：整条路，手机那一头是 ios/tools/ccaguest（和 App 用的是同一份 CcaRemoteKit）
+//!   a_phone_manages_the_host、a_phone_manages_team_things、pushes_reach_the_phone、accounts_reach_the_phone、a_phone_behind_an_entry、
+//!   a_phone_opens_a_shared_session、a_phone_shares_a_session：整条路，手机那一头是 ios/tools/ccaguest（和 App 用的是同一份 CcaRemoteKit）
 //! - in_the_simulator：模拟器里真的 App（要 Xcode；先跑 `bash ios/test.sh`，再带 CCA_IOS_SIM=1）：配对、接入、敲键（按键条、
 //!   「快捷键」菜单：传统的写法、kitty 键盘协议，收起键盘以后按键条上的回车）、通知、滚动，
 //!   登记推送、通知密钥在共用的钥匙串分组里、推来的那一份解得开，写给小组件的那一份（box 放上来的账号）在共用的分组里读得到，
@@ -14,10 +15,12 @@
 //!   也听得到宿主闲着时每 20 秒说的那一声）；离开 110 秒（挂起了、连接被系统收走了），回来马上重新接上；在后台被关掉以后再打开，接上
 //!   原来看着的那个会话。CCA_IOS_SIM_UDID、CCA_IOS_SIM_DD 换一台模拟器、换一个派生数据目录
 //!   （同一份检出里别的会话也在用 ios/test.sh 的那一台时）
+//! - a_shared_session_in_the_simulator：同样在模拟器里（CCA_IOS_SIM=1）：没配对过电脑的 App 打开别人共享会话的链接，接进去只能看，
+//!   那头停止共享就断开
 //! - login_script：和 App 无关，cca 经 swipt 操控 iPhone 登录账号的脚本（cli/src/cmd/login/ 的 ios_script.js、ios_flow.js、
 //!   ios_step.js）在 Node 里对着假手机跑（tests/ios_script.mjs）：从登录页走到拿回授权码，中间去「邮件」取验证码；App 开得慢、没打开，
 //!   屏幕一时读不到，照样登录得了；脚本没走完、换成模型一步一步来的也走得完，不许它做的都没做。只要 Node，没有时跳过
-//! - 模拟器里的两个用例自己开 ios/test.sh 建的那台模拟器，整个模块跑完关掉（开着要占几 GB 内存）；CCA_IOS_SIM_KEEP=1 时留着
+//! - 模拟器里的几个用例自己开 ios/test.sh 建的那台模拟器，整个模块跑完关掉（开着要占几 GB 内存）；CCA_IOS_SIM_KEEP=1 时留着
 //!   （接着再跑省得再开）；CCA_IOS_SIM_UDID 指的那台要自己开着，用完也不关
 //!
 //! 没有 swiftc（不是 macOS）时跳过。编出来的程序放在 ios/build/test/（源码没变时用上次的）。夹具（Base、服务器）在 kit::relay 里。
@@ -61,8 +64,11 @@ pub const MODULE: Module = Module {
         case!(pushes_reach_the_phone).needs(SWIFT).timeout(600),
         case!(accounts_reach_the_phone).needs(SWIFT).timeout(600),
         case!(a_phone_behind_an_entry).needs(SWIFT).timeout(600),
+        case!(a_phone_opens_a_shared_session).needs(SWIFT).timeout(600),
+        case!(a_phone_shares_a_session).needs(SWIFT).timeout(600),
         case!(in_the_simulator).needs(&[Need::MacOs]).timeout(600),
         case!(back_from_the_background).needs(&[Need::MacOs]).timeout(600),
+        case!(a_shared_session_in_the_simulator).needs(&[Need::MacOs]).timeout(600),
         case!(login_script).needs(&[Need::Bin("node")]),
     ],
 };
@@ -186,6 +192,14 @@ fn accounts_reach_the_phone(t: &mut Ctx) {
 
 fn a_phone_behind_an_entry(t: &mut Ctx) {
     phone::a_phone_behind_an_entry(t, &guest());
+}
+
+fn a_phone_opens_a_shared_session(t: &mut Ctx) {
+    phone::a_phone_opens_a_shared_session(t, &guest());
+}
+
+fn a_phone_shares_a_session(t: &mut Ctx) {
+    phone::a_phone_shares_a_session(t, &guest());
 }
 
 // ---- 在 iPhone 上登录账号的脚本 ----
@@ -592,7 +606,7 @@ fn simulator(t: &mut Ctx) -> Option<String> {
         return booted().contains(&u).then_some(u);
     }
     let udid = fsx::try_read_text(harness::repo().join("ios").join("build").join("simulator"))?.trim().to_string();
-    // 两个用例共用一次开机：关掉的事只登记一次，先登记再开（开到一半超时了也关）
+    // 几个用例共用一次开机：关掉的事只登记一次，先登记再开（开到一半超时了也关）
     static SHUT: AtomicBool = AtomicBool::new(false);
     if std::env::var("CCA_IOS_SIM_KEEP").ok().as_deref() != Some("1") && !SHUT.swap(true, Ordering::SeqCst) {
         let stop = udid.clone();
@@ -734,7 +748,7 @@ fn in_the_simulator(t: &mut Ctx) {
     // 收起键盘以后终端高了，会话照手机改一次大小（手机最后打的字）：假客户端说的那一行 <size …> 和回车的回显谁先谁后不一定，先去掉它再认
     h.expect("<kitty>");
     said("keys kitty");
-    h.expect_apart(&format!(r"{e}\[27u{e}\[9;2u{e}\[106;5u[\r\n]"), 0, r"<size \d+ \d+>\r\n");
+    h.expect_apart(&format!(r"{e}\[27u{e}\[9;2u{e}\[106;5u[\r\n]"), 0, r"<size \d+ \d+>\r*\n");
     let mark = h.mark();
 
     // 会话里的钩子推一条通知：App 弹出来（调试版交给 TestDriver 说出来，不真的弹）；来自哪台机器是 App 自己写在副标题开头的
@@ -963,6 +977,53 @@ fn back_from_the_background(t: &mut Ctx) {
 
 /// 模拟器里的「设置」：切到它就是把 App 切到后台
 const SETTINGS: &str = "com.apple.Preferences";
+
+/// 没配对过电脑的 App 打开别人共享会话的链接（docs/dev/remote.md「会话共享」；box 那一头是 `phone::SharedOut`）：只列得出那一个会话、接得进去，
+/// 看得到画面，敲的字到不了会话；box 停止共享，App 马上断开（不是一直重新接）。截图：ios/build/shots/e2e-shared.png（看着的时候）、
+/// e2e-shared-over.png（停止共享以后）
+fn a_shared_session_in_the_simulator(t: &mut Ctx) {
+    if std::env::var("CCA_IOS_SIM").ok().as_deref() != Some("1") {
+        t.skip("模拟器里的端到端要先跑 bash ios/test.sh（建好模拟器、编好 App），再带 CCA_IOS_SIM=1");
+    }
+    let Some(udid) = simulator(t) else {
+        t.skip("没有能用的模拟器：先跑 bash ios/test.sh（CCA_IOS_SIM_UDID 指的那台要开着）")
+    };
+    let fx = Base::with(t, true, |_| Vec::new());
+    let a = fx.device("box");
+    fx.machines(&[&a]);
+    let app = sim_app();
+    simctl(&["terminate", &udid, BUNDLE]);
+    simctl(&["uninstall", &udid, BUNDLE]);
+    assert!(simctl(&["install", &udid, &text(&app)]), "装不上 {}", app.display());
+    let stop = udid.clone();
+    t.defer(move || {
+        simctl(&["terminate", &stop, BUNDLE]);
+    });
+    let mut out = phone::SharedOut::new(&a);
+    let mut cmd = Cmd::new("xcrun");
+    cmd.args(["simctl", "launch", "--console-pty", "--terminate-running-process", &udid, BUNDLE]);
+    cmd.args(["-test-pair", &out.link, "-test-attach", "-test-note", "-test-watch", "-test-type", "say sneaky"]);
+    cmd.env_inherit().stdin(Stdio::Null).stdout(Stdio::Piped).stderr(Stdio::Null);
+    let mut child = cmd.spawn().unwrap_or_else(|e| panic!("{e}"));
+    let mut app_says = Says::new(app_lines(child.stdout.take().expect("管道")));
+    app_says.wait("pair ok ", 90);
+    assert_eq!(app_says.wait("session ", 90), format!("session {}", out.sid));
+    app_says.wait("state open", 90);
+    app_says.wait("typed", 30);
+    out.watched_by("我的 iPhone");
+    let shots = harness::repo().join("ios").join("build").join("shots");
+    let _ = std::fs::create_dir_all(&shots);
+    let shot = |name: &str| {
+        std::thread::sleep(Duration::from_millis(1500));
+        simctl(&["io", &udid, "screenshot", &text(&shots.join(name))]);
+    };
+    shot("e2e-shared.png");
+    out.stop();
+    assert_eq!(app_says.wait("state closed", 30), "state closed unshared");
+    shot("e2e-shared-over.png");
+    let _ = child.stop();
+    out.end();
+}
 
 /// App 说的那几行（app_lines）：等某一句（先到的、还没问到的留着）；全都记在 seen 里
 struct Says {

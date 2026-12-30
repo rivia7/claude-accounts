@@ -27,7 +27,7 @@ paths:
 能操作的配对结束得了终端里起的、远程启动的会话（终端里起的 2026-12-09 起；4.0.17 及以前的宿主只给远程启动的）。怎么实现、怎么测见 docs/dev/remote.md「结束一个会话」；
 帧、配对别的成对修改在 `remote.md`，远程启动的在 `launch.md`；写着 CcaRemoteKit 的，`android/kit` 同名的一起改（`android.md`）。
 
-- 线上的：`far.rs` 的 `dir_doc` 给的 `end`（能操作的配对）↔ `link.rs` 的 `bridge` 放行 `END` 的条件（能操作的、说过 HELLO 的）↔ `host.rs` 的 `end`（只看的说了不算）↔
+- 线上的：`far.rs` 的 `dir_doc` 给的 `end`（能操作的配对）↔ `link.rs` 的 `bridge` 放行 `END` 的条件（能操作的配对、说过 HELLO 的；会话共享给的不放：`share.md`）↔ `host.rs` 的 `end`（只看的说了不算）↔
   server/README.md「会话的说明」「两头之间的通道」↔ CcaRemoteKit 的 `SessionInfo.canEnd`、`Attachment.end`、`Frame.end` ↔ 两份 ccaguest 的 `attach --end` ↔
   `tests/kit/phone.rs` 的 `session_ends`、`a_phone_launches_a_session`、`tests/remote_launch.rs`（只看的硬发 `END`）、`remote_relay.rs` 的 `the_other_implementation_and_what_the_host_enforces`（没说 HELLO 的、只看的硬发 `END`）
 - 命令：辅助程序 `remote-end`（`manage.rs` 的 `cmd_remote_end`：这台机器上的；对不上时 `attach.rs` 的 `end_far`：参数、`--show` 那一行、退出码 64～67）↔

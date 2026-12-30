@@ -684,6 +684,37 @@ pub fn pgrep(pattern: &str) -> Vec<i32> {
     table.into_iter().filter(|(_, command)| re.is_match(command)).map(|(pid, _)| pid).collect()
 }
 
+/// 进程 pid 的父进程；问不到是 0。Linux 上读 /proc/<pid>/stat（busybox 的 ps 不认 `-o ppid= -p`）：
+/// "pid (comm) state ppid …"，comm 里可以有空格和括号，从最后一个 ) 往后数
+#[cfg(target_os = "linux")]
+fn parent_of(pid: i32) -> i32 {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { return 0 };
+    stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(1)).and_then(|ppid| ppid.parse().ok()).unwrap_or(0)
+}
+
+/// 进程 pid 的父进程（`ps -o ppid= -p pid`）；问不到是 0
+#[cfg(not(target_os = "linux"))]
+fn parent_of(pid: i32) -> i32 {
+    let mut ps = Cmd::new("/bin/ps");
+    ps.args(["-o", "ppid=", "-p", &pid.to_string()]).timeout(secs(30));
+    ps.output().map(|out| out.out().trim().parse().unwrap_or(0)).unwrap_or(0)
+}
+
+/// 会话 sid（完整编号的前几位也行）的转接进程：(管着的那一个, 它给每个接入方分出来的)。命令行一样，父进程不在里面的那个是管着的
+pub fn link_procs(sid: &str) -> (i32, Vec<i32>) {
+    let all = pgrep(&format!("remote-link {sid}"));
+    let main = all.iter().copied().find(|pid| !all.contains(&parent_of(*pid)));
+    let main = main.unwrap_or_else(|| panic!("没有会话 {sid} 的转接进程：{all:?}"));
+    (main, all.into_iter().filter(|pid| *pid != main).collect())
+}
+
+/// `os.kill(pid, sig)`；pid 是刚问到的（[`pgrep`]、[`link_procs`]）
+pub fn signal(pid: i32, sig: i32) {
+    // SAFETY: kill 只是发信号
+    let rc = unsafe { libc::kill(pid, sig) };
+    assert!(rc == 0, "给 {pid} 发信号 {sig}：{}", io::Error::last_os_error());
+}
+
 // ---- 每个用例的准备 ----
 
 /// 每个用例的准备（原来的 Base.setUp）：临时目录 d（前缀 cca-relay-），里面是服务器的证书、Team「测试组」（根密钥 d/root：
@@ -1217,6 +1248,15 @@ exit 0
 /// a 上起启动器，它替手机运行的 cca 是 [`MANAGE_CCA`]；等命令跑完最多 3 秒（再久先回 pending）
 pub fn manager(a: &Device) -> Popen {
     Popen::spawn(quick_joins(&mut manager_cmd(a)))
+}
+
+/// a 上起启动器，它替手机运行的是真的 cca（仓库里的脚本；`_` 开头的后台那几样不跑）：命令和同意都是真的那一套（会话共享）
+pub fn cca_manager(a: &Device) -> Popen {
+    let script = harness::repo().join("cca");
+    let run = format!("export CCA_HELPER='{}'; exec /bin/bash '{}' \"$@\"", helper(a).display(), script.display());
+    a.fake("real-cca", &format!("case \"${{1:-}}\" in _*) exit 0 ;; esac\n{run}\n"));
+    let mut cmd = helper_cmd(a, &["remote-launcher", "serve"]);
+    Popen::spawn(quick_joins(cmd.env("CCA_SELF", a.home.join("bin").join("real-cca"))))
 }
 
 /// 同 [`manager`]，还没起：同一台手机两次接进来要隔真的 3 秒（测「接得太勤」的用例用）

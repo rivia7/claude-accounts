@@ -24,7 +24,7 @@ paths:
 # Android App 的终端、会话列表、平板的成对修改
 
 `android/app` 的终端、会话列表、平板的分栏照 iPhone / iPad（`ios/App`）做（docs/dev/android.md「终端」「平板、键盘快捷键」）：改了 iPhone 的这几样 Android 跟着改，反过来也一样。
-别的几页、推送、小组件、新手引导在 `android-app.md`；协议核心在 `android.md`；会话的别名、贴图片的帧在 `rename-paste.md`。
+别的几页、推送、小组件、新手引导在 `android-app.md`；协议核心在 `android.md`；会话的别名、贴图片的帧在 `rename-paste.md`；会话共享在 `share-phones.md`。
 
 - 终端（docs/dev/android.md「终端」）：`assets/term/` 的 `xterm.js`、`xterm.css` 和 `res/raw/xterm.txt` ↔ `server/web` 的同一份（一个字节不差，`same_xterm` 查；换版本一起换，
   `server/web/README.md` 的表）；`index.html` 的 `text-spacing-trim` ↔ `server/web/app.css` 同一句；`term.js` 的消息 ↔ `ui/TermView.kt` 的 `heard` / `tell`，页面目录里的文件 ↔ `TermView` 的 `FILES`；同步输出 `ui/SyncFrames.kt` ↔ `ios/App/Terminal/SyncFrames.swift`（`SyncFramesTest` ↔ Mac 的 `SyncFramesTests`）；

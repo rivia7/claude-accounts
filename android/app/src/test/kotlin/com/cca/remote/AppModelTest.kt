@@ -15,6 +15,7 @@ import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.ServerRef
+import com.cca.remote.kit.ShareReply
 import com.cca.remote.kit.SwarmReply
 import com.cca.remote.model.AccountRef
 import com.cca.remote.model.AppModel
@@ -85,6 +86,8 @@ class AppModelTest {
         override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult = throw AssertionError("没远程管理")
 
         override fun swarm(peer: Peer, launcher: HostLauncher, op: ManageOp): SwarmReply = throw AssertionError("没要看板")
+
+        override fun sharing(peer: Peer, launcher: HostLauncher, op: ManageOp): ShareReply = throw AssertionError("没共享")
 
         override fun rename(peer: Peer, session: RemoteSession, alias: String): RenameResult = throw AssertionError("没起别名")
     }

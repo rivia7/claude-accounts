@@ -44,7 +44,7 @@ func swarmProtocolTests() {
     check("会话的第二行：领队照样说启动它的终端还开着没有，队员（领队开的、本来没有终端）不说",
           lead.map { Texts.remoteDetail($0, now: 1794042000).contains("启动它的终端仍开着") } == true
           && workers.allSatisfy { !Texts.remoteDetail($0, now: 1794042000).contains("终端") && Texts.remoteDetail($0, now: 1794042000).contains(".cca-swarm/") })
-    check("不在协作里的会话：没有 swarm，也没有 turn", doc.sessions.count - tagged.count == 3 && doc.sessions.filter { $0.swarm == nil }.allSatisfy { $0.turn == nil })
+    check("不在协作里的会话：没有 swarm，也没有 turn", doc.sessions.count - tagged.count == 5 && doc.sessions.filter { $0.swarm == nil }.allSatisfy { $0.turn == nil })
 
     let odd = sessionsOf("""
         {"id":"\(sid(1))","where":"local","swarm":{"id":"0a1b2c3d","role":"worker","name":"x"},"turn":{"state":"done"}},

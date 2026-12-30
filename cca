@@ -8264,6 +8264,79 @@ remote_pair_run() {   # remote_pair_run web|"" [--hub 服务器]：出一个配�
 	rm -rf "$dir"
 	[ $rc -eq 0 ] && [ -n "$REMOTE_PEER" ]
 }
+remote_share() {   # cca remote share …：把这台机器上的一个会话共享给别人（docs/dev/remote.md「会话共享」）；谁能接、能做什么由这台机器把着。
+	# 给 Team 里的设备（写名字或编号，几台都行）：只能看，--control 是能操作（等于能在这台机器上让会话里的工具跑命令，所以先问）；--link 是给
+	# Team 外面的人一个一次性的链接：只能看，没有别的写法（先问）。没写给谁的是列出来。找会话、找设备、记下来都在辅助程序（remote-share-*，
+	# 退出码 64 / 65 照 remote-end 的）；stdout 只有链接，--json 时是 PROTOCOL 9.7 的文档
+	local usage="用法：cca remote share [会话编号 [成员…] [--control] [--for 8h] | 会话编号 --link [--for 1h]] [--json]（没写给谁：看能共享给哪几台设备、现在共享给了谁；--for：30m、8h、1d 这样的）"
+	local sid="" link="" control="" life="" json="" out rc tag id name who="" ids="" nums="" row="" text=""
+	local -a to=()
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--json) json=--json ;;
+			--link) link=1 ;;
+			--control) control=1 ;;
+			--for) [ $# -ge 2 ] && [ -n "$2" ] || die "$usage"; life="$2"; shift ;;
+			""|-*) die "$usage" ;;
+			*) if [ -z "$sid" ]; then sid="$1"; else to+=("$1"); fi ;;
+		esac
+		shift
+	done
+	if [ -z "$link" ] && [ ${#to[@]} -eq 0 ]; then
+		[ -z "$control$life" ] || die "$usage"
+		py remote-share-list $json ${sid:+"$sid"}
+		return
+	fi
+	[ -n "$sid" ] || die "$usage"
+	if [ -n "$link" ]; then
+		[ ${#to[@]} -eq 0 ] || die "给 Team 外面的是一个链接，不用写给谁：cca remote share $(shq "$sid") --link"
+		[ -z "$control" ] || die "给 Team 外面的人只能看：--link 不能和 --control 一起写"
+	fi
+	out=$(py remote-share-find "$([ -n "$link" ] && echo link || echo team)" "$life" "$sid" ${to[@]+"${to[@]}"} 2>&1); rc=$?   # 成了只有 stdout 那几行，没成只有 stderr 的原因
+	[ $rc -eq 0 ] || { gui_fail error "${out%%$'\n'*}"; printf '%s\n' "${C_R}✗${C_0} ${out}" >&2; exit $rc; }
+	while IFS=$'\t' read -r tag id name; do
+		case "$tag" in
+			session) sid=$id row=$name ;;
+			for) life=$id text=$name ;;
+			member) ids="${ids:+$ids,}$id" who="${who:+${who}、}「${name}」" nums="${nums:+${nums}、}「${name}」是 ${id}" ;;
+		esac
+	done <<< "$out"
+	if [ -n "$link$control" ]; then
+		if [ -n "$link" ]; then
+			out="10 分钟内第一台打开链接的设备（手机上的 cca App、装了 cca 的电脑）能看这一个会话 ${text}：它最近留着的输出和之后屏幕上的一切，里面有密钥、私人信息的话对方也看得到。对方只能看：打不了字、改不了名、结束不了会话，看不到这台机器上别的会话。到时间、会话结束或者你停止共享就断开。谁先打开就是谁的，只发给要给看的人。"
+		else
+			out="${who}能接进这一个会话，看得到它最近留着的输出和之后屏幕上的一切，还能往里打字：等于能在这台机器上用这个账号让会话里的工具执行命令、改文件。改不了名、结束不了会话，看不到这台机器上别的会话。多久：${text}，随时能停止共享。只想让对方看的话，共享成「只能看」。有哪些设备是 Team 的服务器说的，要确认没弄错，就和对方对一下核对码：${nums}（对方运行 cca remote share 看得到自己的）。"
+		fi
+		[ -n "$PROMPT_GUI" ] || { say "  ${row}"; say "$out"; }   # 终端里的确认只有一句问话，先把后果说出来（图形界面的对话框里有这段说明）
+		if [ -n "$link" ]; then consent remote_share "$sid:link" "共享给 Team 外面的人" "给一个只能看的链接吗？" "${row}。${out}" n
+		else consent remote_share "$sid:$ids:control" "让 Team 里的设备操作会话" "让${who}操作这个会话吗？" "${row}。${out}" n; fi
+		case $? in
+			0) ;;
+			1) info "没有共享"; gui_cancelled; return 1 ;;
+			*) die "要先同意：在终端里运行同样的命令（会先问你）" ;;
+		esac
+	fi
+	if [ -z "$link" ]; then
+		out=$(py remote-share-put "$sid" "$([ -n "$control" ] && echo control || echo view)" "$life" ${ids//,/ } 2>&1) || die "${out:-没有共享成}"
+		okay "已经共享给${who}（$([ -n "$control" ] && printf '能操作' || printf '只能看')，${text}）：对方运行 cca remote list，或者在 cca App 的「远程会话」里看得到（对方的 cca 也要是能共享会话的版本）"
+		say "  现在共享给了谁：cca remote share ${sid:0:8}；停止共享：cca remote unshare ${sid:0:8}"
+		[ -z "$json" ] || py remote-share-list --json "$sid"
+		gui_done remote_updated "已经共享给${who}（$([ -n "$control" ] && printf '能操作' || printf '只能看')）"
+		return 0
+	fi
+	out=$(py remote-share-link $json "$sid" "$life" 2>&1) || die "${out:-没有共享成}"
+	if [ -n "$json" ]; then
+		printf '%s\n' "$out"
+	else
+		while IFS=' ' read -r tag id; do
+			case "$tag" in link) printf '%s\n' "$id" ;; share) ids=$id ;; esac
+		done <<< "$out"
+		okay "把上面这个链接发给对方：10 分钟内、第一台打开它的设备能看这个会话 ${text}（只能看）"
+		say "  对方在手机上：打开 cca App（iPhone、Android），配对那一页点「粘贴」；在电脑上：运行 cca remote join，粘贴进去"
+		say "  看对方打开了没有：cca remote share ${sid:0:8}；停止共享：cca remote unshare ${ids:0:8}"
+	fi
+	gui_done remote_updated "共享链接好了：10 分钟内有效，只能一台设备打开"
+}
 cmd_remote() {
 	local rows n out code rc web="" via=""
 	[ -f "$CFG" ] || die "还没安装：请先运行 $SELF install"
@@ -8352,17 +8425,26 @@ cmd_remote() {
 			okay "已经和「${out}」配对：它可以接入这台机器上开着远程会话的会话（cca remote on 之后启动的）"
 			say "  只让它看：cca remote allow $(shq "$out") view；取消配对：cca remote unpair $(shq "$out")"
 			gui_done remote_paired "已经和「${out}」配对：它可以接入这台机器上开着远程会话的会话" ;;
-		join)   # 输入另一台机器显示的配对码（从 stdin 交给辅助程序，不进命令行）。配对码是在哪台服务器上开的，辅助程序自己挨个试得出来；
-			      # --team 名字 是只在那个 Team 的服务器上找
+		join)   # 输入另一台机器显示的配对码，或者别人给的共享链接（cca-remote://share?…，辅助程序自己认）：都从 stdin 交给辅助程序，不进命令行。
+			      # 配对码是在哪台服务器上开的，辅助程序自己挨个试得出来；--team 名字 是只在那个 Team 的服务器上找
 			shift
 			remote_hub_args "$@" && [ -z "$REMOTE_WEB" ] || die "用法：cca remote join [--team 名字]"
 			need_tty
-			remote_need_hub
-			code=$(ask "另一台机器上显示的配对码: " "" q=remote.code "title=输入配对码" "label=配对码" \
-				"message=配对码在另一台机器上：那边运行 cca remote pair，或者在 cca App 的「远程会话」里点「显示配对码…」。配好以后这台机器可以接入那台机器上的会话。" \
-				"hint=16 个字母和数字，大小写、横线随意")
+			via=$(py remote-hubs --need 2>&1) && via=""   # 一台服务器都用不了的（没加入 Team）配对不了，别人给的共享链接照样能打开：链接里写着经哪台服务器
+			[ -z "$via" ] || [ -n "$PROMPT_GUI" ] || say "  ${via}。别人给你的共享链接照样能打开"
+			code=$(ask "$([ -n "$via" ] && printf '共享链接' || printf '另一台机器上显示的配对码，或者别人给你的共享链接'): " "" q=remote.code "title=输入配对码或共享链接" "label=配对码或共享链接" \
+				"message=配对码在另一台机器上：那边运行 cca remote pair，或者在 cca App 的「远程会话」里点「显示配对码…」。配好以后这台机器可以接入那台机器上的会话。别人把一个会话共享给你看时，粘贴对方给的链接。${via:+这台机器现在只能打开共享链接：${via}。}" \
+				"hint=配对码是 16 个字母和数字，大小写、横线随意；共享链接是 cca-remote:// 开头的一长串")
 			[ -n "$code" ] || { say "已取消"; gui_cancelled; return 1; }
+			case "$code" in *cca-remote://share*) ;; *) [ -z "$via" ] || die "$via" ;; esac
 			out=$(printf '%s\n' "$code" | py remote-pair-join ${REMOTE_HUB:+--hub "$REMOTE_HUB"} 2>&1) || die "${out:-没有配对成}"
+			case "$out" in share$'\t'*)   # 打开了共享链接：share 编号 会话编号 那台机器的名字
+				IFS=$'\t' read -r rows n code out <<< "$out"
+				okay "打开了「${out}」共享给你看的会话（只能看）：cca remote attach ${code:0:8} 接进去"
+				say "  cca remote list 里也看得到，到时间自己没有；不要了：cca remote unshare ${n:0:8}"
+				gui_done remote_paired "打开了「${out}」共享给你看的会话（只能看）"
+				return 0 ;;
+			esac
 			okay "已经和「${out}」配对：这台机器可以接入它上面的会话（cca remote list 看有哪些，cca remote attach 接入）"
 			say "  它接不进这台机器；要让它也能接入：cca remote allow $(shq "$out") control"
 			gui_done remote_paired "已经和「${out}」配对：这台机器可以接入它上面的会话" ;;
@@ -8455,7 +8537,13 @@ cmd_remote() {
 			out=$(py remote-review "$@" 2>&1); rc=$?   # 成了只有 stdout 那一行，没成只有 stderr 的原因
 			[ $rc -eq 0 ] || { gui_fail error "${out%%$'\n'*}"; printf '%s\n' "${C_R}✗${C_0} ${out}" >&2; exit $rc; }
 			okay "$out"; gui_done remote_updated "$out" ;;
-		*) die "用法：cca remote [status|on|off|inline [on|off]|lan [on|off]|list|attach [-r] [会话编号]|end [会话编号]|rename 会话编号 别名|review 会话编号 pass|decline|new|notify [--title 标题] [--subtitle 副标题] 正文|pair [--web] [--team 名字]|join [--team 名字]|peers|allow 名字 control|view|none|allow 名字 launch on|off|allow 名字 manage on|off|unpair 名字|template [list|add|rm]|launcher [status|log]|launch [机器] [模板] [--account 账号] [--line 开场白]]" ;;
+		share) shift; remote_share "$@" ;;   # 把一个会话共享给 Team 里的设备（只看、能操作），或者给 Team 外面的人一个只能看的链接
+		unshare)   # 停止共享：写共享的编号是那一个，写会话的编号是这个会话的全部；别人共享给这台机器的也这样不要。退出码照 remote-end 的 64 / 65
+			[ $# -eq 2 ] || die "用法：cca remote unshare 编号（共享的编号停掉那一个，会话的编号停掉这个会话的全部；别人共享给你的也行）"
+			out=$(py remote-share-drop "$2" 2>&1); rc=$?
+			[ $rc -eq 0 ] || { gui_fail error "${out%%$'\n'*}"; printf '%s\n' "${C_R}✗${C_0} ${out}" >&2; exit $rc; }
+			okay "已经停止共享：${out//$'\n'/、}"; gui_done remote_updated "已经停止共享" ;;
+		*) die "用法：cca remote [status|on|off|inline [on|off]|lan [on|off]|list|attach [-r] [会话编号]|end [会话编号]|rename 会话编号 别名|share [会话编号 [成员…] [--control] [--for 8h] | 会话编号 --link [--for 1h]]|unshare 编号|review 会话编号 pass|decline|new|notify [--title 标题] [--subtitle 副标题] 正文|pair [--web] [--team 名字]|join [--team 名字]|peers|allow 名字 control|view|none|allow 名字 launch on|off|allow 名字 manage on|off|unpair 名字|template [list|add|rm]|launcher [status|log]|launch [机器] [模板] [--account 账号] [--line 开场白]]" ;;
 	esac
 }
 
@@ -9870,7 +9958,7 @@ gui_hello() {
 	[ -f "$CCA_HOME/agy.json" ] && ag=true
 	gui_ours "$GUI_APP" && av=$(gui_ver "$GUI_APP")
 	sv=$(gui_ver "$GUI_DIR/next/cca.app")
-	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"ios_login":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"remote_review":1,"reviewers":1,"review_launch":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"risk":1,"cemetery":1,"safeguard":1,"usage_sync":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
+	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"ios_login":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"remote_review":1,"remote_share":1,"reviewers":1,"review_launch":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"risk":1,"cemetery":1,"safeguard":1,"usage_sync":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
 		"$GUI_API" "$GUI_PROMPT" "$(jstr "$VERSION")" "$ed" "$dev" "$inst" "$(jstr "$SELF")" "$(jstr "$CCA_HOME")"
 	printf '"tools":{"claude":{"enabled":true,"bin":%s},"codex":{"enabled":%s,"bin":%s},"agy":{"enabled":%s,"bin":%s}},' \
 		"$(jopt "$CLAUDE_BIN")" "$cx" "$(jopt "$CODEX_BIN")" "$ag" "$(jopt "$AGY_BIN")"
@@ -13554,7 +13642,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	# Claude Code 的 .credentials.json、agy 的 antigravity-oauth-token 和拷给 Antigravity App 的 jetski-standalone-oauth-token，连同 unified 的、没写完的临时文件）、密钥文件（secrets：上面按记账删过，没记上账的也不带）、
 	# 去掉了的自己的同步服务器留下的加入信息（hub/hub.json：加入链接是凭证；hub-hosted.json：部署到托管平台时还没用上的口令和盐；升级以后
 	# 第一条命令就删掉，hub_leftovers）和经它同步来的、Team 的凭证和经它同步来的不打包；远程会话里贴来的图片（remote/paste：会话结束时删掉，
-	# 宿主没收场的留到 7 天）也不打包；模型检测的参考数据（fingerprint/data.bin：几 MB 的缓存，下次检测重新下载）、它的工作目录和临时目录也不打包
+	# 宿主没收场的留到 7 天）、打开别人的共享链接用的密钥（remote/share/guest_ed25519）也不打包；模型检测的参考数据（fingerprint/data.bin：几 MB 的缓存，下次检测重新下载）、它的工作目录和临时目录也不打包
 	# （各账号的结论 fingerprint.json 照样打包）；并行评审、在 iPhone 上请 Gemini 接着登录用的 Antigravity 数据目录（review/<编号>.agy、ios/<编号>.agy，每次启动重写）也不打包
 	# 账号专属的 Chrome、桌面 App 的资料目录（chrome、desktop）和浏览器资料的本机备份（browser-backups，docs/dev/browser.md）也不打包：登录状态在里面，
 	# Cookie 只有这台 Mac 钥匙串里的密钥解得开；浏览器的要带到另一台 Mac 用 cca browser export
@@ -13565,7 +13653,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 		--exclude 'cost/scan.json' --exclude 'cost/session-usage.json' --exclude 'cost/remote.json' --exclude 'cost/own.remote.json' --exclude 'cost/team.*.remote.json' --exclude 'cost/worker.json' --exclude 'cost/last' --exclude 'cost/scanned' --exclude 'presence/team.*.usage.json' \
 		--exclude '*/chrome' --exclude '*/desktop' --exclude '*/browser-backups' --exclude 'kernels' --exclude 'cm-*' --exclude 'router_ed25519' --exclude 'id_ed25519' --exclude '*.lock' \
 		--exclude 'auth.json' --exclude '.credentials.json' --exclude 'antigravity-oauth-token*' --exclude 'jetski-standalone-oauth-token*' --exclude 'secrets' \
-		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' --exclude 'remote/paste' \
+		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' --exclude 'remote/paste' --exclude 'remote/share/guest_ed25519*' \
 		--exclude 'fingerprint/data.bin' --exclude 'fingerprint/work' --exclude 'fingerprint/run.*' --exclude 'fingerprint/dl.*' \
 		--exclude 'fingerprint/queue' --exclude 'fingerprint/queue.json' --exclude 'session-limit.json' --exclude 'risk/salt' --exclude 'risk/local.json' --exclude 'risk/sync.json' --exclude 'risk/team.*.remote.json' --exclude 'review/????????.agy' --exclude 'ios/????????.agy' . 2>/dev/null )
 	# 看包能不能完整读出来，不看 tar 的退出码：GNU tar 遇到打包时正好被改了的文件也返回 1，包照样是好的；磁盘满了写到一半的包读不完
@@ -13997,6 +14085,12 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              Codex、Antigravity 的会话里并行评审有等着定的意见时：pass 交给会话里的模型（它还在做就接着带去，停着就
                              随下一句话带去），decline 不交（cca App、手机上接着会话时点按钮也一样）。cca remote list 里写着哪个会
                              话有。new 让一个会话（三种工具的都行）的评审从头开始：它的对话不接着了，下一轮起一个新的
+  cca remote share [编号 [成员…]] [--control] [--for 8h] [--link]
+                             把这台机器上的一个会话共享给别人：给 Team 里的设备（写它的名字，几台都行）默认只能看，--control 是也能
+                             操作（先问）；--link 是给 Team 外面的人一个链接，只能看（先问；10 分钟内、一台设备打开，默认给看 1 小时，
+                             最长一天）。--for 是多久（30m、8h、1d；给 Team 里的默认到会话结束）。只写会话编号是看能共享给谁、现在
+                             共享给了谁，都不写是列出全部。对方打开链接：手机上的 cca App 里粘贴，或者 cca remote join
+  cca remote unshare 编号    停止共享（会话的编号是这个会话的全部），对方几秒钟内断开；会话结束、到时间自己停止
   cca remote pair | join    两台机器配对：要被接入的那台 pair（显示配对码），另一台 join（输入）。之后 join 的那台能经
                              Team 的服务器接入 pair 的那台上的会话（两头之间加密，服务器看不到内容）。每个 Team 的账号的
                              会话走这个 Team 自己的服务器中转，别的账号（自己的、第三方 API 的）走加入的第一个 Team 的。

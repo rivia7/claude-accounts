@@ -1,7 +1,8 @@
 import CcaRemoteKit
 import SwiftUI
 
-/// 会话列表：一台电脑一组（照配对的先后），组里是它上面这台手机能接入的会话。看得见时 15 秒查一次，下拉也查
+/// 会话列表：一台电脑一组（照配对的先后），组里是它上面这台手机能接入的会话；别人只共享给这台手机看的会话另一组，在最后。看得见时 15 秒查一次，
+/// 下拉也查
 struct SessionsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.motion) private var motion
@@ -31,6 +32,18 @@ struct SessionsView: View {
                 ForEach(model.peers) { p in
                     MachineSection(peer: p, listing: model.listing(p), now: now)
                 }
+                if !model.shares.isEmpty {
+                    Section {
+                        ForEach(model.shares) { p in
+                            SharedRow(peer: p, listing: model.listing(p), now: now)
+                        }
+                    } header: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "person.2").foregroundStyle(.secondary).accessibilityHidden(true)
+                            Text(Texts.shareGroup).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).textCase(nil)
+                        }
+                    }
+                }
                 Section {
                     footer(now: now)
                         .listRowBackground(Color.clear)
@@ -58,7 +71,8 @@ struct SessionsView: View {
             } else if let at = model.fetchedAt {
                 Text(Texts.agoPhrase(now - at.timeIntervalSince1970) + "查询").monospacedDigit()
             }
-            Text("只有电脑上用 cca 启动、且打开了「之后启动的会话可以重新接入」的会话才会显示在这里。断开后，会话仍在电脑上运行。")
+            Text(model.sharedOnly ? Texts.sharedOnlyFooter
+                 : "只有电脑上用 cca 启动、且打开了「之后启动的会话可以重新接入」的会话才会显示在这里。断开后，会话仍在电脑上运行。")
         }
         .font(.footnote)
         .foregroundStyle(.secondary)
@@ -197,8 +211,8 @@ private struct LaunchRow: View {
 }
 
 /// 一个会话：状态点、名字、在哪个文件夹、开了多久；点一下接入（那台电脑只让看的只能看），已经开着它的终端的（iPad 分栏里显示着的：
-/// 「已接入」）换过去（和 Mac App 的「切换」一样）；长按可以选只看、换一种接法、断开、起别名（重命名），能操作的还能结束会话（先问一句，
-/// 列表里左滑也行）。
+/// 「已接入」）换过去（和 Mac App 的「切换」一样）；长按可以选只看、换一种接法、断开、起别名（重命名）、共享给别人，能操作的还能结束会话
+/// （先问一句，列表里左滑也行）。
 /// 账号的那一页也用它
 struct SessionRow: View {
     @Environment(AppModel.self) private var model
@@ -254,6 +268,15 @@ struct SessionRow: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     }
+                    // 共享着的（会话的说明里的 shared，能操作的配对才有）：给了几个；给了谁在长按菜单的「共享…」里看
+                    if session.info.shared > 0 {
+                        HStack(spacing: 5) {
+                            Image(systemName: "person.2").imageScale(.small).accessibilityHidden(true)
+                            Text(Texts.shareRow(session.info.shared)).lineLimit(1)
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
                     if !detail.isEmpty {
                         Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).monospacedDigit()
                     }
@@ -301,6 +324,10 @@ struct SessionRow: View {
                         aliasDraft = session.info.alias
                         renaming = true
                     } label: { Label("重命名…", systemImage: "pencil") }
+                }
+                // 共享给 Team 里的设备、Team 外面的人（经远程管理请那台电脑做）
+                if model.canOpenShare(session, on: peer), !ending {
+                    Button { model.openShare(session, on: peer) } label: { Label(Texts.shareMenu, systemImage: "person.2") }
                 }
                 if session.info.canEnd, !ending {
                     Button(role: .destructive) { confirmingEnd = true } label: { Label("结束会话…", systemImage: "stop.circle") }

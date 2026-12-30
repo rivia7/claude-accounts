@@ -23,6 +23,7 @@ use super::link::Allowed;
 use super::local::{self, Decoder};
 use super::peers;
 use super::relay::Tunnel;
+use super::share;
 use super::status::{left_seen, team_tag, tomb_tag};
 use super::template::{self, tool_named, Pick};
 use crate::cmd::arity;
@@ -45,6 +46,7 @@ use crate::py::rand::token_hex;
 use crate::py::time::monotonic;
 use crate::py::{die, exit, R};
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 
 /// MANAGE 的内容最长多少
@@ -58,7 +60,8 @@ const ROUTE_MODELS_MAX: usize = 8;
 /// 等 cca 的命令跑完最多等这么久（秒）：再久先回 `pending`（手机等 MANAGED 的时候比它长：CcaRemoteKit 的 `ManageWait`）。
 /// 测试里用 CCA_MANAGE_WAIT 改短（1～60）
 const WAIT: f64 = 15.0;
-/// 代理中转的测速（试几百个地址、测下载，约半分钟）、测延迟，一键备份所有账号的浏览器（每个几秒）等这么久
+/// 代理中转的测速（试几百个地址、测下载，约半分钟）、测延迟，一键备份所有账号的浏览器（每个几秒），共享会话（链接只在回话里：先回
+/// `pending` 就拿不到了）等这么久
 const WAIT_TEST: f64 = 75.0;
 /// `remote-manage-run`：已经有一样在做（manage.lock 拿不到）
 const EXIT_BUSY: i32 = 75;
@@ -221,10 +224,19 @@ enum Op {
     /// 「Claude 墓碑」页上标记一个账号的套餐、来源（`cca risk mark <账号|记录编号> plan|source 值`），选它是不是这个配对的 Team 给的（item 是 team，
     /// value 是 this）；account 是它在那一页上的编号，value 是 default 清掉
     RiskMark { account: String, item: &'static str, value: &'static str },
+    /// 会话共享（docs/dev/remote.md「会话共享」）：这个会话能共享给 Team 里的哪几台设备、现在共享给了谁（只读，启动器自己答）
+    ShareList { sid: String },
+    /// 把会话共享给 Team 里的这几台设备（`cca remote share 会话 成员… [--control] --for 多久`）：to 是成员的编号，life 是 `end`、`8h` 这样的；
+    /// granted：手机上同意了 cca 问的 remote_share（让它们能操作的才问，范围是这个会话和这几台：启动器自己算）
+    Share { sid: String, to: Vec<String>, control: bool, life: String, granted: bool },
+    /// 给 Team 外面的人一个只能看的链接（`cca remote share 会话 --link --for 多久 --json`）：总要同意，链接只在这一次的回话里
+    ShareLink { sid: String, life: String, granted: bool },
+    /// 停止共享（`cca remote unshare 编号`）：共享的编号
+    Unshare { id: String },
 }
 
 impl Op {
-    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名 | 中转的代号,"t":Team 的编号,"o":[编号…],"on":true|false,"m":模型,"e":思考强度,"f":true|false,"g":"reset_credit"|"dropped_delete"|"browser_restore"|"browser_config","s":单子的编号,"p":百分比,"i":会话限制的项,"x":数,"b":备份的编号|"team"|"own"|"set","os":macOS 的版本,"w":"router"|"local","ips":[IP…]}`：各样只带它要的；
+    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名 | 中转的代号,"t":Team 的编号,"o":[编号…],"on":true|false,"m":模型,"e":思考强度,"f":true|false,"g":"reset_credit"|"dropped_delete"|"browser_restore"|"browser_config","s":单子的编号,"p":百分比,"i":会话限制的项,"x":数,"b":备份的编号|"team"|"own"|"set","os":macOS 的版本,"w":"router"|"local","ips":[IP…],"sid":会话的编号,"to":[成员的编号…],"for":多久,"id":共享的编号}`：各样只带它要的；
     /// 缺了、样子不对是 None（回 `bad`）
     fn parse(p: &[u8]) -> Option<Op> {
         if p.len() > ASK_MAX {
@@ -244,6 +256,13 @@ impl Op {
         let tool = || match val("k") {
             None => Some(None),
             Some(v) => v.as_str().filter(|k| tool_named(k).is_some()).map(|k| Some(k.to_string())),
+        };
+        // 会话共享：完整的编号（会话的、共享的），给看多久，手机上同意了没有
+        let whole = |k: &str| d.str(k).filter(|s| peers::hex32(s)).map(|s| s.to_string());
+        let life = |kind| d.str("for").filter(|w| share::life_ok(w, kind)).map(|w| w.to_string());
+        let shared = || match val("g") {
+            None => Some(false),
+            Some(v) => (v.as_str() == Some("remote_share")).then_some(true),
         };
         // 并行评审：哪种工具的会话（`t`，新加的；没写的是 Claude Code 的）
         let reviewed = || match val("t") {
@@ -498,6 +517,18 @@ impl Op {
                 };
                 Op::RiskMark { account: account()??, item, value }
             }
+            "share_list" => Op::ShareList { sid: whole("sid")? },
+            "share" => {
+                let to = d.list("to")?.items().iter().map(tag).collect::<Option<Vec<String>>>()?;
+                let twice = to.iter().enumerate().any(|(i, m)| to[..i].contains(m));
+                if to.is_empty() || to.len() > share::PER_SESSION || twice {
+                    return None;
+                }
+                let (control, life) = (d.get("on")?.as_bool()?, life(share::Kind::Team)?);
+                Op::Share { sid: whole("sid")?, to, control, life, granted: shared()? }
+            }
+            "share_link" => Op::ShareLink { sid: whole("sid")?, life: life(share::Kind::Link)?, granted: shared()? },
+            "unshare" => Op::Unshare { id: whole("id")? },
             _ => return None,
         })
     }
@@ -557,6 +588,11 @@ impl Op {
             Op::RiskUnban { .. } => "撤销封号标记",
             Op::RiskMark { item: "team", .. } => "标记是哪个 Team 给的",
             Op::RiskMark { .. } => "标记账号的套餐、来源",
+            Op::ShareList { .. } => "看会话共享给了谁",
+            Op::Share { control: true, .. } => "共享会话（能操作）",
+            Op::Share { .. } => "共享会话（只能看）",
+            Op::ShareLink { .. } => "给 Team 外面的人共享链接（只能看）",
+            Op::Unshare { .. } => "停止共享",
         }
     }
 
@@ -564,6 +600,7 @@ impl Op {
     fn wait(&self) -> f64 {
         match self {
             Op::Relay { how: Relay::Speed(_) | Relay::Test, .. } | Op::BrowserBackupAll | Op::BrowserSyncNow { .. } => WAIT_TEST,
+            Op::Share { .. } | Op::ShareLink { .. } => WAIT_TEST,
             _ => WAIT,
         }
     }
@@ -879,8 +916,29 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
             let value = if *item == "team" && *value == "this" { team.as_str() } else { value };
             (vec![cca("claude", &["risk", "mark", &who, item, value])], None)
         }
-        // 只读的、改一个文件的，启动器自己答（`swarm_reply`），到不了这里
-        Op::SwarmBoard { .. } | Op::SwarmRoute { .. } => return Err("bad"),
+        Op::Share { sid, to, control, life, granted } => {
+            share::session_on(hub, sid).ok_or("no_session")?;
+            let mut args = vec!["remote", "share", sid.as_str()];
+            args.extend(strs(to));
+            args.extend(["--for", life.as_str()]);
+            if *control {
+                args.push("--control");
+            }
+            // 和 bash 的 consent 一样：项:范围（范围里的逗号换成下划线），范围是会话:这几台设备（照手机说的先后）:control
+            let grant = (*control && *granted).then(|| format!("remote_share:{sid}:{}:control", to.join("_")));
+            (vec![cca("claude", &args)], grant)
+        }
+        Op::ShareLink { sid, life, granted } => {
+            share::session_on(hub, sid).ok_or("no_session")?;
+            let grant = granted.then(|| format!("remote_share:{sid}:link"));
+            (vec![cca("claude", &["remote", "share", sid, "--link", "--for", life, "--json"])], grant)
+        }
+        Op::Unshare { id } => {
+            share::given_on(hub, id).ok_or("no_share")?;
+            (vec![cca("claude", &["remote", "unshare", id])], None)
+        }
+        // 只读的、改一个文件的，启动器自己答（`swarm_reply`、`share_reply`），到不了这里
+        Op::SwarmBoard { .. } | Op::SwarmRoute { .. } | Op::ShareList { .. } => return Err("bad"),
     })
 }
 
@@ -1033,6 +1091,8 @@ fn fail_text(code: &str) -> &'static str {
         "spawn" => "那台电脑上没能开始（在那台电脑上运行 cca remote launcher log 看看）",
         "no_swarm" => "那台电脑上没有这次协作了：刷新一下",
         "no_entry" => "看板上没有这一条了：刷新一下",
+        "no_session" => "那台电脑上没有这个会话了：刷新一下",
+        "no_share" => "这个共享已经没有了：刷新一下",
         _ => "请求看不懂：更新一下 App",
     }
 }
@@ -1084,6 +1144,45 @@ fn swarm_reply(op: &Op, hub: HubKind) -> Dict {
     }
 }
 
+/// 手机要看一个会话共享给了谁、还能共享给谁：启动器自己答，不起 cca（只读；问一次服务器有哪几台设备）
+fn share_reply(hub: HubKind, sid: &str) -> Dict {
+    let Some(s) = share::session_on(hub, sid) else { return refused("no_session") };
+    match share::phone_doc(&s) {
+        Ok(d) => {
+            if let Some(why) = d.str("error") {
+                d.set("error", tidy(&why, 200));
+            }
+            dict! { "v" => 1, "ok" => true, "share" => d }
+        }
+        Err(e) => {
+            e.swallowed();
+            dict! { "v" => 1, "ok" => false, "code" => "failed", "text" => "没查到这个会话的共享：过一会儿再试" }
+        }
+    }
+}
+
+/// 共享的几样做完了：现在共享给了谁（手机照它换掉列表，不用再问一次）；给链接的另有链接（out：cca 的 stdout，PROTOCOL 9.7 的
+/// `remote_share_link`）——读不出链接就算没做成
+fn share_done(op: &Op, was: Option<&str>, hub: HubKind, out: &str, reply: Dict) -> Dict {
+    if let Op::ShareLink { .. } = op {
+        let doc = json::loads(out).ok().and_then(|v| v.as_dict());
+        let got = doc.and_then(|d| {
+            let url = d.str("url").filter(|u| u.starts_with("cca-remote://share?"))?;
+            Some((url, d.str("id").filter(|i| peers::hex32(i))?, d.get("expires_epoch")?.as_num()?))
+        });
+        let Some((url, id, until)) = got else {
+            return dict! { "v" => 1, "ok" => false, "code" => "failed", "text" => "没有拿到链接：再试一次" };
+        };
+        reply.set("link", url);
+        reply.set("id", id);
+        reply.set("until", until);
+    }
+    if let Some(s) = was.and_then(|sid| share::session_on(hub, sid)) {
+        reply.set("shares", share::rows(&s));
+    }
+    reply
+}
+
 /// 删掉放了很久的事件文件（等不到命令跑完的子进程留下、命令那头又没删掉的）
 fn sweep(dir: &str) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
@@ -1119,9 +1218,24 @@ pub fn serve(tun: &mut Tunnel, parent: libc::pid_t, hub: HubKind, a: &Allowed, s
         match &op {
             None => refused("bad"),
             Some(op @ (Op::SwarmBoard { .. } | Op::SwarmRoute { .. })) => swarm_reply(op, hub),
+            Some(Op::ShareList { sid }) => share_reply(hub, sid),
             Some(op) => match plan(op, hub, &a.secret) {
                 Err(code) => refused(code),
-                Ok((cmds, grant)) => run(tun, parent, op, &cmds, grant),
+                Ok((cmds, grant)) => {
+                    // 停止共享的：是哪个会话的，做完就查不到了
+                    let sid = match op {
+                        Op::Share { sid, .. } | Op::ShareLink { sid, .. } => Some(sid.clone()),
+                        Op::Unshare { id } => share::given_on(hub, id),
+                        _ => None,
+                    };
+                    let (reply, out) = run(tun, parent, op, &cmds, grant);
+                    let done = reply.get("ok").and_then(|v| v.as_bool()) == Some(true) && reply.get("pending").is_none();
+                    if done && sid.is_some() {
+                        share_done(op, sid.as_deref(), hub, &out, reply)
+                    } else {
+                        reply
+                    }
+                }
             },
         }
     };
@@ -1134,13 +1248,15 @@ pub fn serve(tun: &mut Tunnel, parent: libc::pid_t, hub: HubKind, a: &Allowed, s
     reply
 }
 
-/// 起 `remote-manage-run`（自己一个会话：这个子进程先走了它照样跑完）、等它，照它的退出码和事件文件回话
-fn run(tun: &mut Tunnel, parent: libc::pid_t, op: &Op, cmds: &[Vec<String>], grant: Option<String>) -> Dict {
-    let Ok(dir) = local::ensure_dir() else { return refused("spawn") };
+/// 起 `remote-manage-run`（自己一个会话：这个子进程先走了它照样跑完）、等它，照它的退出码和事件文件回话；另交出 cca 的 stdout
+/// （只有给共享链接的要：链接经管道拿，不写进文件）
+fn run(tun: &mut Tunnel, parent: libc::pid_t, op: &Op, cmds: &[Vec<String>], grant: Option<String>) -> (Dict, String) {
+    let no = |code| (refused(code), String::new());
+    let Ok(dir) = local::ensure_dir() else { return no("spawn") };
     sweep(&dir);
     let events = path::join(&dir, &format!("manage-{}.events", token_hex(8)));
     let made = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&events);
-    let (Ok(_), Ok(exe)) = (made, std::env::current_exe()) else { return refused("spawn") };
+    let (Ok(_), Ok(exe)) = (made, std::env::current_exe()) else { return no("spawn") };
     let list: Vec<V> = cmds.iter().map(|c| V::from(c.iter().map(|a| V::from(a.as_str())).collect::<Vec<V>>())).collect();
     // 事件文件不经环境交给它（每条命令另给一个：cca usage 结束时照它记这一次的结果，几条混在一起就记错了）
     let mut argv = vec![exe.to_string_lossy().into_owned(), "remote-manage-run".into()];
@@ -1148,16 +1264,22 @@ fn run(tun: &mut Tunnel, parent: libc::pid_t, op: &Op, cmds: &[Vec<String>], gra
     if matches!(op, Op::Fingerprint { .. }) {
         argv.push("--free".into());
     }
+    let want_out = matches!(op, Op::ShareLink { .. });
+    if want_out {
+        argv.push("--out".into());
+    }
     argv.extend([events.clone(), json::dumps(&V::from(list), json::Fmt::new().utf8().compact())]);
     // 同意不放进它自己的环境：只交给那几条 cca 命令（它放账号的状态时起的 cca 不该带着）
     argv.extend(grant);
     let mut env: Vec<(String, String)> = proc::environ().into_iter().filter(|(k, _)| KEEP_ENV.contains(&k.as_str())).collect();
     env.push(("CCA_SELF".into(), SELF_PATH.to_string())); // 放一轮账号的状态时照它找 cca
-    let cmd = proc::Cmd::new(&argv).env(env).stdin(In::Null).stdout(Out::Null).stderr(Out::Null);
+    let to = if want_out { Out::Capture } else { Out::Null };
+    let cmd = proc::Cmd::new(&argv).env(env).stdin(In::Null).stdout(to).stderr(Out::Null);
     let Ok(mut child) = cmd.new_session().spawn() else {
         let _ = std::fs::remove_file(&events);
-        return refused("spawn");
+        return no("spawn");
     };
+    let pending = || (dict! { "v" => 1, "ok" => true, "pending" => true }, String::new());
     let wait =
         getenv("CCA_MANAGE_WAIT").and_then(|s| s.parse::<f64>().ok()).filter(|w| (1.0..=60.0).contains(w)).unwrap_or(op.wait());
     let end = monotonic() + wait;
@@ -1170,7 +1292,7 @@ fn run(tun: &mut Tunnel, parent: libc::pid_t, op: &Op, cmds: &[Vec<String>], gra
         let gone = unsafe { libc::getppid() } != parent || !tun.tick() || tun.flush().is_err();
         if gone || monotonic() >= end {
             // 等不了了：命令照样跑完（它看到这个子进程不在了会自己删掉事件文件）
-            return dict! { "v" => 1, "ok" => true, "pending" => true };
+            return pending();
         }
         let mut p = libc::pollfd { fd: tun.fd(), events: libc::POLLIN, revents: 0 };
         // SAFETY: p 是有效的一项
@@ -1178,14 +1300,28 @@ fn run(tun: &mut Tunnel, parent: libc::pid_t, op: &Op, cmds: &[Vec<String>], gra
         if p.revents != 0 {
             match tun.recv() {
                 Ok(Some(data)) => dec.push(&data), // 手机不该再说什么：收下、不理
-                _ => return dict! { "v" => 1, "ok" => true, "pending" => true },
+                _ => return pending(),
             }
             while let Ok(Some(_)) = dec.next() {}
         }
     };
     let said = read_events(&events);
     let _ = std::fs::remove_file(&events);
-    answer(op, rc, &said)
+    (answer(op, rc, &said), child.stdout.take().map(written).unwrap_or_default())
+}
+
+/// 已经退出的命令写在管道里的（最多 64 KiB）：只拿现在有的，不等别的还开着这根管道的进程
+fn written(mut from: impl std::io::Read + AsRawFd) -> String {
+    // SAFETY: from 开着；F_SETFL 只改它的状态标志
+    unsafe { libc::fcntl(from.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    let (mut out, mut buf) = (Vec::new(), [0u8; 4096]);
+    while out.len() < 64 << 10 {
+        match from.read(&mut buf) {
+            Ok(n) if n > 0 => out.extend_from_slice(&buf[..n]),
+            _ => break,
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// 命令跑完了：照退出码和它记的事件回话
@@ -1203,7 +1339,7 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
         let ask = || {
             dict! {
                 "v" => 1, "ok" => false, "code" => "consent", "item" => c.item.as_str(), "title" => tidy(&c.title, 80),
-                "question" => tidy(&c.question, 120), "detail" => tidy(&c.detail, 400), "text" => tidy(&c.question, 120)
+                "question" => tidy(&c.question, 120), "detail" => tidy(&c.detail, 600), "text" => tidy(&c.question, 120)
             }
         };
         return match op {
@@ -1211,6 +1347,7 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
             Op::TeamDropped { how: Dropped::Delete { granted: false }, .. } if c.item == "dropped_delete" => ask(),
             Op::BrowserRestore { granted: false, .. } if c.item == "browser_restore" => ask(),
             Op::BrowserConfig { granted: false, .. } if c.item == "browser_config" => ask(),
+            Op::Share { granted: false, .. } | Op::ShareLink { granted: false, .. } if c.item == "remote_share" => ask(),
             // 范围是 cca 列出的那张单子的编号：交给手机，同意了它带回来（只认这个样子的；别的同意项手机替不了）
             Op::TeamAliasAll { scope: None, .. } if c.item == "alias_reset" && peers::lower_hex(&c.scope, 16) => {
                 let d = ask();
@@ -1257,7 +1394,10 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
             | Op::RiskUnmute { .. }
             | Op::RiskBan { .. }
             | Op::RiskUnban { .. }
-            | Op::RiskMark { .. },
+            | Op::RiskMark { .. }
+            | Op::Share { .. }
+            | Op::ShareLink { .. }
+            | Op::Unshare { .. },
             Some(msg),
         ) = (op, &said.done)
         {
@@ -1279,18 +1419,24 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
     }
 }
 
-/// `remote-manage-run [--free] 事件文件 '[[命令…]…]' [同意]`（启动器的子进程起的）：拿着 manage.lock（同一时间只做一样；拿不到退出码
+/// `remote-manage-run [--free] [--out] 事件文件 '[[命令…]…]' [同意]`（启动器的子进程起的）：拿着 manage.lock（同一时间只做一样；拿不到退出码
 /// EXIT_BUSY；--free 的不拿：模型检测）
-/// 一条条运行这几条 cca 命令（标准输入输出都没有：cca 不交互；几条的只有查用量，一个工具一条，一条没成照样查下一个），带着 CCA_GRANT=同意
+/// 一条条运行这几条 cca 命令（标准输入输出都没有：cca 不交互；--out 的 stdout 照样往外写：给共享链接的；几条的只有查用量，一个工具一条，
+/// 一条没成照样查下一个），带着 CCA_GRANT=同意
 /// （有的话）；完了放一轮账号的状态。退出码是最后一条没成的那条的（都成了是 0）。起它的子进程已经不在了（等不及先回了话）的话事件文件
 /// 没人读：删掉
 pub fn cmd_remote_manage_run(args: &[String]) -> R<()> {
-    let (free, args) = match args.first().map(String::as_str) {
-        Some("--free") => (true, &args[1..]),
-        _ => (false, args),
-    };
+    let (mut free, mut to, mut args) = (false, Out::Null, args);
+    while let Some((first, rest)) = args.split_first() {
+        match first.as_str() {
+            "--free" => free = true,
+            "--out" => to = Out::Inherit,
+            _ => break,
+        }
+        args = rest;
+    }
     arity("remote-manage-run", args, 2, 3)?;
-    let usage = "用法：remote-manage-run [--free] 事件文件 '[[\"cca\",…],…]' [同意]";
+    let usage = "用法：remote-manage-run [--free] [--out] 事件文件 '[[\"cca\",…],…]' [同意]";
     let Some(cmds) = json::loads(&args[1]).ok().and_then(|v| v.as_list()) else { return die(usage) };
     let mut list: Vec<Vec<String>> = Vec::new();
     for c in cmds.items() {
@@ -1324,7 +1470,7 @@ pub fn cmd_remote_manage_run(args: &[String]) -> R<()> {
             Some(g) => proc::env_set(&mut env, "CCA_GRANT", g),
             None => env.retain(|(k, _)| k != "CCA_GRANT"),
         }
-        let cmd = proc::Cmd::new(argv).env(env).stdin(In::Null).stdout(Out::Null).stderr(Out::Null);
+        let cmd = proc::Cmd::new(argv).env(env).stdin(In::Null).stdout(to).stderr(Out::Null);
         let st = cmd.spawn().and_then(|mut c| c.wait().map_err(proc::ProcError::Os));
         let code = st.ok().and_then(|s| s.code()).unwrap_or(1);
         if let Ok(text) = std::fs::read(&mine) {
@@ -1416,6 +1562,113 @@ mod tests {
         {
             assert_eq!(ask(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn share_asks() {
+        let (sid, m) = ("ab".repeat(16), "0123456789abcdef");
+        let ask = |j: &str| op(&format!(r#"{{"v":1,"op":{j}}}"#));
+        let of = |op: &str, more: &str| ask(&format!(r#""{op}","sid":"{sid}"{more}"#));
+        assert_eq!(of("share_list", ""), Some(Op::ShareList { sid: sid.clone() }));
+        let to = |n: usize| (0..n).map(|i| format!("{i:016x}")).collect::<Vec<_>>();
+        let share = |ids: &[String], more: &str| of("share", &format!(r#","to":["{}"]{more}"#, ids.join("\",\"")));
+        let want = |ids: &[String], control, life: &str, granted| {
+            Some(Op::Share { sid: sid.clone(), to: ids.to_vec(), control, life: life.into(), granted })
+        };
+        assert_eq!(share(&to(1), r#","on":false,"for":"end""#), want(&to(1), false, "end", false));
+        assert_eq!(share(&to(8), r#","on":true,"for":"8h","g":"remote_share""#), want(&to(8), true, "8h", true));
+        let link = |life: &str, granted| Some(Op::ShareLink { sid: sid.clone(), life: life.into(), granted });
+        assert_eq!(of("share_link", r#","for":"30m""#), link("30m", false));
+        assert_eq!(of("share_link", r#","for":"1d","g":"remote_share""#), link("1d", true));
+        assert_eq!(ask(&format!(r#""unshare","id":"{sid}""#)), Some(Op::Unshare { id: sid.clone() }));
+        // 给谁、能不能操作、多久都要说清楚：少说一样的不当成默认的
+        for more in
+            [r#","on":true"#, r#","for":"8h""#, r#","on":1,"for":"8h""#, r#","on":true,"for":"8d""#, r#","on":true,"for":"""#]
+        {
+            assert_eq!(share(&to(1), more), None, "{more}");
+        }
+        let two = r#","on":false,"for":"end""#;
+        let twice = [to(2), to(1)].concat();
+        for bad in [to(9), twice, vec!["ABCDEF0123456789".into()], vec!["laptop".into()], vec![]] {
+            assert_eq!(share(&bad, two), None, "{bad:?}");
+        }
+        assert_eq!(of("share", two), None);
+        // 给 Team 外面的：不认「到会话结束」、超过一天的，也没有「能操作」这一说（写了不理）
+        for life in ["end", "2d", "25h", "", "1h; rm -rf ~"] {
+            assert_eq!(of("share_link", &format!(r#","for":"{life}""#)), None, "{life}");
+        }
+        assert_eq!(of("share_link", r#","for":"1h","on":true,"to":["0123456789abcdef"]"#), link("1h", false));
+        for bad in [
+            r#""share_list""#.to_string(),
+            r#""share_list","sid":"abababab""#.into(),
+            format!(r#""share_list","sid":"{}""#, sid.to_uppercase()),
+            format!(r#""unshare","sid":"{sid}""#),
+            r#""unshare","id":"abababab""#.into(),
+            format!(r#""share_link","sid":"{sid}","for":"1h","g":"remote_pair""#),
+            format!(r#""share","sid":"{sid}","to":["{m}"],"on":true,"for":"8h","g":true"#),
+        ] {
+            assert_eq!(ask(&bad), None, "{bad}");
+        }
+        // 做没做成、链接都在回话里：多等一会儿；看一看是启动器自己答的
+        for j in [format!(r#""share_link","sid":"{sid}","for":"1h""#), format!(r#""share","sid":"{sid}","to":["{m}"]{two}"#)] {
+            assert_eq!(ask(&j).unwrap().wait(), WAIT_TEST, "{j}");
+        }
+    }
+
+    /// 共享的同意交给手机问；做完的回话里带着链接、现在共享给了谁
+    #[test]
+    fn share_answers() {
+        let (sid, m) = ("ab".repeat(16), "0123456789abcdef");
+        let asked = |item: &str| Said {
+            fail: None,
+            consent: Some(Asked {
+                item: item.into(),
+                scope: format!("{sid}:link"),
+                title: "共享给 Team 外面的人".into(),
+                question: "给一个只能看的链接吗？".into(),
+                detail: "长".repeat(700),
+            }),
+            done: None,
+        };
+        let link = |granted| Op::ShareLink { sid: sid.clone(), life: "1h".into(), granted };
+        let share = |granted| Op::Share { sid: sid.clone(), to: vec![m.into()], control: true, life: "end".into(), granted };
+        for op in [link(false), share(false)] {
+            let d = answer(&op, Some(1), &asked("remote_share"));
+            assert_eq!((d.str("code").as_deref(), d.str("item").as_deref()), (Some("consent"), Some("remote_share")));
+            assert!(d.str("detail").unwrap().chars().count() <= 600 && d.get("s").is_none(), "范围由启动器自己算，不交给手机");
+        }
+        // 同意过了还问、问的是别的：要在电脑上做
+        for (op, item) in [(link(true), "remote_share"), (share(true), "remote_share"), (link(false), "remote_pair")] {
+            assert_eq!(answer(&op, Some(1), &asked(item)).str("code").as_deref(), Some("host_consent"), "{op:?}：{item}");
+        }
+        let ok = || dict! { "v" => 1, "ok" => true };
+        let url = "cca-remote://share?v=1&u=https%3A%2F%2Fhub.example.com&c=ABCD";
+        let doc = |url: &str, id: &str| {
+            format!(
+                r#"{{"version":1,"kind":"remote_share_link","session":"{sid}","id":"{id}","url":"{url}","expires_epoch":1798600000}}"#
+            )
+        };
+        let hub = HubKind::Team(crate::cmd::hub::TeamTag::NONE);
+        let d = share_done(&link(true), None, hub, &doc(url, &sid), ok());
+        assert_eq!((d.str("link").as_deref(), d.str("id").as_deref()), (Some(url), Some(sid.as_str())));
+        assert_eq!(d.get("until").and_then(|v| v.as_num()), Some(1798600000.0));
+        // 读不出链接：不当成做成了
+        for bad in [String::new(), "不是 JSON".into(), doc("https://hub.example.com", &sid), doc(url, "abab")] {
+            let d = share_done(&link(true), None, hub, &bad, ok());
+            assert_eq!((d.get("ok").and_then(|v| v.as_bool()), d.str("code").as_deref()), (Some(false), Some("failed")), "{bad}");
+        }
+        assert!(share_done(&share(true), None, hub, "", ok()).get("link").is_none());
+    }
+
+    /// 命令退出了，它起的后台进程还拿着管道：只拿已经写了的，不等
+    #[test]
+    fn what_a_finished_command_wrote() {
+        let argv = ["/bin/sh", "-c", "echo one; sleep 20 & echo two"].map(String::from);
+        let mut child = proc::Cmd::new(&argv).stdin(In::Null).stdout(Out::Capture).stderr(Out::Null).spawn().unwrap();
+        child.wait().unwrap();
+        let at = monotonic();
+        assert_eq!(written(child.stdout.take().unwrap()), "one\ntwo\n");
+        assert!(monotonic() - at < 5.0);
     }
 
     #[test]
@@ -2001,6 +2254,8 @@ mod tests {
             "relay_gone",
             "host_consent",
             "spawn",
+            "no_session",
+            "no_share",
         ] {
             assert!(!fail_text(c).is_empty() && fail_text(c) != fail_text("bad"), "{c}");
         }

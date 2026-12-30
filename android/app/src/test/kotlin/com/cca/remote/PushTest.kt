@@ -8,6 +8,7 @@ import com.cca.remote.kit.Note
 import com.cca.remote.kit.NoteKey
 import com.cca.remote.kit.NoteSound
 import com.cca.remote.kit.Peer
+import com.cca.remote.kit.PeerShare
 import com.cca.remote.kit.PushSetResult
 import com.cca.remote.kit.PushedNote
 import com.cca.remote.kit.QuotaSlot
@@ -562,6 +563,17 @@ class PushTest {
         // 编号只记 REMEMBER 秒：过了再来的又弹
         t += Notifier.REMEMBER
         assertTrue(n.pushed(pushed))
+    }
+
+    /** 别人共享来的会话：陌生的机器推来的、写在终端里的通知都不弹 */
+    @Test
+    fun sharedSessionsNeverNotify() {
+        val shown = ArrayList<NoteShown>()
+        val lent = peer.copy(share = PeerShare(sid, 9e9))
+        val term = TerminalSession(Links(), lent, session(), false, scope, notes = Notifier({ shown += it }, clock = { 100.0 }))
+        term.noted(Note("做完了", "", "改好了", "0123456789abcdef"))
+        term.noted("", "要你确认")
+        assertEquals(emptyList<NoteShown>(), shown)
     }
 
     @Test

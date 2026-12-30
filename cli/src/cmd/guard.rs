@@ -954,12 +954,13 @@ mod tests {
             "risk/**",
             "review/**",
             "ios/**",
+            "remote/**",
             "agy/**",
             "codex/accounts/*/browser-backups/**",
         ]);
         assert_eq!(got, want);
         // 都在的时候和不合一样
-        for d in ["policy", "teams", "accounts", "secrets", "agy/accounts"] {
+        for d in ["policy", "teams", "accounts", "secrets", "remote", "agy/accounts"] {
             t.mk(d);
         }
         assert_eq!(deny_paths(&t.0, true), s(CCA_DIR_PRIVATE));

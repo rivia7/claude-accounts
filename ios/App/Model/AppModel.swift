@@ -176,6 +176,8 @@ final class AppModel {
 
     private(set) var backend: Backend
     private(set) var peers: [Peer] = []
+    /// 别人只共享给这台手机看的会话（一个会话一项，Peer.share）：不算配对的电脑，列在「远程会话」的「共享给你的」里；到点、对方停了就没有了
+    private(set) var shares: [Peer] = []
     private(set) var listings: [String: PeerListing] = [:]
     private(set) var loading = false
     private(set) var fetchedAt: Date?
@@ -284,6 +286,8 @@ final class AppModel {
     var boardFor: SwarmBoardPage?
     /// 「判别器」那一页（偏好表，nil 是没开）
     var routeFor: SwarmRoutePage?
+    /// 「共享会话」那一页（nil 是没开；Share.swift）
+    var shareFor: SharePage?
     /// 上次进这台电脑的启动器的时候（远程启动、远程管理）：同一台手机两次进同一个启动器要隔 3 秒（launch.rs 的 JOIN_GAP），不然它回 rate
     @ObservationIgnored private var launcherJoined: [String: Date] = [:]
     nonisolated static let joinGap: TimeInterval = 3.2
@@ -424,6 +428,7 @@ final class AppModel {
         backend = b
         sessionOrder = demo ? SessionOrder() : Self.storedOrder()
         peers = known
+        shares = b.shares()
     }
 
     static var defaultName: String {
@@ -431,6 +436,12 @@ final class AppModel {
     }
 
     var isDemo: Bool { backend.isDemo }
+
+    /// 有可看的了：配对过电脑，或者有别人共享来的会话（正看着的那个刚到点也算，看完了再回欢迎页）；都没有时是欢迎页
+    var started: Bool { !peers.isEmpty || !shares.isEmpty || !terminals.isEmpty }
+
+    /// 没配对过电脑，只有别人共享来的会话：没有账号那几页，只有「远程会话」
+    var sharedOnly: Bool { peers.isEmpty && started }
 
     // MARK: 演示
 
@@ -463,11 +474,13 @@ final class AppModel {
         browserPickFor = nil
         boardFor = nil
         routeFor = nil
+        shareFor = nil
         launcherJoined = [:]
         dismissToast()
         guide.reset(demo: b.isDemo)
         backend = b
         peers = b.peers()
+        shares = b.shares()
         listings = [:]
         sessionOrder = b.isDemo ? SessionOrder() : Self.storedOrder()
         sortingSessions = false
@@ -540,13 +553,15 @@ final class AppModel {
             if Task.isCancelled { return }
         }
         peers = backend.peers()
-        guard !peers.isEmpty, !loading else { return }
+        shares = backend.shares()
+        guard !peers.isEmpty || !shares.isEmpty, !loading else { return }
         loading = true
         let b = backend
         let rows = await b.list()
         guard b === backend else { return }   // 中途切了演示
         loading = false
         listings = Dictionary(rows.map { ($0.peer.pid, $0) }, uniquingKeysWith: { a, _ in a })
+        shares = b.shares()   // 到点的、对方停了的，查的时候去掉了
         fetchedAt = Date()
         updateGlance()
         // 开着的终端照新查到的说明更新（像能不能结束：刚远程启动的会话起的时候还不知道）
@@ -555,6 +570,7 @@ final class AppModel {
         }
         // 开着的「看板」：领队的说明里看板的编号比看到的新了，再要一次
         if let page = boardFor, let n = boardMark(page), n > (page.board?.latest ?? 0) { loadBoard(page) }
+        if let page = shareFor { followShare(page) }
     }
 
     func listing(_ p: Peer) -> PeerListing? { listings[p.pid] }
@@ -704,7 +720,7 @@ final class AppModel {
             return
         }
         guard let inv = PairInvite(url.absoluteString) else {
-            pairing = .failed(nil, "这不是 cca 的配对链接。请在电脑上点「和手机配对…」，然后用本 App 扫描二维码。")
+            pairing = .failed(nil, "这不是 cca 的配对链接或共享链接。要配对电脑，请在电脑上点「和手机配对…」，然后用本 App 扫描二维码。")
             return
         }
         // 正在配对时不打断
@@ -715,12 +731,13 @@ final class AppModel {
     /// 扫到的、粘贴的文字
     func scanned(_ text: String) {
         guard let inv = PairInvite(text) else {
-            pairing = .failed(nil, "这不是 cca 的配对二维码。请在电脑上点「和手机配对…」，扫描显示的二维码。")
+            pairing = .failed(nil, "这不是 cca 的配对二维码或共享二维码。要配对电脑，请在电脑上点「和手机配对…」，扫描显示的二维码。")
             return
         }
         pair(inv)
     }
 
+    /// 和一台电脑配对，或者打开别人共享的会话（PairInvite.share：只多出那一个会话，不登记推送）
     func pair(_ inv: PairInvite) {
         pairing = .working(inv, .deriving)
         let b = backend
@@ -735,12 +752,14 @@ final class AppModel {
                 guard let self, b === self.backend else { return }
                 self.pairing = .done(peer)
                 self.peers = b.peers()
-                Pusher.shared.peersChanged(on: peer.server)   // 通知密钥、在这台服务器上登记推送；头一次配好时问能不能发通知
+                self.shares = b.shares()
+                // 通知密钥、在这台服务器上登记推送；头一次配好时问能不能发通知
+                if peer.share == nil { Pusher.shared.peersChanged(on: peer.server) }
                 await self.fetch()
             } catch is CancellationError {
             } catch {
                 guard let self, b === self.backend else { return }
-                self.pairing = .failed(inv, Texts.pairFailure((error as? RemoteFailure)?.code ?? "error"))
+                self.pairing = .failed(inv, Texts.pairFailure((error as? RemoteFailure)?.code ?? "error", share: inv.share))
             }
         }
     }
@@ -762,6 +781,28 @@ final class AppModel {
             updateGlance()
             Pusher.shared.peersChanged(on: p.server)
             showToast("已取消和「\(p.name)」的配对", .success)
+        }
+    }
+
+    /// 打开好了别人共享的会话，点了「查看会话」：关掉配对那一页，接上它（只看）
+    func watchShared(_ p: Peer) {
+        guard let s = p.share else { return }
+        cancelPairing()
+        tab = .sessions
+        reopen(peer: p.pid, sid: s.sid, readOnly: true)
+    }
+
+    /// 别人共享给这台手机的一个会话不再显示（和 Mac App 的「不再显示」一样）：开着的它的终端先断开，共享也就没有了（对方那边看得到）
+    func hideShared(_ p: Peer) {
+        guard p.share != nil else { return }
+        detach(terminals.filter { $0.peer.pid == p.pid })
+        let b = backend
+        Task {
+            await b.unpair(p)
+            guard b === backend else { return }
+            shares = b.shares()
+            listings[p.pid] = nil
+            showToast(Texts.sharedHidden(p), .success)
         }
     }
 
@@ -1138,7 +1179,7 @@ final class AppModel {
         case .reviewerKnob(let a, _, _): id = a
         case .riskBan(let a), .riskUnbanAccount(let a), .riskMark(let a, _, _): id = a
         case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .browserBackupAll, .relayUse,
-             .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .swarmBoard, .swarmRoute,
+             .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .swarmBoard, .swarmRoute, .shareList, .share, .shareLink, .unshare,
              .riskWatch, .riskIntercept, .riskSafeguard, .riskKnob, .riskDefault, .riskUnmute, .riskUnbanTomb: id = nil
         }
         guard let id, let st = status(p) else { return nil }
@@ -1345,6 +1386,135 @@ final class AppModel {
             page.error = Texts.swarmUnreadable
         }
         return nil
+    }
+
+    // MARK: 会话共享（Share.swift；Mac App 的「共享…」）
+
+    /// 能把这个会话共享给别人：电脑说它能共享（会话的说明里的 share，只给能操作的配对），那台电脑让这台手机管理它（共享经远程管理请它做）
+    func canOpenShare(_ s: RemoteSession, on p: Peer) -> Bool { s.info.canShare && manageable(p) }
+
+    /// 打开「共享会话」那一页（会话那一行的长按菜单、终端的菜单）
+    func openShare(_ s: RemoteSession, on p: Peer) {
+        guard canOpenShare(s, on: p) else { return }
+        let page = SharePage(peer: p, session: s)
+        shareFor = page
+        loadShare(page)
+    }
+
+    func loadShare(_ page: SharePage) {
+        Task { await fetchShare(page) }
+    }
+
+    /// 问一次能共享给谁、共享给了谁：打开时、改了以后、会话的说明里给了几个变了、下拉刷新、开着这一页时隔一会儿（有人打开了链接、开始看了）
+    func fetchShare(_ page: SharePage) async {
+        guard !page.loading, !page.ended else { return }
+        page.loading = true
+        defer { page.loading = false }
+        let since = page.changes, op = ManageOp.shareList(session: page.session.sid)
+        switch await shareOp(page, op) {
+        case nil: break   // 中途切了演示
+        case .list(let s)?: page.take(s, since: since)
+        case .refused(let code, let text)?:
+            if code == "no_session" { page.gone() } else { page.membersError = Texts.manageFailure(op, code: code, text: text) }
+        case .failed(let f)?: page.membersError = Texts.manageUnreached(f.code)
+        case .done?, .pending?, .consent?: page.membersError = Texts.shareUnreadable
+        }
+    }
+
+    /// 共享给挑中的几台：只能看的马上就好；让它们操作的，电脑上的 cca 先问（page.ask），点了同意才做
+    func share(_ page: SharePage) {
+        guard page.canShare else { return }
+        changeShare(page, .share(session: page.session.sid, to: page.picked, control: page.control, life: page.life, granted: false))
+    }
+
+    /// 给 Team 外面的人开一个只能看的链接（电脑上的 cca 先问）。链接只在内存里，关掉这一页就没有了
+    func makeShareLink(_ page: SharePage) {
+        guard page.canMakeLink else { return }
+        changeShare(page, .shareLink(session: page.session.sid, life: page.linkLife, granted: false))
+    }
+
+    /// 停止其中一个：对方正看着的马上断开，还没人打开的链接马上作废
+    func stopShare(_ page: SharePage, _ s: SessionShare) { changeShare(page, .unshare(id: s.id)) }
+
+    /// 电脑上问的那一句答了：同意了带着同意再请一次，不同意就算了
+    func answerShare(_ page: SharePage, _ ask: ShareAsk, yes: Bool) {
+        page.ask = nil
+        if yes { changeShare(page, ask.op) }
+    }
+
+    /// 请电脑共享、停止共享：做成了什么、没做成的原因写在那一页上（那一页已经关了的在底下的提示里说）
+    private func changeShare(_ page: SharePage, _ op: ManageOp) {
+        guard !page.busy, !page.ended else { return }
+        page.busy = true
+        page.done = nil
+        page.error = nil
+        Task {
+            let r = await shareOp(page, op)
+            page.busy = false
+            guard let r else { return }
+            switch r {
+            case .done(let text, let shares, let link):
+                page.take(shares)
+                if let link {
+                    page.made(link)
+                } else {
+                    if case .share = op { page.shared() }
+                    sayShare(page, Texts.nonEmpty(text) ?? "已" + Texts.manageWhat(op), ok: true)
+                }
+            case .consent(let title, let question, let detail):
+                switch op {
+                case .share(let s, let to, let control, let life, false):
+                    page.ask = ShareAsk(op: .share(session: s, to: to, control: control, life: life, granted: true), title: title, question: question, detail: detail)
+                case .shareLink(let s, let life, false):
+                    page.ask = ShareAsk(op: .shareLink(session: s, life: life, granted: true), title: title, question: question, detail: detail)
+                default:
+                    sayShare(page, Texts.manageFailure(op, code: "host_consent", text: ""), ok: false)
+                }
+                return   // 还没做，不用再查
+            case .refused(code: "no_session", text: _):
+                page.gone()   // 那一页上写着结束了
+                if shareFor !== page { sayShare(page, Texts.shareEnded, ok: false) }
+            case .refused(let code, let text):
+                sayShare(page, Texts.manageFailure(op, code: code, text: text), ok: false)
+                loadShare(page)   // 几台里有没成的，别的已经好了；已经没有了的那一个：都再看一遍
+            case .pending:
+                sayShare(page, Texts.managePending(op, machine: page.peer.name), ok: true)
+            case .failed(let f):
+                sayShare(page, Texts.manageUnreached(f.code), ok: false)
+                loadShare(page)
+            case .list:
+                sayShare(page, Texts.shareUnreadable, ok: false)
+            }
+            followUp(after: [2, 8])   // 会话那一行里的「正在共享」跟着变
+        }
+    }
+
+    /// 做成了什么、没做成的原因：写在那一页上；那一页已经关了的在底下的提示里说
+    private func sayShare(_ page: SharePage, _ text: String, ok: Bool) {
+        if shareFor !== page {
+            showToast(ok ? "「\(page.peer.name)」：" + text : text, ok ? .success : .warning)
+        } else if ok {
+            page.done = text
+        } else {
+            page.error = text
+        }
+    }
+
+    /// 请那台电脑做共享的一样，等它回话；中途切了演示是 nil
+    private func shareOp(_ page: SharePage, _ op: ManageOp) async -> ShareReply? {
+        guard let l = listings[page.peer.pid]?.launcher, l.info.canManage else { return .failed(RemoteFailure("no_session")) }
+        let b = backend
+        await joinGap(page.peer)
+        let r = await b.sharing(peer: page.peer, launcher: l, op: op)
+        return b === backend ? r : nil
+    }
+
+    /// 开着的「共享会话」那一页跟着刚查到的列表：会话不在了就是结束了；说明里给了几个和看到的不一样，再问一次
+    private func followShare(_ page: SharePage) {
+        guard let l = listings[page.peer.pid], l.failure == nil else { return }
+        let s = l.sessions.first { $0.sid == page.session.sid }
+        page.missing = s == nil
+        if let s, s.info.shared != page.shares.count, !page.busy { loadShare(page) }
     }
 
     // MARK: 终端
@@ -1597,7 +1767,7 @@ final class AppModel {
             // 刚启动（点通知把 App 打开的、被系统关掉以后再打开的）时列表还没查过、正在查：等一等
             for i in 0..<5 {
                 guard b === backend, !restoring || untouched else { return }
-                if let p = peers.first(where: { $0.pid == pid }), let s = listings[pid]?.sessions.first(where: { $0.sid == sid }) {
+                if let p = (peers + shares).first(where: { $0.pid == pid }), let s = listings[pid]?.sessions.first(where: { $0.sid == sid }) {
                     if s.attachable { attach(s, on: p, readOnly: readOnly) }
                     return
                 }
@@ -1912,8 +2082,10 @@ final class TerminalSession: Identifiable, Hashable {
         TerminalGrid.remember(cols: s.cols, rows: s.rows)
     }
 
-    /// 会话推来一条通知（宿主转来的 NOTIFY，或者会话里的程序写的 OSC 777 / 9）：弹成这台手机的通知（Notifier）
+    /// 会话推来一条通知（宿主转来的 NOTIFY，或者会话里的程序写的 OSC 777 / 9）：弹成这台手机的通知（Notifier）。别人共享来的不弹：
+    /// 守规矩的宿主本来就不推给它们，这里是不靠那台陌生的机器守规矩
     func noted(_ n: Note) {
+        guard peer.share == nil else { return }
         Notifier.post(n, from: self)
     }
 

@@ -6,7 +6,8 @@
 // 重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值、改会话限制、换并行评审的账号、备份和恢复账号浏览器的资料（一个账号的、
 // 所有账号一次）、和云端自动同步、换账号浏览器的配置、给它指定机型和系统、跟不跟着自动更新内核、
 // 代理中转（换、测速、填优选 IP、测延迟：Relay.kt）；
-// 多账号协作的看板、判别器的偏好表启动器自己答（Board.kt）。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
+// 多账号协作的看板、判别器的偏好表启动器自己答（Board.kt）；把会话共享给 Team 里的设备、给 Team 外面的人一个只能看的链接（Share.kt）。
+// 格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 package com.cca.remote.kit
 
 /** 要那台电脑做的一样（MANAGE 的内容）。账号是账号的状态里的编号（AccountStatus.id：按配对算的，和启动器的说明里能挑的账号一样） */
@@ -208,6 +209,28 @@ sealed class ManageOp {
      * Team 只给 HostCemetery.TombItem.team 不是 null 的
      */
     data class RiskMark(val account: String, val item: HostCemetery.MarkItem, val value: String) : ManageOp()
+
+    /**
+     * 看一个会话现在共享给了谁、能共享给 Team 里的哪几台：启动器自己答。这四样的回话经 RemoteClient.sharing 读；会话的说明里有 share
+     * （SessionInfo.canShare）时才有
+     */
+    data class ShareList(val session: String) : ManageOp()
+
+    /**
+     * 把会话共享给 Team 里的设备（cca remote share 会话 设备… --for 多久 [--control]）：to 是设备的编号（ShareMember.id，1～ManageOp.shareMax 台），
+     * control 是让它们操作（不是就只能看），life 是 ShareLife.team 里的。让它们操作的那台电脑先要同意（remote_share）：granted 是手机上已经同意了
+     * 它问的那几句（启动器自己算这个会话和这几台的范围）；只能看的不问
+     */
+    data class Share(val session: String, val to: List<String>, val control: Boolean, val life: ShareLife, val granted: Boolean) : ManageOp()
+
+    /**
+     * 给 Team 外面的人一个链接（cca remote share 会话 --link --for 多久）：只能看，10 分钟内只能一台设备打开；life 是 ShareLife.link 里的，从对方打开时
+     * 算起。那台电脑先要同意（remote_share）
+     */
+    data class ShareLink(val session: String, val life: ShareLife, val granted: Boolean) : ManageOp()
+
+    /** 停止一个共享（cca remote unshare 编号）：id 是 SessionShare.id */
+    data class Unshare(val id: String) : ManageOp()
 
     /**
      * MANAGE 的内容：{"v":1,"op":…}，紧凑的 JSON、非 ASCII 原样、键照这个先后，各样只带它要的（server/README.md「启动器」）。
@@ -434,6 +457,29 @@ sealed class ManageOp {
                     if (!lowerHex(account, 16) || (value.isNotEmpty() && value !in item.choices)) return null
                     s.append("\"risk_mark\",\"a\":\"$account\",\"i\":\"${item.raw}\",\"m\":\"${value.ifEmpty { "default" }}\"")
                 }
+                is ShareList -> {
+                    if (!lowerHex(session, 32)) return null
+                    s.append("\"share_list\",\"sid\":\"$session\"")
+                }
+                is Share -> {
+                    if (!lowerHex(session, 32) || to.size !in 1..shareMax || !to.all { lowerHex(it, 16) } || to.toSet().size != to.size ||
+                        life !in ShareLife.team
+                    ) {
+                        return null
+                    }
+                    s.append("\"share\",\"sid\":\"$session\",\"to\":[").append(to.joinToString(",") { "\"$it\"" })
+                    s.append("],\"on\":$control,\"for\":\"${life.raw}\"")
+                    if (granted) s.append(",\"g\":\"remote_share\"")
+                }
+                is ShareLink -> {
+                    if (!lowerHex(session, 32) || life !in ShareLife.link) return null
+                    s.append("\"share_link\",\"sid\":\"$session\",\"for\":\"${life.raw}\"")
+                    if (granted) s.append(",\"g\":\"remote_share\"")
+                }
+                is Unshare -> {
+                    if (!lowerHex(id, 32)) return null
+                    s.append("\"unshare\",\"id\":\"$id\"")
+                }
             }
             val b = utf8(s.append("}").toString())
             return if (b.size <= payloadMax) b else null
@@ -448,6 +494,9 @@ sealed class ManageOp {
 
         /** 排序时最多几个账号 */
         const val orderMax = 64
+
+        /** 一次最多共享给几台（辅助程序 share.rs 的 PER_SESSION：一个会话最多共享给这么多） */
+        const val shareMax = 8
 
         /** MANAGE 的内容最长多少个字节 */
         const val payloadMax = 4096
@@ -558,7 +607,7 @@ sealed class ManageResult {
             val item = j["item"] as? String
             if (code == "consent" && item != null && codeWord(item)) {
                 val s = j["s"] as? String ?: ""
-                return Consent(item, clean(j["title"], 80), clean(j["question"], 120), clean(j["detail"], 400), if (lowerHex(s, 16)) s else "")
+                return Consent(item, clean(j["title"], 80), clean(j["question"], 120), clean(j["detail"], 600), if (lowerHex(s, 16)) s else "")
             }
             return Refused(code, clean(j["text"], 200))
         }
@@ -568,11 +617,12 @@ sealed class ManageResult {
 object ManageWait {
     /**
      * 从要票据算起，最多等这么久（秒）：比那台电脑等命令的 15 秒（ops.rs 的 WAIT）长，它先回的 pending 等得到。代理中转的测速、测延迟，一键备份、
-     * 和云端同步浏览器那台电脑等 75 秒（WAIT_TEST：没做成的原因、测出来的延迟只在回话里）
+     * 和云端同步浏览器、共享会话（要问 Team 的服务器）那台电脑等 75 秒（WAIT_TEST：没做成的原因、测出来的延迟、开好的链接只在回话里）
      */
     fun timeout(op: ManageOp): Double =
         when (op) {
             is ManageOp.RelaySpeed, is ManageOp.RelayTest, is ManageOp.BrowserBackupAll, is ManageOp.BrowserSyncNow -> 90.0
+            is ManageOp.Share, is ManageOp.ShareLink -> 90.0
             else -> 30.0
         }
 }

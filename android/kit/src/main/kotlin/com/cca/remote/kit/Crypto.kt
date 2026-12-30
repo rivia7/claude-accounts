@@ -1,10 +1,12 @@
 // 配对、会话的说明用到的密码学（Crypto.swift）。格式照 server/README.md「远程会话的中转」，和 cca 的辅助程序（cli/src/cmd/remote/crypto.rs）、
 // tests/kit/spec.rs、ios/CcaRemoteKit 是同一套：几份实现要能互相配对、握手、收发。只用 HMAC-SHA256、SHA-256（Java 自带的），PBKDF2 自己算
-// （Java 的 PBKDF2 只收字符的密码，配对码是任意的字节）
+// （Java 的 PBKDF2 只收字符的密码，配对码是任意的字节）；打开共享的链接时另掺一把只用一次的 X25519（BouncyCastle，LinkKey）
 package com.cca.remote.kit
 
 import java.security.MessageDigest
 import javax.crypto.spec.SecretKeySpec
+import org.bouncycastle.crypto.params.X25519PrivateKeyParameters
+import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 
 /** 一个 0 字节（Swift 里写成 "\0" 的） */
 internal val NUL: String = Char(0).toString()
@@ -180,10 +182,60 @@ fun pairKeys(code: ByteArray): PairKeys {
 }
 
 /** 配对时放到服务器上的那一份。role："a" 显示配对码的 / "b" 输入的 */
-fun pairMsg(keys: SealKeys, rid: String, role: String, fp: String, nonce: ByteArray, name: String): Map<String, String> =
-    seal("cca-remote-pair", keys, listOf(rid, role), padded(mapOf("v" to 1, "fp" to fp, "n" to nonce.hex, "name" to name)))
+fun pairMsg(keys: SealKeys, rid: String, role: String, fp: String, nonce: ByteArray, name: String, x: ByteArray? = null): Map<String, String> {
+    val doc = LinkedHashMap<String, Any?>()
+    doc["v"] = 1
+    doc["fp"] = fp
+    doc["n"] = nonce.hex
+    doc["name"] = name
+    if (x != null) doc["x"] = x.hex
+    return seal("cca-remote-pair", keys, listOf(rid, role), padded(doc))
+}
 
-class PairOpened(val fp: String, val n: ByteArray, val name: String)
+class PairOpened(
+    val fp: String,
+    val n: ByteArray,
+    val name: String,
+    /** 是共享一个会话的（宿主在里面多写一项 share）：给看哪一个会话、看多少秒。普通的配对没有 */
+    val share: ShareOffer? = null,
+)
+
+/** 共享的链接里宿主说的：给看哪一个会话、从配成时算起看多少秒，和它那一把一次性公钥（LinkKey 拿它算密钥） */
+class ShareOffer(val sid: String, val ttl: Double, val x: ByteArray) {
+    companion object {
+        internal fun fromJson(s: Any?, x: Any?): ShareOffer? {
+            val d = jsonObject(s) ?: return null
+            val sid = (d["sid"] as? String)?.takeIf { lowerHex(it, 32) } ?: return null
+            val ttl = jsonInt(d["ttl"])?.takeIf { it > 0 } ?: return null
+            val pub = (x as? String)?.let { unhex(it) }?.takeIf { it.size == 32 } ?: return null
+            return ShareOffer(sid, ttl.toDouble(), pub)
+        }
+    }
+}
+
+/**
+ * 打开共享的链接时这台手机出的一把只用这一次的 X25519 密钥：和宿主的那一把算出来的掺进密钥里。链接是经聊天软件发来的，原文日后给别人看到了，
+ * 光凭它（连同服务器上的密文）也算不出这一次的密钥
+ */
+class LinkKey {
+    private val key = X25519PrivateKeyParameters(random(32), 0)
+
+    val pub: ByteArray = key.generatePublicKey().encoded
+
+    /** p0：照配对算出来的（pairSecret）；host：宿主的那一把公钥，不像样（长短不对、算出来全是零）是 null。回这一次的密钥 P 和它的编号 */
+    fun secret(p0: ByteArray, host: ByteArray): Pair<ByteArray, String>? {
+        if (host.size != 32) return null
+        val z = ByteArray(32)
+        try {
+            key.generateSecret(X25519PublicKeyParameters(host, 0), z, 0)
+        } catch (e: IllegalStateException) {
+            return null
+        }
+        if (z.all { it.toInt() == 0 }) return null
+        val p = Mac(p0).mac(utf8("cca-remote/v1/share-dh$NUL"), z, host, pub)
+        return p to pairID(p)
+    }
+}
 
 fun pairOpen(keys: SealKeys, rid: String, role: String, blob: Any?): PairOpened? {
     val pt = unseal("cca-remote-pair", keys, listOf(rid, role), blob) ?: return null
@@ -192,14 +244,19 @@ fun pairOpen(keys: SealKeys, rid: String, role: String, blob: Any?): PairOpened?
     val fp = j["fp"] as? String ?: return null
     val n = (j["n"] as? String)?.let { unhex(it) } ?: return null
     if (n.size != 32) return null
-    return PairOpened(fp, n, j["name"] as? String ?: "")
+    // 写着 share、样子又不对的（没带那一把一次性公钥的也是）：不猜它是配对还是共享，当解不开
+    val share = if (j.containsKey("share")) ShareOffer.fromJson(j["share"], j["x"]) ?: return null else null
+    return PairOpened(fp, n, j["name"] as? String ?: "", share)
 }
 
 /** 两台设备之间的密钥 P 和它的编号（服务器只知道编号）。a 是显示配对码的那台 */
 fun pairSecret(kc: Mac, na: ByteArray, nb: ByteArray, fpa: String, fpb: String): Pair<ByteArray, String> {
     val p = kc.mac(utf8("secret$NUL"), na, nb, utf8(fpa + NUL + fpb + NUL))
-    return p to hmac(p, utf8("cca-remote/v1/pid")).hex.take(32)
+    return p to pairID(p)
 }
+
+/** 一把密钥 P 的编号 */
+private fun pairID(p: ByteArray): String = hmac(p, utf8("cca-remote/v1/pid")).hex.take(32)
 
 /** 对方写的、服务器转交的文字，显示之前：去掉控制字符、双向控制字符，限制长度（按 Unicode 码位数），去掉两头的空白 */
 fun clean(s: Any?, max: Int): String {
@@ -288,6 +345,8 @@ class SessionInfo(
     /** 协作的队员这一轮怎么样了（说明里的 turn，只有队员有）：旧版的宿主不给、状态认不出是 null（当在干活） */
     val turn: SwarmTurn? = null,
     review: Review? = null,
+    canShare: Boolean = false,
+    shared: Long = 0,
 ) {
     /**
      * 并行评审有等着定交不交给会话里的模型的意见（说明里的 review：只给能操作的配对，只有 Codex、Antigravity 的会话有；Review.kt）：会话列表里
@@ -305,22 +364,36 @@ class SessionInfo(
     val canImage: Boolean = canImage && !viewOnly
 
     /**
+     * 这个会话共享得了（宿主说的 share：能操作的配对、能共享会话的那一版 cca 起的宿主）：给 Team 里的设备，或者给 Team 外面的人一个只能看的链接。共享经远程管理
+     * 请那台电脑做（ManageOp.Share……），要它让这台手机管理
+     */
+    val canShare: Boolean = canShare && !viewOnly
+
+    /** 现在共享着几个（宿主说的 shared：给了 Team 里的几台、开着几个链接） */
+    val shared: Long = if (viewOnly) 0 else maxOf(shared, 0)
+
+    /**
      * 宿主在局域网里的地址（`a.b.c.d:端口`，照说明里的先后，最多 lanMax 个）：这台手机和它在同一个网段里时，接入先直接连过去（局域网直连，
      * Lan.kt）。那台电脑关了局域网直连、开着防火墙、不在局域网里，旧版的宿主不给，都是空的
      */
     val lan: List<String> = lan.filter { Lan.parse(it) != null }.take(lanMax)
 
+    /** 别人只共享给这台手机看的那个会话的说明：是哪个程序、哪台机器、别名、什么时候起的，别的都不要（宿主本来就不写，也不认） */
+    val watched: SessionInfo
+        get() = SessionInfo(machine = machine, tool = tool, name = "", cwd = "", since = since, viewOnly = true, alias = alias)
+
     override fun equals(other: Any?): Boolean =
         other is SessionInfo && machine == other.machine && tool == other.tool && name == other.name && cwd == other.cwd &&
             since == other.since && viewOnly == other.viewOnly && aid == other.aid && canEnd == other.canEnd && topic == other.topic &&
             alias == other.alias && canRename == other.canRename && canImage == other.canImage && lan == other.lan && swarm == other.swarm &&
-            turn == other.turn && review == other.review
+            turn == other.turn && review == other.review && canShare == other.canShare && shared == other.shared
 
     override fun hashCode(): Int = listOf(machine, name, cwd, since).hashCode()
 
     override fun toString(): String =
         "SessionInfo(machine=$machine, tool=$tool, name=$name, cwd=$cwd, since=$since, viewOnly=$viewOnly, aid=$aid, canEnd=$canEnd, topic=$topic, " +
-            "alias=$alias, canRename=$canRename, canImage=$canImage, lan=$lan, swarm=$swarm, turn=$turn, review=$review)"
+            "alias=$alias, canRename=$canRename, canImage=$canImage, lan=$lan, swarm=$swarm, turn=$turn, review=$review, canShare=$canShare, " +
+            "shared=$shared)"
 
     companion object {
         /** 内容简介最多几个字（辅助程序的 TOPIC_MAX） */
@@ -370,6 +443,8 @@ fun dirInfo(j: Map<String, Any?>): SessionInfo? {
         swarm = SwarmTag.fromJson(j["swarm"]),
         turn = SwarmTurn.fromJson(j["turn"]),
         review = Review.fromJson(j["review"]),
+        canShare = jsonBool(j["share"]) == true,
+        shared = jsonInt(j["shared"]) ?: 0,
     )
 }
 

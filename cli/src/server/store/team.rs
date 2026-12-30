@@ -9,6 +9,7 @@ use crate::py::obj::{Dict, List, V};
 use crate::py::{hash, num, text, R};
 use crate::server::entry;
 use crate::server::omap::OMap;
+use crate::server::remote::Member;
 use crate::server::sshsig;
 use crate::server::wire::{self, Blob, DocIn, Enroll, Num};
 use crate::server::{API, INVITE_KEEP, INVITE_TTL, MAX_ASTATE, SEQ_MAX};
@@ -28,18 +29,34 @@ impl Store {
         name.to_string()
     }
 
-    /// 名单里的一台设备：什么时候加入的、最近一次请求（内存里记的、上报的心跳，取新的）（Py:661-665）
-    fn member_row(&self, f: &str, m: &Machine, now: f64) -> Dict {
+    /// 这台设备最近一次请求（内存里记的、上报的心跳，取新的）过了多少秒；都没有是 None
+    fn seen_age(&self, f: &str, now: f64) -> Option<i64> {
         let mem = self.seen.get(f).copied().unwrap_or(0.0);
         let beat = self.beats.get(f).and_then(|b| b.seen).map_or(0.0, Num::f);
         // max(a or 0, b or 0)，然后 `if seen`：都没有（0）就是 None
         let seen = if beat > mem { beat } else { mem };
+        (seen != 0.0).then(|| ago(now, seen))
+    }
+
+    /// 名单里的一台设备：什么时候加入的、最近一次请求（Py:661-665）
+    fn member_row(&self, f: &str, m: &Machine, now: f64) -> Dict {
         dict! {
             "fp" => f,
             "name" => &m.name,
             "joined_age" => m.joined_time().map(|j| ago(now, j.f())),
-            "seen_age" => (seen != 0.0).then(|| ago(now, seen)),
+            "seen_age" => self.seen_age(f, now),
         }
+    }
+
+    /// 名单里的各台设备，给中转的 share_members（会话能共享给哪几台）：公钥两头要拿来验对方的签名，别的只是名字和多久没动静
+    pub fn members(&self, now: f64) -> Vec<Member> {
+        let row = |(f, m): (&str, &Machine)| Member {
+            fp: f.to_string(),
+            key: m.key.clone(),
+            name: m.name.clone(),
+            age: self.seen_age(f, now),
+        };
+        self.machines.iter().map(row).collect()
     }
 
     /// 一台设备的密钥就此不认，它在这里的记录跟着删掉：上报的、传过的折合金额（forget_gone；记下的 API key 的密文是账号的，

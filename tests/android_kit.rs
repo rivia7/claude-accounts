@@ -19,7 +19,8 @@
 //! - against_the_spec、pair_list_attach_type、wrong_pin_and_used_code、session_ends、a_phone_renames_and_pastes、a_phone_decides_review_findings、
 //!   lan_direct_from_the_phone、
 //!   a_phone_launches_a_session、
-//!   a_phone_manages_the_host、a_phone_manages_team_things、pushes_reach_the_phone、accounts_reach_the_phone、a_phone_behind_an_entry：和 iPhone 共用的那几个（kit::phone，说明在那里）：协议核心 android/kit 对照 kit::spec，
+//!   a_phone_manages_the_host、a_phone_manages_team_things、pushes_reach_the_phone、accounts_reach_the_phone、a_phone_behind_an_entry、
+//!   a_phone_opens_a_shared_session、a_phone_shares_a_session：和 iPhone 共用的那几个（kit::phone，说明在那里）：协议核心 android/kit 对照 kit::spec，
 //!   和真的服务器、真的 cca 端到端，手机那一头是 android/guest 的 ccaguest（JVM 上跑，和 App 用同一份 :kit）。要 Java：只在测试机的 Docker
 //!   里跑（bash android/box.sh e2e 编好 ccaguest、用 CCA_ANDROID_GUEST 指给它），没有时跳过
 //! - direct_pushes_reach_the_phone：Android 才有的直推（不经推送服务，手机连着服务器的数据端口收），也是端到端、也只在测试机上跑
@@ -29,6 +30,7 @@
 //!   切到后台再回来（离开一会儿接着、过了 30 秒断开回来再接，换语言重建这一页时接着，被系统关掉以后接回正看着的、先点了链接的照点的，
 //!   接回以后粘贴）；关掉再开配对还在，密钥库在真的系统上试一遍，取消配对（前台服务跟着停，小组件说没配对）。只在 bash android/box.sh e2e 里跑（开着模拟器、
 //!   CCA_ANDROID_APK 指着 APK），没有时跳过
+//! - a_shared_session_in_the_emulator：同样在模拟器里：没配对过电脑的 App 打开别人共享会话的链接，接进去只能看，那头停止共享就断开
 
 use kit::case;
 use kit::crypto::sha256_hex;
@@ -76,8 +78,11 @@ pub const MODULE: Module = Module {
         case!(pushes_reach_the_phone).needs(GUEST).timeout(600),
         case!(accounts_reach_the_phone).needs(GUEST).timeout(600),
         case!(a_phone_behind_an_entry).needs(GUEST).timeout(600),
+        case!(a_phone_opens_a_shared_session).needs(GUEST).timeout(600),
+        case!(a_phone_shares_a_session).needs(GUEST).timeout(600),
         case!(direct_pushes_reach_the_phone).needs(GUEST).timeout(600),
         case!(in_the_emulator).needs(EMULATOR).timeout(600),
+        case!(a_shared_session_in_the_emulator).needs(EMULATOR).timeout(600),
     ],
 };
 
@@ -130,7 +135,7 @@ const LIBRARY_PERMISSIONS: &[(&str, &str)] = &[(
 const EXPORTED: &[(&str, &str)] = &[
     (
         ".MainActivity",
-        "桌面上点开的那一页；也接配对链接（cca-remote://pair?…，系统相机扫的、在别处点的）：打开后先问一句再配，不直接配",
+        "桌面上点开的那一页；也接配对、共享会话的链接（cca-remote://pair?…、cca-remote://share?…，系统相机扫的、在别处点的）：打开后先问一句，不直接配、不直接打开",
     ),
     (
         ".widget.WidgetSetup",
@@ -789,6 +794,14 @@ fn a_phone_behind_an_entry(t: &mut Ctx) {
     phone::a_phone_behind_an_entry(t, &guest());
 }
 
+fn a_phone_opens_a_shared_session(t: &mut Ctx) {
+    phone::a_phone_opens_a_shared_session(t, &guest());
+}
+
+fn a_phone_shares_a_session(t: &mut Ctx) {
+    phone::a_phone_shares_a_session(t, &guest());
+}
+
 // ---- Android 才有的 ----
 
 /// 直推（docs/dev/push.md「直推」）：手机不经推送服务，登记直推（`push-set direct`）、连着服务器的数据端口收（`ccaguest listen`，和
@@ -921,14 +934,14 @@ impl AppSays {
         AppSays { token, read: 0, seen: Vec::new(), unread: Vec::new() }
     }
 
-    /// 像别的 App（系统相机、浏览器）那样打开配对链接（先停掉 App）。说配对那一页在哪一步
+    /// 像别的 App（系统相机、浏览器）那样打开配对、共享会话的链接（先停掉 App）。说配对那一页在哪一步
     fn view(link: &str) -> AppSays {
         adb(&["shell", "am", "force-stop", PKG]);
         AppSays::link(link, false, &["--ez", "phase", "true"])
     }
 
     /// 不停掉 App，打开链接（VIEW）。named：像小组件那样指名交给 MainActivity（GlanceViews 的 actionStartActivity：总览、账号页的
-    /// 链接只这样进得来）；不指名时像别的 App（系统相机、浏览器）那样，系统照清单里的 intent-filter（对外只接配对的链接）交给谁就是谁
+    /// 链接只这样进得来）；不指名时像别的 App（系统相机、浏览器）那样，系统照清单里的 intent-filter（对外只接配对、共享会话的链接）交给谁就是谁
     fn link(link: &str, named: bool, extras: &[&str]) -> AppSays {
         static RUNS: AtomicUsize = AtomicUsize::new(0);
         let token = format!("link-{}-{}", std::process::id(), RUNS.fetch_add(1, Ordering::SeqCst));
@@ -964,16 +977,27 @@ impl AppSays {
         self.unread.retain(|l| !l.starts_with(word));
     }
 
-    /// logcat 里这一次打开以后又说了的几句，收进 unread。说了没成的（… fail …、终端的连接关了）就停
-    fn pull(&mut self) {
+    /// 等终端的连接关了（pull 见到它就当没成：别处等的都是接着的）：说的那一句
+    fn closed(&mut self, limit: u64) -> String {
+        wait_for("终端的连接关了", secs(limit), || self.news().into_iter().find(|l| l.starts_with("state closed")))
+    }
+
+    /// logcat 里这一次打开以后说的、还没读过的几句
+    fn news(&mut self) -> Vec<String> {
         let out = adb(&["logcat", "-d", "-v", "raw", "-s", "cca-test:I"]).1;
         let lines: Vec<String> =
             out.lines().map(|l| l.trim_end().to_string()).filter(|l| !l.is_empty() && !l.starts_with("--------- ")).collect();
         let mine = format!("run {}", self.token);
         let from = lines.iter().rposition(|l| *l == mine).map_or(lines.len(), |i| i + 1);
-        for line in lines.into_iter().skip(from + self.read) {
-            self.read += 1;
-            self.seen.push(line.clone());
+        let new: Vec<String> = lines.into_iter().skip(from + self.read).collect();
+        self.read += new.len();
+        self.seen.extend(new.iter().cloned());
+        new
+    }
+
+    /// 又说了的几句（news）收进 unread。说了没成的（… fail …、终端的连接关了）就停
+    fn pull(&mut self) {
+        for line in self.news() {
             assert!(
                 !format!(" {line} ").contains(" fail ") && !line.starts_with("state closed"),
                 "App 说没成：{line}（说过的：{:?}）",
@@ -1010,15 +1034,9 @@ fn link_param(link: &str, key: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// 模拟器里真的 App（调试版；box.sh e2e 开着 api37 的模拟器）：配对链接像别的 App 那样打开，交给了 App、先问一句；
-/// 拿 cca remote pair --web 给的链接配对（am start 带的参数代替点界面）、
-/// 电脑上记着的名字是 App 的默认名字（不是系统里的设备名）、列出 box 上的会话；关掉 App 再开（新的进程）配对还在、服务器还认
-/// （配对的密钥封着存，封的钥匙在 Android 的密钥库里）；密钥库、封好的密钥文件在真的系统上试一遍；取消配对以后服务器上也没了。
-/// 直推那几步见 direct_push。列着会话的那一页、终端、设置里「通知」那一节、拉下来的通知栏各截一张（CCA_ANDROID_SHOTS 指的目录：
-/// box.sh 拿回 android/build/e2e/shots/）
-fn in_the_emulator(t: &mut Ctx) {
+/// 模拟器里重新装上 App（CCA_ANDROID_APK 指着的调试版），连得到 fx 的服务器；用例完了停掉它。给出安装包的路径
+fn fresh_app(t: &mut Ctx, fx: &relay::Base) -> String {
     let apk = std::env::var("CCA_ANDROID_APK").unwrap_or_default();
-    let (fx, a) = phone::guest_fx(t);
     // 每次重新装：上一次的配对表、密钥库里的钥匙都不留（卸载时系统一起删掉）
     adb(&["uninstall", PKG]);
     let (ok, out) = adb(&["install", &apk]);
@@ -1036,12 +1054,28 @@ fn in_the_emulator(t: &mut Ctx) {
         let tcp = format!("tcp:{port}");
         assert!(adb(&["reverse", &tcp, &tcp]).0, "adb reverse {tcp} 没成");
     }
+    apk
+}
+
+/// 模拟器里真的 App（调试版；box.sh e2e 开着 api37 的模拟器）：配对链接、共享会话的链接像别的 App 那样打开，交给了 App、先问一句；
+/// 拿 cca remote pair --web 给的链接配对（am start 带的参数代替点界面）、
+/// 电脑上记着的名字是 App 的默认名字（不是系统里的设备名）、列出 box 上的会话；关掉 App 再开（新的进程）配对还在、服务器还认
+/// （配对的密钥封着存，封的钥匙在 Android 的密钥库里）；密钥库、封好的密钥文件在真的系统上试一遍；取消配对以后服务器上也没了。
+/// 直推那几步见 direct_push。列着会话的那一页、终端、设置里「通知」那一节、拉下来的通知栏各截一张（CCA_ANDROID_SHOTS 指的目录：
+/// box.sh 拿回 android/build/e2e/shots/）
+fn in_the_emulator(t: &mut Ctx) {
+    let (fx, a) = phone::guest_fx(t);
+    let apk = fresh_app(t, &fx);
     let mut h = relay::session(&a, Device::KEY, "alice", &[]);
     let (mut p, link) = phone::show(&a);
     // 经链接打开：先问一句（和链接里写的那台电脑配对？），不直接配。名字是 box 上的主机名（容器里是容器的编号）
     let machine = link_param(&link, "n");
     assert!(!machine.is_empty(), "{link}");
     assert_eq!(AppSays::view(&link).wait("phase ", 60), format!("phase confirm {machine}"));
+    // 别人共享会话的链接（只有开头不一样）系统也交给它：一样先问一句，不直接打开
+    let shared = link.replacen("cca-remote://pair", "cca-remote://share", 1);
+    assert!(shared != link, "{link}");
+    assert_eq!(AppSays::view(&shared).wait("phase ", 60), format!("phase confirm {machine}"));
     let mut app = AppSays::open(&["--es", "pair", &link]);
     let pid = app.wait("pair ok ", 90).trim_start_matches("pair ok ").to_string();
     assert_eq!(p.wait(secs(60)), 0);
@@ -1149,6 +1183,35 @@ fn in_the_emulator(t: &mut Ctx) {
     if let Some(dir) = &shots {
         screenshot(dir, "e2e-widget-unpaired");
     }
+}
+
+/// 没配对过电脑的 App 打开别人共享会话的链接（docs/dev/remote.md「会话共享」；照 iPhone 的 a_shared_session_in_the_simulator，box 那一头是
+/// `phone::SharedOut`）：只列得出那一个会话、接得进去，看得到画面，敲的字到不了会话；box 停止共享，App 马上断开（不是一直重新接）。
+/// 截图：e2e-shared（看着的时候）、e2e-shared-over（停止共享以后）
+fn a_shared_session_in_the_emulator(t: &mut Ctx) {
+    let (fx, a) = phone::guest_fx(t);
+    fresh_app(t, &fx);
+    let mut out = phone::SharedOut::new(&a);
+    let mut extras = vec!["--es", "pair", &out.link, "--es", "type", "say sneaky"];
+    extras.extend("--ez attach true --ez states true".split(' '));
+    let mut app = AppSays::open(&extras);
+    app.wait("pair ok ", 90);
+    assert_eq!(app.wait("session ", 90), format!("session {}", out.sid));
+    app.wait("state open", 90);
+    app.wait("typed", 30);
+    out.watched_by("我的 Android 手机");
+    let shots = std::env::var_os("CCA_ANDROID_SHOTS").map(PathBuf::from);
+    let shot = |name: &str| {
+        std::thread::sleep(Duration::from_millis(1500));
+        if let Some(dir) = &shots {
+            screenshot(dir, name);
+        }
+    };
+    shot("e2e-shared");
+    out.stop();
+    assert_eq!(app.closed(30), "state closed unshared");
+    shot("e2e-shared-over");
+    out.end();
 }
 
 /// 手指拖着、会话里的程序自己翻页（--ez swipe true，照 iPhone 的 in_the_simulator 那一段；docs/dev/android.md「终端」）：假的客户端的 scroll

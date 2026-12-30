@@ -95,6 +95,9 @@ pub const TURN: u8 = 0x21;
 pub const REVIEW: u8 = 0x22;
 /// 宿主 → 说 REVIEW_SET 的那一处：定下了没有（1 个字节：`REVIEW_OK`…`REVIEW_OFF`）。转接那头照转
 pub const REVIEWED: u8 = 0x23;
+/// 转接进程 → 宿主：经它接进来的这一处是谁（配对的、会话共享的编号，32 个十六进制字符）。接上时说一次，宿主记着，列表里照它说得出共享给的那一个
+/// 正不正在看（`Status.who`）。只在这台机器上的 socket 上说：对面发来的这一种转接那头不转
+pub const WHO: u8 = 0x24;
 /// `REVIEWED` 的那一个字节：定下了；说的那几条已经不在等了（别处定过了、换了一轮）；这个会话没开评审、接收进程没有回应
 pub const REVIEW_OK: u8 = 0;
 pub const REVIEW_STALE: u8 = 1;
@@ -144,6 +147,9 @@ pub const FLAG_ZOOM: u8 = 4;
 /// 最近的输出是照不同的大小写的：接入方照每一段的大小排好再画，终端的回滚里留着的历史和写的时候一样折行，最后改回会话现在的大小时
 /// 终端自己重新折行（iOS 上的 App）。不带它的照旧收一整段 `OUTPUT`；旧的宿主不认这一位，也照旧
 pub const FLAG_SIZED: u8 = 8;
+/// HELLO 的标志：只要画面（和回放给的一样：字、排版和颜色的序列、链接，vt.rs 的 `Class::replayed`）。会话里的程序写给终端的别的——标题
+/// （Claude Code 把会话的标题写在那里）、通知、改终端的颜色——都不给。转接那头替打开了共享链接的（Team 外面的）加上它
+pub const FLAG_SCREEN: u8 = 16;
 /// RESIZE 的第 5 个字节（可以没有：没有就是 0）里的一位：照这一处排——全屏显示时（Mac App 的全屏、iPhone / iPad 的全屏、
 /// `cca remote attach` 里先按 Ctrl-\ 再按 f），会话照这个窗口的大小排，不管别处画不画得下（宿主的 `fit`）。只在它是最后打字的
 /// 那一处时算：一说要就算它打了字，别处打了字照旧取各处都画得下的，这边再打字又照它排；说不要了照旧。只看的、不算进窗口大小的说了不算。
@@ -565,9 +571,9 @@ pub fn ensure_dir() -> io::Result<String> {
     Ok(d)
 }
 
-/// 贴进会话的图片存在哪（会话目录下的 `paste`，和它一样 700、是自己的、不是链接）
-fn paste_dir() -> io::Result<String> {
-    let d = path::join(&ensure_dir()?, "paste");
+/// 会话目录下的一个目录（贴进会话的图片存在 `paste`，会话共享的在 `share`），建好：和它一样 700、是自己的、不是链接
+pub(super) fn sub_dir(name: &str) -> io::Result<String> {
+    let d = path::join(&ensure_dir()?, name);
     fs::makedirs_mode(&d, 0o700)?;
     let m = std::fs::symlink_metadata(&d)?;
     // SAFETY: geteuid 没有参数、不会失败
@@ -584,7 +590,7 @@ const PASTE_KEEP: f64 = 7.0 * 86400.0;
 /// 顺手删掉放了太久的（`PASTE_KEEP`）
 pub fn save_paste(sid: &str, n: u32, ext: &str, data: &[u8]) -> io::Result<String> {
     use std::os::unix::fs::OpenOptionsExt;
-    let d = paste_dir()?;
+    let d = sub_dir("paste")?;
     if let Ok(names) = fs::listdir_sorted(&d) {
         let now = crate::py::time::time();
         for name in names {
@@ -1000,6 +1006,10 @@ pub struct Status {
     pub turn: Option<Turn>,
     /// 并行评审等着定交不交的意见（`REVIEW`；没有、旧版的宿主是 None）
     pub review: Option<Review>,
+    /// 这个会话共享得了（share.rs：宿主起的转接进程认共享的表；旧版的宿主、没回应的是 false）
+    pub share: bool,
+    /// 现在经转接进程接着的是哪几个配对、共享（`WHO`；旧版的宿主是空的）
+    pub who: Vec<String>,
 }
 
 impl Status {
@@ -1027,6 +1037,12 @@ impl Status {
         if let Some(r) = &self.review {
             d.set("review", r.to_dict());
         }
+        if self.share {
+            d.set("share", true);
+        }
+        if !self.who.is_empty() {
+            d.set("who", self.who.iter().map(V::from).collect::<Vec<V>>());
+        }
         json::dumps(&V::Dict(d), json::LINE)
     }
 
@@ -1045,6 +1061,13 @@ impl Status {
             image: yes("image"),
             turn: d.dict("turn").and_then(|t| Turn::from_dict(&t)),
             review: d.dict("review").and_then(|r| Review::from_dict(&r)),
+            share: yes("share"),
+            who: d
+                .list("who")
+                .map(|l| {
+                    l.items().iter().filter_map(|v| v.as_str().filter(|s| super::peers::hex32(s)).map(str::to_string)).collect()
+                })
+                .unwrap_or_default(),
         })
     }
 }
@@ -1189,6 +1212,8 @@ pub fn sessions_in(d: &str, clean: bool) -> Vec<Status> {
                         image: false,
                         turn: None,
                         review: None,
+                        share: false,
+                        who: Vec::new(),
                     });
                 }
             }
@@ -1400,10 +1425,12 @@ mod tests {
             image: false,
             turn: None,
             review: None,
+            share: false,
+            who: Vec::new(),
         };
         assert_eq!(Status::from_json(&st.to_json()), Some(st.clone()));
         assert!(!st.to_json().contains("topic"), "没有内容简介时不写这一项（和旧版的宿主答的一样）");
-        for k in ["alias", "rename", "image"] {
+        for k in ["alias", "rename", "image", "share", "who"] {
             assert!(!st.to_json().contains(k), "没有的不写：{k}");
         }
         // 内容简介：有才写；读的时候照样清理（旧版、别的程序答的也一样对待）
@@ -1416,6 +1443,11 @@ mod tests {
         assert_eq!(Status::from_json(&a.to_json()), Some(a.clone()));
         let raw = a.to_json().replace("前端 重构", "前端\\n\u{200b}重构");
         assert_eq!(Status::from_json(&raw).map(|s| s.alias), Some("前端 重构".into()));
+        // 共享得了、谁正接着：有才写；不像编号的不要
+        let a = Status { share: true, who: vec!["ab".repeat(16)], ..st.clone() };
+        assert_eq!(Status::from_json(&a.to_json()), Some(a.clone()));
+        let raw = a.to_json().replace(&"ab".repeat(16), "../../x");
+        assert_eq!(Status::from_json(&raw).map(|s| (s.share, s.who)), Some((true, Vec::new())));
         // 并行评审等着定的意见：有才写，读的时候照样清理
         assert!(!st.to_json().contains("review"));
         let r =
@@ -1441,6 +1473,8 @@ mod tests {
             image: false,
             turn: None,
             review: None,
+            share: false,
+            who: Vec::new(),
         };
         assert_eq!(Status::from_json(&st.to_json()).map(|s| s.meta.headless), Some(true));
         // 编号不是 32 个十六进制字符、版本不对：不认
@@ -1495,6 +1529,8 @@ mod tests {
             image: true,
             turn: Some(turn.clone()),
             review: None,
+            share: false,
+            who: Vec::new(),
         };
         assert_eq!(Status::from_json(&st.to_json()), Some(st.clone()));
         let ended = Turn { state: "ended", code: Some(1), ..turn };
@@ -1537,6 +1573,8 @@ mod tests {
             image: true,
             turn: None,
             review: None,
+            share: false,
+            who: Vec::new(),
         };
         let reply = frame(STATUS, st.to_json().as_bytes());
         let server = std::thread::spawn(move || {

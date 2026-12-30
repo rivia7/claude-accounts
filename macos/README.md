@@ -76,8 +76,8 @@ bash macos/build.sh --debug --out "$PWD/macos/build/debug/cca.app"
 CCA_GUI_FIXTURES="$PWD/macos/Tests/Fixtures" CCA_GUI_SNAPSHOT=/tmp/shots macos/build/debug/cca.app/Contents/MacOS/cca
 ```
 
-只有调试版（`-D DEBUG`，`Snapshot.swift`）有：演示模式下依次切到几个场景（claude、claude-loggedout、claude-api、routing、routing-relay（同一页下面的「代理中转」：窗口高一些，测过延迟、正在填优选 IP；窗口高不过屏幕，另截一张滚到底的 routing-relay-more；带着下面 agy 的两个变量截的是两个 Team 共用着节点的）、codex、agy（要带 `CCA_GUI_FIXTURE_HELLO=hello_agy.json CCA_GUI_FIXTURE_STATE=state_agy.json`；Gemini 的账号页有好几屏，一屏一屏地截：agy-more、agy-more2…，「模型检测」「实际模型」在里面）、empty、office、office-compact（紧凑的总览；截完改回卡片）、client-updates、stats（用量统计页）、cost / cost-wide / cost-day / cost-me / cost-device / cost-orphan-device（折合金额页：所有设备按周、宽窗口 1680×1000、按日、本机、另一台设备按日、只有认不出账号的用量的那台设备）、cost-sessions（「会话与评审」页的「用量」：按工具分组，展开第二个会话）、cost-sessions-usd（同一页按金额排；截完改回按时间）、review-map / review-map-guide（同一页的「评审导图」，顶上的「并行评审怎么用」收着、展开着；截完改回「用量」、没点过）、account-cost / account-cost-day / account-cost-me / account-cost-device / account-cost-empty / account-cost-codex（账号页的「折合金额」：按周、按日、本机、很久没同步上来的另一台设备、还没有记录、ChatGPT 账号）、account-browser / account-browser-chrome / account-browser-differs（账号页的「浏览器」一节：启用了独立浏览器、没启用（用着 Google Chrome）、和 Team 的配置不一样；各另截一张滚到底的 …-more）、browsers（共享与同步页的「浏览器」：所有账号的）、risk / safeguard / cemetery / cemetery-ultra / cemetery-source（账号风控页的「风险检测」「SafeGuard」「Claude 墓碑」，后面两个是只看 Ultra 的、夜景上指着一块碑，和按来源对比的；墓碑的几个往下一屏一屏另截 …-more、…-more2）、remote / remote-terminal / remote-terminal-view / remote-tabs-list / remote-tabs-many / remote-tabs-many-first / remote-terminal-full / remote-terminal-full-ended / remote-review / remote-review-full / remote-off（远程会话页：列表（评审有意见等着定的 Codex 会话底下那一排也在里面）、接入一个、再接入一个只看的、两个接着时回到列表、开着十几个一排放不下、换到第一个、全屏显示一个（窗口不进系统的全屏）、全屏时断开了、接入评审有意见等着定的那个（终端上面的「交给 ChatGPT」「不交」）、再全屏（浮着的那一排））、sharing（共享与同步页的「Team」）、teams（同一页，管理员的 Team 展开着；下半页的登录密码、登录用的 iPhone 看滚到底的 teams-more）、account-ios（账号页的「iOS 登录」，看滚到底的 account-ios-more）、pinned（有置顶账号的总览和侧栏），
-再加上提问会话每一页的 flow-*（`flow` 是全部，也能只写一个，像安装引导、输激活码的 `flow-browser-setup,flow-team-activate`；在 iOS 设备上登录的 flow-ios* 截它自己的窗口，`flow-ios-main` 是登录着时的账号页、总览、菜单栏面板 flow-ios-account / flow-ios-office / flow-ios-menubar）、菜单栏面板 menubar、设置窗口 settings（外观、终端、折合金额那一节的开关和「Codex 自动审查的等效模型」、模型检测的阈值、会话限制、并行评审……；比窗口高、要滚着看的那一截另截一张滚到底的 settings-more；中间的「并行评审」「会话限制」「账号风控」三节各另截一张 settings-review、settings-limits、settings-risk，也能单独截；第一张和评审导图顶上「评审设置…」弹出来的一样）、显示细节时的 details（账号页、分流页、折合金额）、直接改别名的 rename、在配对过的另一台机器上新建会话的弹层 remote-launch、改远程启动的模板的弹层 remote-template、卡片教程每一步的 tutorial、每个版本“更新了什么”的 whatsnew、
+只有调试版（`-D DEBUG`，`Snapshot.swift`）有：演示模式下依次切到几个场景（claude、claude-loggedout、claude-api、routing、routing-relay（同一页下面的「代理中转」：窗口高一些，测过延迟、正在填优选 IP；窗口高不过屏幕，另截一张滚到底的 routing-relay-more；带着下面 agy 的两个变量截的是两个 Team 共用着节点的）、codex、agy（要带 `CCA_GUI_FIXTURE_HELLO=hello_agy.json CCA_GUI_FIXTURE_STATE=state_agy.json`；Gemini 的账号页有好几屏，一屏一屏地截：agy-more、agy-more2…，「模型检测」「实际模型」在里面）、empty、office、office-compact（紧凑的总览；截完改回卡片）、client-updates、stats（用量统计页）、cost / cost-wide / cost-day / cost-me / cost-device / cost-orphan-device（折合金额页：所有设备按周、宽窗口 1680×1000、按日、本机、另一台设备按日、只有认不出账号的用量的那台设备）、cost-sessions（「会话与评审」页的「用量」：按工具分组，展开第二个会话）、cost-sessions-usd（同一页按金额排；截完改回按时间）、review-map / review-map-guide（同一页的「评审导图」，顶上的「并行评审怎么用」收着、展开着；截完改回「用量」、没点过）、account-cost / account-cost-day / account-cost-me / account-cost-device / account-cost-empty / account-cost-codex（账号页的「折合金额」：按周、按日、本机、很久没同步上来的另一台设备、还没有记录、ChatGPT 账号）、account-browser / account-browser-chrome / account-browser-differs（账号页的「浏览器」一节：启用了独立浏览器、没启用（用着 Google Chrome）、和 Team 的配置不一样；各另截一张滚到底的 …-more）、browsers（共享与同步页的「浏览器」：所有账号的）、risk / safeguard / cemetery / cemetery-ultra / cemetery-source（账号风控页的「风险检测」「SafeGuard」「Claude 墓碑」，后面两个是只看 Ultra 的、夜景上指着一块碑，和按来源对比的；墓碑的几个往下一屏一屏另截 …-more、…-more2）、remote / remote-terminal / remote-terminal-view / remote-tabs-list / remote-tabs-many / remote-tabs-many-first / remote-terminal-full / remote-terminal-full-ended / remote-review / remote-review-full / remote-shared / remote-off（远程会话页：列表（评审有意见等着定的 Codex 会话底下那一排、正共享着的会话底下那一行也在里面；别人共享给这台 Mac 的在最下面，看滚到底的 remote-more）、接入一个、再接入一个只看的、两个接着时回到列表、开着十几个一排放不下、换到第一个、全屏显示一个（窗口不进系统的全屏）、全屏时断开了、接入评审有意见等着定的那个（终端上面的「交给 ChatGPT」「不交」）、再全屏（浮着的那一排）、接入正共享着的那个（终端上面那一行））、sharing（共享与同步页的「Team」）、teams（同一页，管理员的 Team 展开着；下半页的登录密码、登录用的 iPhone 看滚到底的 teams-more）、account-ios（账号页的「iOS 登录」，看滚到底的 account-ios-more）、pinned（有置顶账号的总览和侧栏），
+再加上提问会话每一页的 flow-*（`flow` 是全部，也能只写一个，像安装引导、输激活码的 `flow-browser-setup,flow-team-activate`；在 iOS 设备上登录的 flow-ios* 截它自己的窗口，`flow-ios-main` 是登录着时的账号页、总览、菜单栏面板 flow-ios-account / flow-ios-office / flow-ios-menubar）、菜单栏面板 menubar、设置窗口 settings（外观、终端、折合金额那一节的开关和「Codex 自动审查的等效模型」、模型检测的阈值、会话限制、并行评审……；比窗口高、要滚着看的那一截另截一张滚到底的 settings-more；中间的「并行评审」「会话限制」「账号风控」三节各另截一张 settings-review、settings-limits、settings-risk，也能单独截；第一张和评审导图顶上「评审设置…」弹出来的一样）、显示细节时的 details（账号页、分流页、折合金额）、直接改别名的 rename、在配对过的另一台机器上新建会话的弹层 remote-launch、改远程启动的模板的弹层 remote-template、共享会话的弹层 remote-share（另有选了「Team 外面的人」的 remote-share-outside、开好了链接的 remote-share-link）、卡片教程每一步的 tutorial、每个版本“更新了什么”的 whatsnew、
 检查更新找到新版本时顶上的提示条 update、系统「增强对比度」外观下的 contrast（claude、routing、office、remote-tabs-many，`名字-contrast-light|dark`）、浮着的提示 toast（账号页上的两种 toast、toast-warning，远程终端接着时浮在终端上的 toast-terminal）、插画画廊 gallery：每种状态 × 几种档位，不依赖演示数据，调插画用；office 是总览页），每个截浅色、深色两张 PNG 后退出。截图时窗口不在前台，插画是静止的那一帧。`CCA_GUI_SNAPSHOT_SCENES=claude,routing` 只截这几个，
 `CCA_GUI_SNAPSHOT_SIZE=1080x1240` 换窗口大小（看整页、看最小的 860 宽、`1900x1080` 看全屏时的两栏）。只截自己的窗口（`SCShareableContent.currentProcess`），
 不要“屏幕录制”权限；窗口放在别的窗口后面、不抢焦点，所以截出来是窗口不在前台时的样子（主按钮是灰的）。菜单栏面板是近似的
@@ -222,13 +222,14 @@ README 的图（`docs/images/`）：侧栏停在 260 点宽（一排放得下三
 ```
 Sources/CcaKit/        只用 Foundation / Observation / CoreServices（可测试）
   Protocol/            PROTOCOL 的模型：hello / state / live / usage / check / health / 重置额度（Reset）/ 检查更新（Update）/ 设备（Devices）/ 折合金额（Cost）/
-                       远程会话（Remote）/ 事件；
+                       远程会话（Remote）/ 会话共享（RemoteShare）/ 事件；
                        容错解码（Decoding.swift）；样例（Sample.swift）
   Process/             CcaProcess（posix_spawn）、CcaLocator、CcaEnvironment、Transport（进程 / 演示数据）、CcaClient（重跑流程、闸门）、
                        TerminalHandoff（.command 文件、shellQuote）、PtyProcess（界面里的终端：伪终端上的 cca remote attach）
   Model/               AppModel（整个 App 的状态）、Scheduler（看得见才跑的定时器）、CcaWatcher（FSEvents）、CoreHost（内置代理的内核）、
                        Texts（文字、颜色档、补救、标记）、Diagnosis（一个账号的问题，按要紧程度排好）、Employee（总览里一个账号的状态、点名）、
                        WhatsNew（每个版本更新了什么、版本号的先后）、APIKey（API key 的明文只在这里：KeyReveal、机密剪贴板）、
+                       RemoteShareDraft / ShareTexts（「共享…」弹层里挑了什么、做到哪；会话共享的字）、
                        CostView / CostTexts（折合金额的图怎么排：纵轴的刻度、横轴的范围、写哪些日期；金额、token 数和提示的文字）、
                        RemoteTerminal（界面里开着的一个终端：什么时候起进程、字节进出、断开）、TrackpadScroll（触控板上下滑：一次滑动的几个阶段、
                        本地的回滚翻到哪一行画一帧）
@@ -236,7 +237,7 @@ Sources/CcaApp/        SwiftUI + AppKit：入口和生命周期（CcaApp）、�
                        套餐徽章、Team 的身份牌（PlanBadge）、账号页（AccountDetail：页头；
                        UsageCard：用量；WeeklyUsage：每周用量的图（一排竖着的用量条）；CostSection：折合金额的一节和柱状图（CostBarChart）；SlotChart：按时间排的柱状图的骨架（每周用量、折合金额共用）和纵轴那一栏（AxisColumn）；APIKeySection：API key 那一行和第三方 API 账号的一节；RouteSection：线路与出口检测；DevicesSection：连着哪些设备）、用量统计（UsageStatsPage）、折合金额（CostStats）、分流页和分流图（RoutingPage；下面的代理中转是 RelaySection，docs/dev/relay.md）、菜单栏（MenuBarContent）、对话框和弹层（Prompter）、提问会话的一页页（FlowSheet）、在 iOS 设备上登录的窗口（PhoneLoginWindow；手机的画面是 IOSRemoteView）、
                        可见性（Visibility）、颜色和小部件（Format）、玻璃和内容层的组件、版心和两栏（Glass）、新手引导（Guide）、外观和设置窗口（Appearance）、调试版的截图模式（Snapshot）和触控板上下滑的端到端（ScrollCheck）、
-                       远程会话（RemoteSessionsPage：列表、已配对的机器、接入会话时的终端；TerminalSurface：SwiftTerm 的视图，App 里只有它 import SwiftTerm；
+                       远程会话（RemoteSessionsPage：列表、已配对的机器、接入会话时的终端；RemoteShareViews：会话共享的弹层和那一行；TerminalSurface：SwiftTerm 的视图，App 里只有它 import SwiftTerm；
                        触控板上下滑用和 iOS App 共用的 ios/CcaRemoteKit 的 Scroll.swift、ios/App/Terminal/ScrollVeil.swift、拖动的帧率和统计
                        ios/App/Terminal/DragPace.swift，同步输出攒齐一帧再交的 ios/App/Terminal/SyncFrames.swift 也是共用的，build.sh 编进来）、
                        账号风控（RiskPage、SafeguardPage、CemeteryPage）。ios/App/Views/ 里还有几份也和 iOS App 共用：「Claude 墓碑」的夜景（CemeteryScene、CemeteryArt、CemeteryCard）、
@@ -292,7 +293,7 @@ tools/make-icon/       画图标（字形取 Sources/CcaApp/LogoGlyph.swift）
   「可以接入的会话」按机器分组（这台 Mac 在前），一行一个：状态点、哪个工具哪个账号，下面是内容简介（会话的标题，有才有），再是文件夹、开了多久，右边「接入」（右键可以只看；那台机器
   只让看时是「只看」），接不上的说原因；同一台机器的会话能拖着排先后（右键「上移」「下移」也行；记在 App 的设置里，新起的接在后面）；结束得了的会话（这台 Mac 上的，别的机器上 `can_end`、接得上的）那几行另有「结束…」（等于关掉它的终端；cca 先发同意事件，照它给的话问一句；
   要 `hello.remote_end`）；「已配对的机器」每行能改它对这台 Mac 的会话能做什么（查看和操作 / 只看 / 禁止接入）、取消配对（先问一句），
-  标题上「显示配对码…」「输入配对码…」是提问会话。接入以后整页换成一块终端（`cca remote attach` 跑在 App 开的伪终端上，SwiftTerm 画；底色始终是黑的，不跟浅色、深色；铺到这一栏的左、右、下三边，不画圆角、不留白边，全屏时也是这个样子），
+  标题上「显示配对码…」「输入配对码…」（cca 有 `hello.remote_share` 时叫「输入配对码或共享链接…」，没加入 Team 也能用）是提问会话。接入以后整页换成一块终端（`cca remote attach` 跑在 App 开的伪终端上，SwiftTerm 画；底色始终是黑的，不跟浅色、深色；铺到这一栏的左、右、下三边，不画圆角、不留白边，全屏时也是这个样子），
   上面一行说是哪个会话（下面一小行是哪台机器、哪个 Team、文件夹和内容简介，三种工具一样）、右边「全屏」「断开」（断开并关掉这一个）；「全屏」（显示菜单里「全屏显示远程会话」，⌘⏎）收起侧栏、页顶那一排和提示条，
   主窗口进系统的全屏、终端铺满（会话照全屏的终端排：PROTOCOL 9.3「全屏」），会话名写在窗口标题里，再按 ⌘⏎、工具栏的「退出全屏」退出（docs/dev/remote.md「界面 App」）。可以同时接着几个会话（最多 100 个）：开着终端时页顶多出一排，「会话列表」和每个终端
   各一格（终端那一格只写账号的短名字，名字一样的几个才补上分得开它们的那一项；内容简介、程序、文件夹在鼠标停上去的说明里），点哪个显示哪个（显示菜单里「下一个 / 上一个远程会话」，⇧⌘] / ⇧⌘[），别的照样接着；放不下时终端那几格横着滚（被挡住的一头淡出去，正显示的那一格总在
@@ -307,6 +308,9 @@ tools/make-icon/       画图标（字形取 Sources/CcaApp/LogoGlyph.swift）
   打开时 cca 先发同意事件），有允许的设备时那一节说一句启动器在不在跑。模板不定时查：这一页打开时、「刷新」、改过以后，列表里说的个数对不上时再查。
   反过来，配对过的另一台机器允许这台 Mac 远程启动时（cca 有 `hello.remote_launch_machines`，PROTOCOL 9.5），「可以接入的会话」里那台机器自成一组
   （没有会话也有），标题旁边「新建会话…」：弹层（`RemoteLaunchSheet`）里挑那台机器上的模板、用那台机器上的哪个账号（那台机器的 cca 3.7.10 起才挑）、要不要打开并行评审（`ReviewToggle`：那台机器上选好了由谁评审才有）、写一句开场白，起好了马上在这一页接入；没成的原因写在弹层里。
+  cca 有 `hello.remote_share` 时还有「会话共享」（PROTOCOL 9.7，docs/dev/remote.md「会话共享」）：`can_share` 是 true 的会话那一行、接着它的终端上面有「共享…」，弹层（`RemoteShareSheet`，挑了什么、做到哪在 `RemoteShareDraft` 里）上面选
+  「Team 里的设备」（勾几台、只能看还是能操作、多久）还是「Team 外面的人」（只选多久，「生成链接…」得到二维码和链接：总是只能看、只能一台设备打开），下面是正在共享给谁，各自能停。让对方操作、开链接时 cca 先发同意事件；做完了、没成都写在弹层里，弹层不关。
+  正共享着的会话底下多一行（`RemoteShareStrip`：给了谁、能做什么、谁正在看，「停止共享」停掉这个会话的全部）。别人共享给这台 Mac 的不按机器分，都在最后一组「共享给你的」，那一行说是哪台机器的、到什么时候，有「不再显示」。链接只在内存里，复制的 60 秒后清掉。
 - **共享与同步**（`SharingPage`）的「Team」（`TeamsCard`，PROTOCOL 4.14；hello 有 App 认识的 `team` 时才有，`AppModel.teamAvailable`）：
   这台设备在的 Team 一个一张卡片（`TeamBlock`，和客户端更新页一个客户端一张一样：标题是身份牌和名字，右边是管它的操作；下面是状态、给了这台设备几个账号、浏览器服务），最后一张「加入或新建 Team」
   （「粘贴邀请链接…」「新建 Team…」）；管所有 Team 的「同步配置」「恢复默认别名…」在页标题右边（窗口窄时排到下面一行）。管理员的 Team 还没接上服务器时「部署到我的服务器…」，

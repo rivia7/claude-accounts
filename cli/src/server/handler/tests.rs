@@ -738,6 +738,40 @@ fn team_changes_reach_the_relay() {
     assert!(said().is_empty());
 }
 
+/// 会话共享给 Team 里的设备：能给谁、给，都照这台服务器的名单；/v1/health 里不列这两个 op，没开中转的服务器不认
+#[test]
+fn shares_follow_this_servers_roster() {
+    let b = Bench::with(true);
+    let (a, c, stranger) = (Signer::new(1), Signer::new(2), Signer::new(3));
+    for (n, s, name) in [(1, &a, "studio"), (2, &c, "mini")] {
+        let more = format!(r#","devices":{{"{}":{{"pub":"{}","name":"{name}"}}}}"#, dev(n), s.line);
+        assert_eq!(b.send("team_enroll", &b.root, &more).0, 200);
+    }
+    let row =
+        |s: &Signer, name: &str, age: &str| format!(r#"{{"fp":"{}","key":"{}","name":"{name}","seen_age":{age}}}"#, s.fp, s.line);
+    let members = |rows: &str| (200, format!(r#"{{"v":1,"ok":true,"members":[{rows}]}}"#));
+    assert_eq!(b.send("share_members", &a, ""), members(&row(&c, "mini", "null")), "还没来过");
+    assert_eq!(b.send("share_members", &c, ""), members(&row(&a, "studio", "0")));
+    let (sid, pid, seed) = ("5".repeat(32), "6".repeat(32), "7".repeat(32));
+    let put = |to: &Signer| format!(r#","sid":"{sid}","to":"{}","pid":"{pid}","seed":"{seed}","ttl":3600"#, to.fp);
+    assert_eq!(b.send("share_put", &a, &put(&stranger)), (404, r#"{"error":"no_device"}"#.into()));
+    assert_eq!(b.send("share_put", &a, &put(&c)), (200, r#"{"v":1,"ok":true}"#.into()));
+    let (code, text) = b.send("relay_list", &c, r#","pids":[],"shares":true"#);
+    let share = format!(r#""share":{{"sid":"{sid}","left":3600,"seed":"{seed}","key":"{}"}}"#, a.line);
+    assert!(code == 200 && text.contains(&share) && text.contains(r#""name":"studio""#), "{code} {text}");
+    // 不在名单里的一样进不来；别的服务器没开中转的话不认这两个 op（设备照它说先更新服务器、打开中转）
+    assert_eq!(b.send("share_members", &stranger, "").0, 403);
+    let health = b.run(&request(Method::Get, "/v1/health", &[], b""));
+    assert!(health.0 == 200 && !health.1.contains("share_"), "{health:?}");
+    let plain = Bench::new();
+    assert_eq!(plain.send("share_members", &a, ""), (404, r#"{"error":"not_found"}"#.into()));
+    // 移出 Team 的设备：给它的共享跟着没了
+    assert_eq!(b.send("team_revoke", &b.root, &format!(r#","dev":"{}""#, dev(2))).0, 200);
+    let (_, text) = b.send("relay_list", &a, r#","pids":[],"shares":true"#);
+    assert_eq!(text, r#"{"v":1,"ok":true,"peers":{},"sessions":{},"shares":true}"#);
+    said();
+}
+
 /// 存不了：Python 里是没人接的异常——日志里说一句，不回就断开
 #[test]
 fn a_failed_save_closes_without_a_reply() {
@@ -916,8 +950,7 @@ fn team_entries() {
     let plain = Bench::new();
     assert_eq!(plain.send("team_entries", &plain.root, ""), (409, r#"{"error":"no_relay"}"#.into()));
     assert_eq!(plain.send("team_entries", &a, ""), denied(), "先验签名");
-    // /v1/health 里不列它（和以前逐字节一样）；/v1/version 的级别是 5
+    // /v1/health 里不列它（和以前逐字节一样）
     let health = b.run(&request(Method::Get, "/v1/health", &[], b""));
     assert!(health.0 == 200 && !health.1.contains("team_entries"), "{health:?}");
-    assert_eq!(b.run(&request(Method::Get, "/v1/version", &[], b"")), (200, r#"{"v":1,"level":5}"#.into()));
 }

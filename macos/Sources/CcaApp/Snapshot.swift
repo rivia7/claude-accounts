@@ -325,6 +325,12 @@ enum Snapshot {
             Scene(name: "remote-review-full") { m in
                 m.setRemoteFullScreen(true)
             },
+            // 接着一个正共享着的会话（演示数据里这台 Mac 上的领队）：终端上面多一行共享给了谁。会话那一行底下的在 remote 场景里
+            Scene(name: "remote-shared") { m in
+                m.closeAllRemoteTerminals()
+                m.selection = .remoteSessions
+                if let s = m.remote.doc?.sessions.first(where: { !$0.shares.isEmpty && $0.attachable }) { m.attachRemote(s, readOnly: false) }
+            },
             Scene(name: "remote-off") { m in
                 m.closeAllRemoteTerminals()
                 m.selection = .office
@@ -385,11 +391,11 @@ enum Snapshot {
                 NSApp.appearance = NSAppearance(named: name)
                 try? await Task.sleep(nanoseconds: 900_000_000)
                 await capture(window, to: dir.appendingPathComponent("\(scene.name)-\(label).png"))
-                // 代理中转在分流页最下面，「浏览器」「iOS 登录」在账号页最下面，管理员的「登录用的 iPhone」在共享页的下半页，窗口又高不过屏幕（再高系统会
-                // 压回来）：再截一张滚到底的（…-more），截完滚回顶上。「Claude 墓碑」有好几屏，一屏一屏地截（…-more、…-more2）；Gemini 的账号页也是
+                // 代理中转在分流页最下面，「浏览器」「iOS 登录」在账号页最下面，管理员的「登录用的 iPhone」在共享页的下半页，别人共享给你的会话、配对过的机器
+                // 在远程会话页的下半页，窗口又高不过屏幕（再高系统会压回来）：再截一张滚到底的（…-more），截完滚回顶上。「Claude 墓碑」有好几屏，一屏一屏地截（…-more、…-more2）；Gemini 的账号页也是
                 // （「模型检测」「实际模型」在中间）
                 let pages = scene.name.hasPrefix("cemetery") || (scene.name == "agy" && model.visibleTools.contains(.agy))
-                if pages || ["routing-relay", "account-ios", "teams"].contains(scene.name) || scene.name.hasPrefix("account-browser"), let scroll = tallestScroll(in: window.contentView), let doc = scroll.documentView {
+                if pages || ["routing-relay", "account-ios", "teams", "remote"].contains(scene.name) || scene.name.hasPrefix("account-browser"), let scroll = tallestScroll(in: window.contentView), let doc = scroll.documentView {
                     let step = scroll.contentView.bounds.height - 200, far = doc.frame.height - scroll.contentView.bounds.height, start = scroll.contentView.bounds.origin
                     let stops = (pages ? Array(stride(from: step, to: far, by: step)) : []) + [far]
                     for (i, y) in stops.enumerated() {
@@ -461,6 +467,38 @@ enum Snapshot {
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                     if let sheet = window.attachedSheet {
                         await capture(sheet, to: dir.appendingPathComponent("remote-launch-\(label).png"))
+                    }
+                }
+                model.dismissSheet()
+                try? await Task.sleep(nanoseconds: 600_000_000)
+            }
+        }
+        // 会话共享（PROTOCOL 9.7）：「共享…」弹层。给 Team 里的设备（挑了一台、能操作），给 Team 外面的人（还没开链接、开好了）
+        if only.isEmpty || only.contains("remote-share") {
+            model.selection = .remoteSessions
+            if model.remote.doc == nil { model.refreshRemote(manual: true) }
+            for _ in 0..<30 where model.remote.doc == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+            if let s = model.remote.doc?.sessions.first(where: { model.canShareRemote($0) }) {
+                model.openRemoteShare(s)
+                if case .remoteShare(let d)? = model.sheet {
+                    for _ in 0..<30 where d.members == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+                    for step in ["remote-share", "remote-share-outside", "remote-share-link"] {
+                        switch step {
+                        case "remote-share":
+                            if let m = d.members?.dropFirst().first { d.choose(m, true) }
+                            d.control = true
+                        case "remote-share-outside": d.outside = true
+                        default:
+                            model.makeRemoteShareLink(d)
+                            for _ in 0..<50 where d.link == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+                        }
+                        for (label, appearance) in appearances {
+                            NSApp.appearance = NSAppearance(named: appearance)
+                            try? await Task.sleep(nanoseconds: 1_000_000_000)
+                            if let sheet = window.attachedSheet {
+                                await capture(sheet, to: dir.appendingPathComponent("\(step)-\(label).png"))
+                            }
+                        }
                     }
                 }
                 model.dismissSheet()

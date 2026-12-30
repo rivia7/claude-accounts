@@ -7,6 +7,9 @@ import Security
 protocol Backend: AnyObject {
     var isDemo: Bool { get }
     func peers() -> [Peer]
+    /// 别人只共享给这台手机看的会话（RemoteClient.shares：一个会话一项，不算配对的电脑）
+    func shares() -> [Peer]
+    /// 配对的电脑和它们上面的会话，再是共享来的会话
     func list() async -> [PeerListing]
     func pair(_ invite: PairInvite, progress: @escaping @Sendable (PairStep) -> Void) async throws -> Peer
     @discardableResult func unpair(_ peer: Peer) async -> Bool
@@ -21,6 +24,8 @@ protocol Backend: AnyObject {
     func manage(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ManageResult
     /// 多账号协作的看板、判别器的偏好表（CcaRemoteKit 的 Board.swift，RemoteClient.swarm）：进那台电脑的启动器要、改，它自己答
     func swarm(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> SwarmReply
+    /// 会话共享（CcaRemoteKit 的 Share.swift，RemoteClient.sharing）：请那台电脑共享、停止共享，问它共享给了谁
+    func sharing(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ShareReply
     /// 给会话起别名（CcaRemoteKit 的 RemoteClient.rename：进这个会话，头一帧是 RENAME，等宿主回话）；空的是去掉。只给 SessionInfo.canRename 的会话用
     func rename(peer: Peer, session: RemoteSession, alias: String) async -> RenameResult
     /// 这台手机在这台服务器上的指纹（电脑那头 `cca remote peers` 看得到同一个）
@@ -86,6 +91,7 @@ final class LiveBackend: Backend {
 
     var isDemo: Bool { false }
     func peers() -> [Peer] { client.peers() }
+    func shares() -> [Peer] { client.shares() }
     func list() async -> [PeerListing] { await client.list() }
 
     func pair(_ invite: PairInvite, progress: @escaping @Sendable (PairStep) -> Void) async throws -> Peer {
@@ -110,6 +116,10 @@ final class LiveBackend: Backend {
 
     func swarm(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> SwarmReply {
         await client.swarm(peer, launcher: launcher.sid, op: op)
+    }
+
+    func sharing(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ShareReply {
+        await client.sharing(peer, launcher: launcher.sid, op: op)
     }
 
     func rename(peer: Peer, session: RemoteSession, alias: String) async -> RenameResult {

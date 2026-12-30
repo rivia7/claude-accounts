@@ -274,9 +274,9 @@ final class TerminalSurface {
     }
 
     /// 会话里的程序要往剪贴板放东西（OSC 52）：只在 App 在前台、键盘焦点在这块终端上时放（不然那台机器上的任何输出都能在背后
-    /// 把这台手机的剪贴板换掉）。读剪贴板不给
+    /// 把这台手机的剪贴板换掉）。只看的（别人共享来的都是）不放。读剪贴板不给
     fileprivate func copied(_ content: Data) {
-        guard UIApplication.shared.applicationState == .active, view.isFirstResponder else { return }
+        guard !view.readOnly, UIApplication.shared.applicationState == .active, view.isFirstResponder else { return }
         guard !content.isEmpty, content.count <= 1 << 20, let s = String(data: content, encoding: .utf8) else { return }
         UIPasteboard.general.string = s
     }

@@ -244,7 +244,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
 ## 远程管理（`cca remote allow 手机的名字 manage on|off`）
 
 手机（iOS 上的 cca App）让这台机器做 Mac 上的 cca App 做的那几样：马上查一次用量、马上统计折合金额、开关远程会话、开关状态栏里的本次金额（2026-11-30 起，和这个功能同一次做）、开关账号的时区跟出口（3.9.3 起，isolation.md「时区跟出口」）、改账号的别名、恢复默认别名（一个账号、所有账号一起：3.8.6 起，2026-11-30 维护者要的、和 Mac App 同一次做）、排账号的先后、
-重置 ChatGPT 账号的额度、检测模型（新加的，fingerprint.md：和这个功能同一次做）、改模型检测的阈值（3.9.20 起，fingerprint.md「阈值」：和阈值同一次做）、改会话限制（4.0.22 起，usage.md「命令行会话登记」：和能调同一次做）、备份和恢复账号浏览器的资料（4.0.27 起，browser.md：和这个功能同一次做）、换账号浏览器的配置、给它指定机型和系统、开关自动更新内核（4.1.0 起，browser.md「配置的同步」「指定机型和系统」「内核的自动更新」：都和功能同一次做）、一键备份所有账号的浏览器、开关和云端的自动同步（4.1.1 起，browser.md「一键备份」「自动同步」：和功能同一次做）、全部同步（4.1.2 起，browser.md「备份和同步分开」：和功能同一次做）、立即同步一个账号的（4.1.12 起，同上）、换并行评审的账号、模型、思考强度、快速模式（新加的，review.md：都和功能同一次做）、换代理中转、换优先用哪个 Team 的中转、给走 Cloudflare 的中转测速和改优选 IP、测延迟（新加的，relay.md：和这个功能同一次做）。
+重置 ChatGPT 账号的额度、检测模型（新加的，fingerprint.md：和这个功能同一次做）、改模型检测的阈值（3.9.20 起，fingerprint.md「阈值」：和阈值同一次做）、改会话限制（4.0.22 起，usage.md「命令行会话登记」：和能调同一次做）、备份和恢复账号浏览器的资料（4.0.27 起，browser.md：和这个功能同一次做）、换账号浏览器的配置、给它指定机型和系统、开关自动更新内核（4.1.0 起，browser.md「配置的同步」「指定机型和系统」「内核的自动更新」：都和功能同一次做）、一键备份所有账号的浏览器、开关和云端的自动同步（4.1.1 起，browser.md「一键备份」「自动同步」：和功能同一次做）、全部同步（4.1.2 起，browser.md「备份和同步分开」：和功能同一次做）、立即同步一个账号的（4.1.12 起，同上）、换并行评审的账号、模型、思考强度、快速模式（新加的，review.md：都和功能同一次做）、换代理中转、换优先用哪个 Team 的中转、给走 Cloudflare 的中转测速和改优选 IP、测延迟（新加的，relay.md：和这个功能同一次做）、共享会话和停止共享（新加的，remote.md「会话共享」：和这个功能同一次做）。
 2026-11-28 维护者让做（「这几项继续做」，对着 ios.md「还没补的」里的〔操作〕：先是查用量、统计折合金额、开关远程会话，再往后是重置额度、改别名、排序）；
 下面的做法是 Claude 提的，维护者还没看过。辅助程序、cca、Mac 上的 App 这一半有测试（下面「测试」），手机那一半（iOS 上的 App：哪里有这几个按钮、等回话、重置额度前在手机上问）见 ios.md「远程管理」。
 
@@ -255,7 +255,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
 - 启动器在这台机器上运行 Mac 上的 App 用的同一条 cca 命令：`cca [codex|agy] usage 账号… --json`、`cca cost sync --now --json`、`cca remote on|off`、`cca cost line on|off`、`cca cost review 模型`、`cca [codex|agy] tz 账号 on|off`（API 账号回 `unsupported`）、
   `cca [codex|agy] rename 账号 新别名|-`、`cca [codex|agy] rename 账号 --team Team 的编号`、`cca team reset-aliases [Team 的编号] --hub 这台服务器的 Team 的编号`、
   `cca team dropped delete|keep|park 工具:邮箱`（3.9.6 起，`delete` 3.9.18 起：Team 不再给、这台机器本来就有的账号删除、保留，3.9.17 及以前的手机请的是移出账号列表；删除和 `cca rm` 一样要同意 `dropped_delete`：cca 问的那几句交给手机问，手机上同意了带着 `g` 再来，启动器替它带上 `dropped_delete:账号目录名`；工具、邮箱由启动器照账号的编号找，第三方 API 账号回 `no_account`，不是还没定的——Team 又给回来了、在电脑上定过了——cca 说的 `team_no_account` 也转成 `no_account`，手机照它刷新）、
-  `cca [codex|agy] reorder 账号…`、`cca codex reset 账号 --json`、`cca [codex|agy] fingerprint 账号 --json`、`cca [codex|agy] fingerprint threshold 百分比`、`cca [codex|agy] browser backup 账号`、`cca [codex|agy] browser restore 账号 备份的编号`、`cca [codex|agy] browser config team|own 账号`、`cca [codex|agy] browser config set 账号 --model 机型 --macos 版本`、`cca [codex|agy] browser kernel auto on|off 账号`、`cca [codex|agy] browser sync on|off 账号`（API 账号回 `unsupported`）、`cca browser sync on|off --all 工具:账号…`、`cca browser backup --all 工具:账号…`、`cca [codex|agy] browser sync now 账号`（4.1.12 起；API 账号回 `unsupported`）、`cca browser sync now --all 工具:账号…`（几个账号一起的：启动器把这台手机看得到的官方账号都写上，一个都没有是 `no_account`）、`cca [codex|agy] reviewer 工具:账号目录名 [--model 模型|default] [--effort 强度|default] [--fast on|off|default]`、`cca [codex|agy] reviewer off`（MANAGE 的 `t` 说是哪种工具的会话；和它同一种工具的账号回 `unsupported`）、`cca relay use 中转|direct`、`cca relay prefer`、`cca relay speedtest 中转`、`cca relay ip 中转 IP…|off`、`cca relay test`（都带 `--team Team 的编号 --local|--router`）。能不能改（Team 锁定的别名、要不要同意）照 cca 自己的规矩，不另写一份
+  `cca [codex|agy] reorder 账号…`、`cca codex reset 账号 --json`、`cca [codex|agy] fingerprint 账号 --json`、`cca [codex|agy] fingerprint threshold 百分比`、`cca [codex|agy] browser backup 账号`、`cca [codex|agy] browser restore 账号 备份的编号`、`cca [codex|agy] browser config team|own 账号`、`cca [codex|agy] browser config set 账号 --model 机型 --macos 版本`、`cca [codex|agy] browser kernel auto on|off 账号`、`cca [codex|agy] browser sync on|off 账号`（API 账号回 `unsupported`）、`cca browser sync on|off --all 工具:账号…`、`cca browser backup --all 工具:账号…`、`cca [codex|agy] browser sync now 账号`（4.1.12 起；API 账号回 `unsupported`）、`cca browser sync now --all 工具:账号…`（几个账号一起的：启动器把这台手机看得到的官方账号都写上，一个都没有是 `no_account`）、`cca [codex|agy] reviewer 工具:账号目录名 [--model 模型|default] [--effort 强度|default] [--fast on|off|default]`、`cca [codex|agy] reviewer off`（MANAGE 的 `t` 说是哪种工具的会话；和它同一种工具的账号回 `unsupported`）、`cca relay use 中转|direct`、`cca relay prefer`、`cca relay speedtest 中转`、`cca relay ip 中转 IP…|off`、`cca relay test`（都带 `--team Team 的编号 --local|--router`）、`cca remote share 会话 设备的编号… --for 多久 [--control]`、`cca remote share 会话 --link --for 多久 --json`、`cca remote unshare 共享的编号`。能不能改（Team 锁定的别名、要不要同意）照 cca 自己的规矩，不另写一份
 - 检测模型一个账号要几分钟，那台机器上别的账号在检测时还要排着队等（fingerprint.md「排队」）：一般先回 `pending`。3.9.20 起它不拿 `manage.lock`（`remote-manage-run --free`），
   这期间别的管理照做，同一个账号再请一次由 cca 回 `fp_busy`（3.9.19 拿着，别的管理回 `running`）；结论随做完放的那一轮账号的状态（`fp`）
   到手机，一个都没检测成时 cca 的 `fail` 事件（`not_logged_in`、`port_closed`……）照下面的 `answer` 回给手机。手机只在账号的状态里有 `fp_can`（能远程管理、装了这个工具）时给这个按钮
@@ -272,6 +272,10 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
 - 代理中转（relay.md「四端」）：手机说哪一边（`w`：`router`、`local`）、哪个中转（`n`：中转的代号 `relay::id_of`，`direct` 是网络直连），启动器照这个配对的 Team 的配置找回名字，
   没有这个代号的回 `relay_gone`；`relay_prefer` 只说哪一边：优先用的是这个配对的 Team 的，手机不能替别的 Team 选；优选 IP（`ips`）最多 10 个、要像 IP。路由器上要重载 Clash 才生效的（同意项 `router_reload`、`router_restart`）手机替不了：cca 不交互时已经记下，
   启动器回做完了、`text` 是 `RELAY_LATER`（说在电脑上同步），不带着同意再来；别的同意照旧 `host_consent`。测速、测延迟要半分钟上下：启动器等 75 秒（`WAIT_TEST`），手机等 90 秒；一键备份、同步账号的浏览器（一个、所有的；一个几秒，要先换上云端新的一份的长一些）也等这么久
+- 共享会话（remote.md「会话共享」）：手机先请 `share_list`（能共享给 Team 里的哪几台、现在共享给了谁）：只读，启动器自己答（`share_reply`），不起 cca。只动得了走这个配对那台服务器的会话（`share::session_on`，没有是 `no_session`）
+  和它的共享（`given_on`，没有是 `no_share`）；给哪几台、只能看还是能操作、多久都要写清楚，少说一样是 `bad`，不当成默认的。给 Team 外面的 `share_link` 没有「能操作」这一项。
+  让 Team 里的设备能操作、给链接要同意（`remote_share`）：范围启动器自己算（`会话:设备的编号_…:control`、`会话:link`），手机上同意了带 `g` 再来。链接只在这一次的回话里：`remote-manage-run --out` 把那条命令的 stdout 经管道交回来
+  （`written`：只拿已经写了的，不等还开着管道的后台进程），不写进文件、`launch.log`；读不出链接就算没做成。先回 `pending` 就拿不到链接了，所以也等 75 秒。做完了的回话带着现在共享给了谁（`shares`），手机不用再问一次
 - 回给手机的字（cca 说的原因、问的几句）照账号的状态的明文那样去掉邮箱（只留 @ 前面那一截）、地址、端口号（`ops.rs` 的 `tidy`）
 
 怎么做的（`cli/src/cmd/remote/ops.rs`）：
@@ -282,7 +286,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
   （`incoming` 没变）时 `Link::refresh` 也换上新的配对，`served_shape` 变了就重发说明
 - 子进程：`wait_ask` 等头一帧（LAUNCH 或者 MANAGE，20 秒）；MANAGE 交给 `ops::serve`：现读配对表看还让不让（`denied`）、接得太勤（`rate`：`JOIN_GAP`；一分钟起成 4 个会话的上限只管 LAUNCH）、
   `Op::parse`（`bad`）、`plan`（要运行的命令、要带的同意；`no_account`、`unsupported`、`changed`、`alias_no_team`）、`run`；回完 MANAGED 断开
-- `run`：起 `remote-manage-run [--free] 事件文件 '[[命令…]…]' [同意]`（自己一个会话；环境只带 `KEEP_ENV` 加 `CCA_SELF`），等它最多 15 秒（`WAIT`，测试里用 `CCA_MANAGE_WAIT` 改短）：
+- `run`：起 `remote-manage-run [--free] [--out] 事件文件 '[[命令…]…]' [同意]`（自己一个会话；环境只带 `KEEP_ENV` 加 `CCA_SELF`），等它最多 15 秒（`WAIT`，测试里用 `CCA_MANAGE_WAIT` 改短）：
   再久先回 `pending`，命令照样跑完；手机断开了、转接进程不在了也不等
 - `remote-manage-run`：拿着 `~/.cca/remote/manage.lock`（同一时间只做一样；拿不到退出码 75，回 `running`；`--free` 的不拿：检测模型，3.9.20 起，cca 自己排队）一条条运行，每条一个事件文件（`cca usage` 结束时照它记这一次查的结果，
   几条混在一起就记错了），跑完接到总的那一份后面；`CCA_GRANT` 只给这几条命令；做完放一轮账号的状态（`status_kick`：手机照它看结果）。起它的子进程不在了就删掉事件文件，
@@ -301,7 +305,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
 ## 手机、界面 App
 
 - iPhone：会话列表里有启动器的电脑下面多一行「新建会话」，选模板、选账号、开不开并行评审、开场白、起来了马上接进去；见 ios.md「新建会话（远程启动）」
-- iPhone：电脑让这台手机远程管理时，总览、远程会话两页那台电脑一组的「⋯」（刷新用量、统计折合金额、调整顺序、恢复默认别名、开关远程会话、开关状态栏里的本次金额），账号页的改别名、恢复默认别名、刷新用量、重置额度，折合金额的「刷新」，共享与同步页里那台电脑的代理中转；
+- iPhone：电脑让这台手机远程管理时，总览、远程会话两页那台电脑一组的「⋯」（刷新用量、统计折合金额、调整顺序、恢复默认别名、开关远程会话、开关状态栏里的本次金额），账号页的改别名、恢复默认别名、刷新用量、重置额度，折合金额的「刷新」，共享与同步页里那台电脑的代理中转，会话的「共享…」；
   只让远程管理的启动器（说明里 `launch` 是 false）不放「新建会话」；见 ios.md「远程管理」
 - Mac 的界面 App：「远程会话」页最下面一节管模板（新建、改、删；参数是一行字：cca 给 `args_line`、存的时候 `--args-line` 原样交给 cca 拆，App 不自己拆），手机那一行有「允许远程启动」开关（先弹同意；
   cca 有 `hello.remote_launch_machines` 时电脑那一行也有）；要 `hello.remote_launch`。用别的机器上的模板起：上面「在别的机器上起」。见 PROTOCOL 9.4、9.5、macos/README.md
@@ -333,6 +337,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
   带 `s` 再来时的同意、过时的 `s` 是 `changed`、别的配对算的编号是 `alias_no_team`、做完了的 `text`）；`unsupported`、`no_account`、`changed`、`bad`、`rate`（被拒的不运行命令）；跑得久的先回 `pending`、跑着的时候别的是 `running`、跑完事件文件删掉；`launch.log`；
   只让远程管理的手机起会话是 `denied`、关掉远程管理以后说明里没有 `m`、MANAGE 是 `denied`；改成只看两样都关、启动器退出；代理中转（Team 还没定时 `relay_gone`；定了以后换中转、
   路由器那一份改优选 IP、改成优先用这个 Team 的只记下、回 `RELAY_LATER`，测速没测成照 cca 说的原因、去掉地址，测延迟的那句；运行的命令带着 `--team`、哪一边，没有带着 `router_reload` 再来）。单元：`ops.rs` 的 `asks`、`answers`、`events_and_texts`
+- 共享会话的四样：`tests/remote_share.rs` 的 `from_a_phone`（真的服务器、真的启动器、真的 cca：先问再带同意、链接只在回话里、没有的会话、走别的 Team 的服务器的共享动不了、关掉远程管理以后什么都做不了），手机那一头是 `kit/phone.rs` 的 `a_phone_shares_a_session`；单元：`ops.rs` 的 `share_asks`、`share_answers`、`what_a_finished_command_wrote`
 - `tests/remote_host.rs` 的 `headless_sessions`：无头的宿主（参数不对、接入、没人接入时留多久、多久结束）
 - `tests/ios_kit.rs`：`against_the_spec` 的 `launch`（启动器的说明解开、清理——能挑的账号也是，旧版的说明没有 `accounts`——，拼 LAUNCH（带 `a`）、读 LAUNCHED，和 `kit::spec` 对）；`a_phone_launches_a_session`：ccaguest
   对着真的启动器列模板和能挑的账号、挑 alice 起会话、`--fresh` 接进去（起的会话在 127.0.0.1 上开局域网直连的端口：直接连上，说 `direct`）；`a_phone_manages_the_host`：ccaguest 对着真的启动器远程管理（假的 cca 是 `MANAGE_CCA`）：只让远程管理的说明

@@ -28,7 +28,7 @@ paths:
 帧、配对、网页端别的成对修改在 `remote.md`。
 
 - 帧（五份实现里有四份用到：辅助程序、`tests/kit/relay.rs`、CcaRemoteKit、`android/kit`；网页端不发）：`local.rs` 的 `RENAME` 0x0c、`IMAGE` 0x0d、`PASTED` 0x1c（`PASTE_OK`…`PASTE_SAVE`）、
-  `RENAMED` 0x1d、`IMAGE_MAX`、`IMAGE_CHUNK`、`image_frames` ↔ server/README.md「两头之间的通道」↔ `link.rs` 的 `bridge`（只替能操作的转 RENAME——HELLO 以前也转——和 IMAGE，回 PASTED、RENAMED）↔
+  `RENAMED` 0x1d、`IMAGE_MAX`、`IMAGE_CHUNK`、`image_frames` ↔ server/README.md「两头之间的通道」↔ `link.rs` 的 `bridge`（只替能操作的转 RENAME——HELLO 以前也转——和 IMAGE，回 PASTED、RENAMED；会话共享给的改不了名：`share.md`）↔
   `tests/kit/relay.rs` ↔ CcaRemoteKit `Channel.swift` 的 `Frame`（`imageMax`、`imageChunk`）、`Attachment.pasteImage`、`ImagePaste.reply`、`RenameResult`（`android/kit` 同名的）↔ `ios/Tests/KitTests`、`KitTests.kt` ↔ `tests/kit/phone.rs`；
   宿主 → 转接进程的 `ALIAS` 0x1e、`ALIAS_GAP` 只在这台机器上
 - 会话的说明里的 `alias`、`rename`、`image`（`far.rs` 的 `dir_doc` 写、读）↔ server/README.md「会话的说明」↔ `core.js` 的 `dirOpen`（只读 `alias`）↔ CcaRemoteKit、`android/kit` 的 `SessionInfo`

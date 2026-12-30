@@ -120,7 +120,7 @@ fun RiskPage(model: AppModel, state: AppState, pid: String, tab: AppTab, back: (
 /** 「风险检测」「SafeGuard」「Claude 墓碑」（Mac App「账号风控」页的切换；AppState.riskMode）：那台电脑有的几样 */
 @Composable
 private fun RiskModePicker(modes: List<RiskMode>, shown: RiskMode, onChange: (RiskMode) -> Unit) =
-    SegmentedChoice(modes.map { it to Texts.riskModeName(it) }, shown, "看哪一样", onChange)
+    SegmentedChoice(modes.map { it to Texts.riskModeName(it) }, shown, "看哪一样", onChange = onChange)
 
 /** 「风险检测」：启动前检查的设置，再每种工具一组 */
 private fun LazyListScope.riskItems(model: AppModel, state: AppState, peer: Peer, host: HostStatus, now: Double, tab: AppTab, onConfirmBan: (AccountStatus) -> Unit) {

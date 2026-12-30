@@ -58,23 +58,33 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.PairStep
 import com.cca.remote.kit.Peer
+import com.cca.remote.kit.nowEpoch
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.PairPhase
 import com.cca.remote.model.Toast
 
 /**
  * 和一台电脑配对（iPhone 的 PairSheet）：扫它显示的二维码（里面有服务器的地址、证书的指纹和配对码，扫了就配好），或者粘贴它给的链接。
- * 经链接打开 App（系统相机扫的、在别处点的）时先问一句再配。正在配的时候返回键不关（和 iPhone 一样：点「取消」才停）
+ * 经链接打开 App（系统相机扫的、在别处点的）时先问一句再配。正在配的时候返回键不关（和 iPhone 一样：点「取消」才停）。别人共享一个会话的链接
+ * （PairInvite.share）也走这几步：打开以后只能看那一个会话
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PairScreen(model: AppModel, phase: PairPhase, demo: Boolean) {
     BackHandler { if (phase !is PairPhase.Working) model.cancelPairing() }
+    // 打开的是别人共享会话的链接，不是和电脑配对
+    val sharing = when (phase) {
+        PairPhase.Choosing -> false
+        is PairPhase.Confirm -> phase.invite.share
+        is PairPhase.Working -> phase.invite.share
+        is PairPhase.Done -> phase.peer.share != null
+        is PairPhase.Failed -> phase.invite?.share == true
+    }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             CenterAlignedTopAppBar(
-                title = { PageTitle("和电脑配对", demo, center = true) },
+                title = { PageTitle(if (sharing) Texts.openShareTitle else "和电脑配对", demo, center = true) },
                 navigationIcon = {
                     TextButton(onClick = { model.cancelPairing() }) { Text(if (phase is PairPhase.Done) "完成" else "取消", style = Type.body) }
                 },
@@ -88,7 +98,7 @@ fun PairScreen(model: AppModel, phase: PairPhase, demo: Boolean) {
                 is PairPhase.Confirm -> Confirm(model, phase.invite)
                 is PairPhase.Working -> Working(phase.invite, phase.step)
                 is PairPhase.Done -> Done(model, phase.peer)
-                is PairPhase.Failed -> Failed(model, phase.message)
+                is PairPhase.Failed -> Failed(model, phase.message, sharing)
             }
         }
     }
@@ -186,6 +196,7 @@ private fun Choose(model: AppModel) {
             color = palette.secondary,
             textAlign = TextAlign.Center,
         )
+        Text(Texts.sharedScanHint, style = Type.footnote, color = palette.secondary, textAlign = TextAlign.Center)
     }
 }
 
@@ -201,24 +212,25 @@ private fun Centered(content: @Composable () -> Unit) {
     ) { content() }
 }
 
-/** 经链接打开的：和谁配、经哪台服务器，确认了再配 */
+/** 经链接打开的：和谁配（谁共享的）、经哪台服务器，确认了再配、再打开 */
 @Composable
 private fun Confirm(model: AppModel, invite: PairInvite) {
     Centered {
-        GlyphIcon(Glyph.Computer, tint = palette.secondary, size = 52.dp)
+        GlyphIcon(if (invite.share) Glyph.Eye else Glyph.Computer, tint = palette.secondary, size = 52.dp)
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("和「" + (Texts.nonEmpty(invite.machine) ?: "这台电脑") + "」配对？", style = Type.title3, color = palette.primary, textAlign = TextAlign.Center)
+            val ask = if (invite.share) Texts.openShareAsk(invite.machine) else "和「" + (Texts.nonEmpty(invite.machine) ?: "这台电脑") + "」配对？"
+            Text(ask, style = Type.title3, color = palette.primary, textAlign = TextAlign.Center)
             val line = listOfNotNull("经 " + invite.server.host + " 中转", invite.team?.let { "Team「$it」" }).joinToString(" · ")
             Text(line, style = Type.callout, color = palette.secondary, textAlign = TextAlign.Center)
             Text(
-                "请只扫描你自己电脑上显示的二维码。配对后，这台手机可以查看和操作那台电脑上的会话。",
+                if (invite.share) Texts.openShareNote else "请只扫描你自己电脑上显示的二维码。配对后，这台手机可以查看和操作那台电脑上的会话。",
                 style = Type.footnote,
                 color = palette.secondary,
                 textAlign = TextAlign.Center,
             )
         }
         Spacer(Modifier.height(4.dp))
-        BigButton("配对", onClick = { model.pair(invite) })
+        BigButton(if (invite.share) "打开" else "配对", onClick = { model.pair(invite) })
     }
 }
 
@@ -227,13 +239,13 @@ private fun Working(invite: PairInvite, step: PairStep) {
     Centered {
         CircularProgressIndicator(Modifier.size(36.dp), color = palette.secondary, strokeWidth = 3.dp)
         val text = when (step) {
-            PairStep.Deriving -> "正在生成配对密钥…"
+            PairStep.Deriving -> if (invite.share) "正在生成密钥…" else "正在生成配对密钥…"
             PairStep.Asking -> "正在连接服务器…"
-            PairStep.Confirming -> "等待电脑确认…"
+            PairStep.Confirming -> if (invite.share) "等待对方的电脑确认…" else "等待电脑确认…"
         }
         Text(text, style = Type.headline, color = palette.primary)
         Text(
-            "和「" + (Texts.nonEmpty(invite.machine) ?: "电脑") + "」配对，经 " + invite.server.host + " 中转",
+            if (invite.share) Texts.openShareFrom(invite) else "和「" + (Texts.nonEmpty(invite.machine) ?: "电脑") + "」配对，经 " + invite.server.host + " 中转",
             style = Type.callout,
             color = palette.secondary,
             textAlign = TextAlign.Center,
@@ -243,24 +255,30 @@ private fun Working(invite: PairInvite, step: PairStep) {
 
 @Composable
 private fun Done(model: AppModel, peer: Peer) {
+    val shared = peer.share != null
     Centered {
         GlyphIcon(Glyph.CheckFill, tint = palette.green, size = 56.dp)
-        Text("已与「" + peer.name + "」配对", style = Type.title3, color = palette.primary, textAlign = TextAlign.Center)
         Text(
-            "电脑上用 cca 启动的会话会显示在「远程会话」中。现在可以关闭电脑上的配对窗口了。",
+            if (shared) Texts.openShareDone(peer) else "已与「" + peer.name + "」配对",
+            style = Type.title3,
+            color = palette.primary,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            if (shared) Texts.openShareDoneNote(peer, nowEpoch()) else "电脑上用 cca 启动的会话会显示在「远程会话」中。现在可以关闭电脑上的配对窗口了。",
             style = Type.callout,
             color = palette.secondary,
             textAlign = TextAlign.Center,
         )
-        BigButton("查看会话", onClick = { model.cancelPairing() })
+        BigButton("查看会话", onClick = { if (shared) model.watchShared(peer) else model.cancelPairing() })
     }
 }
 
 @Composable
-private fun Failed(model: AppModel, message: String) {
+private fun Failed(model: AppModel, message: String, sharing: Boolean) {
     Centered {
         GlyphIcon(Glyph.WarningFill, tint = palette.orange, size = 48.dp)
-        Text("配对失败", style = Type.title3, color = palette.primary)
+        Text(if (sharing) Texts.openShareFailed else "配对失败", style = Type.title3, color = palette.primary)
         Text(message, style = Type.callout, color = palette.secondary, textAlign = TextAlign.Center)
         BigButton("重新扫码", onClick = { model.startPairing() })
     }

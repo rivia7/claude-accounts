@@ -28,6 +28,8 @@ import com.cca.remote.kit.ServerPaths
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
 import com.cca.remote.kit.SessionOrder
+import com.cca.remote.kit.SessionShare
+import com.cca.remote.kit.ShareReply
 import com.cca.remote.kit.SwarmReply
 import com.cca.remote.kit.SwarmRoute
 import com.cca.remote.kit.SwarmRouteChange
@@ -40,7 +42,11 @@ import com.cca.remote.ui.manageDone
 import com.cca.remote.ui.manageFailure
 import com.cca.remote.ui.managePending
 import com.cca.remote.ui.manageUnreached
+import com.cca.remote.ui.manageWhat
 import com.cca.remote.ui.relayDelays
+import com.cca.remote.ui.shareEnded
+import com.cca.remote.ui.shareUnreadable
+import com.cca.remote.ui.sharedHidden
 import com.cca.remote.ui.toolName
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -137,6 +143,10 @@ data class Toast(val id: Long, val text: String, val style: Style) {
 data class AppState(
     val demo: Boolean = false,
     val peers: List<Peer> = emptyList(),
+    /**
+     * 别人只共享给这台手机看的会话（一个会话一项，Peer.share）：不算配对的电脑，列在「远程会话」的「共享给你的」里；到点、对方停了就没有了
+     */
+    val shares: List<Peer> = emptyList(),
     /** 配对编号 → 这次查到的 */
     val listings: Map<String, PeerListing> = emptyMap(),
     val loading: Boolean = false,
@@ -261,9 +271,17 @@ data class AppState(
     val boardFor: SwarmBoardPage? = null,
     /** 「判别器」那一页（偏好表，null 是没开） */
     val routeFor: SwarmRoutePage? = null,
+    /** 「共享会话」那一页（null 是没开；Share.kt） */
+    val shareFor: SharePage? = null,
     /** 新手教程、更新说明弹着（AppModel.guide 说的）：和配对、新建会话那几页一样盖在上面 */
     val guideOpen: Boolean = false,
 ) {
+    /** 有可看的了：配对过电脑，或者有别人共享来的会话（正看着的那个刚到点也算，看完了再回欢迎页）；都没有时是欢迎页 */
+    val started: Boolean get() = peers.isNotEmpty() || shares.isNotEmpty() || terminals.isNotEmpty()
+
+    /** 没配对过电脑，只有别人共享来的会话：没有账号那几页，只有「远程会话」 */
+    val sharedOnly: Boolean get() = peers.isEmpty() && started
+
     fun listing(p: Peer): PeerListing? = listings[p.pid]
 
     /** 那台电脑放上来的账号的状态（还没放、解不开是 null） */
@@ -338,6 +356,12 @@ data class AppState(
     /** 能看这次协作的看板（iPhone 的 AppModel.canOpenBoard）：领队的会话（说明里的 swarm）、电脑让这台手机管理它（看板经远程管理要，启动器自己答） */
     fun canOpenBoard(s: RemoteSession, p: Peer): Boolean = s.info.swarm?.worker == false && manageable(p)
 
+    /**
+     * 能把这个会话共享给别人（iPhone 的 AppModel.canOpenShare）：电脑说它能共享（会话的说明里的 share，只给能操作的配对），那台电脑让这台手机
+     * 管理它（共享经远程管理请它做）
+     */
+    fun canOpenShare(s: RemoteSession, p: Peer): Boolean = s.info.canShare && manageable(p)
+
     /** 能看、改判别器的偏好表：电脑让这台手机管理它，那台电脑上的 cca 能开协作（账号的状态里的 swarm） */
     fun canOpenRoute(p: Peer): Boolean = manageable(p) && (status(p)?.swarm ?: 0) >= 1
 
@@ -409,21 +433,22 @@ data class AppState(
     val terminalFullScreenShown: Boolean get() = terminalFullScreen && viewingTerminal
 
     /**
-     * 盖在最上面的一整页（配对、新建会话、调整顺序、浏览器的机型和系统、看板、判别器、新手引导）：下面的终端不收按键（TermView.covered：实体键盘打的字
+     * 盖在最上面的一整页（配对、新建会话、调整顺序、浏览器的机型和系统、看板、判别器、共享会话、新手引导）：下面的终端不收按键（TermView.covered：实体键盘打的字
      * 不进被盖住的会话）
      */
     val overlaid: Boolean
-        get() = pairing != null || launchFor != null || reorderFor != null || browserPickFor != null || boardFor != null || routeFor != null || guideOpen
+        get() = pairing != null || launchFor != null || reorderFor != null || browserPickFor != null || boardFor != null || routeFor != null ||
+            shareFor != null || guideOpen
 
     /**
-     * 盖在底下那几页上面的（手机上的终端、配对、新建会话、调整顺序、浏览器的机型和系统、看板、判别器、新手引导那一整页）：底下那几页摸不到（Root），设置、新手教程的快捷键
+     * 盖在底下那几页上面的（手机上的终端、配对、新建会话、调整顺序、浏览器的机型和系统、看板、判别器、共享会话、新手引导那一整页）：底下那几页摸不到（Root），设置、新手教程的快捷键
      * 不管用（KeyCommand）
      */
     val covered: Boolean get() = (!wide && terminal != null) || overlaid
 
     /**
      * 能自己弹新手教程、更新了什么了（iPhone RootView 的 guideReady）：底下那几页出来了（配对过；home：不在设置那一页），上面没盖着别的
-     * （配对、新建会话、调整顺序、浏览器的机型和系统、看板、判别器、已经弹着的引导），没在问电脑上的 cca 要先问的，没在看终端（点了通知进来的先看会话）
+     * （配对、新建会话、调整顺序、浏览器的机型和系统、看板、判别器、共享会话、已经弹着的引导），没在问电脑上的 cca 要先问的，没在看终端（点了通知进来的先看会话）
      */
     fun guideReady(home: Boolean): Boolean =
         peers.isNotEmpty() && home && !overlaid && manageAsk == null && aliasResetAsk == null && launchRiskAsk == null && !viewingTerminal
@@ -493,8 +518,8 @@ class AppModel(
     /** 同一台手机进同一个启动器的上一次（配对编号 → System.nanoTime；排着的是轮到它进的时候）：两次要隔 3 秒（joinGap） */
     private val launcherJoined = HashMap<String, Long>()
 
-    /** 看板、判别器那一页打开过几次（SwarmBoardPage.key、SwarmRoutePage.key） */
-    private var swarmPages = 0L
+    /** 看板、判别器、共享会话那几页打开过几次（SwarmBoardPage.key、SwarmRoutePage.key、SharePage.key） */
+    private var pageSeq = 0L
 
     /** 远程启动的新会话照多大起 */
     val grid = TerminalGrid(prefs)
@@ -515,7 +540,7 @@ class AppModel(
         backend = live
         mutable = MutableStateFlow(
             AppState(
-                peers = peersOf(live), order = storedOrder(), appearance = Appearance.of(prefs.get(APPEARANCE)), deviceName = name,
+                peers = peersOf(live), shares = sharesOf(live), order = storedOrder(), appearance = Appearance.of(prefs.get(APPEARANCE)), deviceName = name,
                 appVersion = appVersion, appUpdateSeen = prefs.get(UPDATE_SEEN),
                 tab = AppTab.of(prefs.get(TAB)), costDays = prefs.get(COST_DAYS) == "1", costScope = CostScope.of(prefs.get(COST_SCOPE)) ?: CostScope.All,
                 sessionsMode = SessionsMode.of(prefs.get(SESSIONS_MODE)), costSessionOrder = CostSessionOrder.of(prefs.get(COST_SESSION_ORDER)),
@@ -559,7 +584,7 @@ class AppModel(
         // 选着的那一页、筛选、折合金额怎么看照旧（iPhone 也只清掉推进去的那几页）
         mutable.update {
             AppState(
-                demo = b.isDemo, peers = peersOf(b), order = if (b.isDemo) emptyList() else storedOrder(), appearance = it.appearance,
+                demo = b.isDemo, peers = peersOf(b), shares = sharesOf(b), order = if (b.isDemo) emptyList() else storedOrder(), appearance = it.appearance,
                 deviceName = it.deviceName, appVersion = it.appVersion, appUpdateSeen = it.appUpdateSeen, appUpdateShown = it.appUpdateShown,
                 tab = it.tab, costDays = it.costDays, costScope = it.costScope, sessionsMode = it.sessionsMode, costSessionOrder = it.costSessionOrder,
                 riskMode = it.riskMode, cemeteryAxis = it.cemeteryAxis, reviewGuideOpen = it.reviewGuideOpen, accountTool = it.accountTool, accountPlan = it.accountPlan,
@@ -642,10 +667,10 @@ class AppModel(
             if (wait > 0) delay(wait / 1_000_000)
         }
         val b = backend
-        val peers = withContext(Dispatchers.IO) { peersOf(b) }
+        val (peers, shares) = withContext(Dispatchers.IO) { peersOf(b) to sharesOf(b) }
         if (b !== backend) return
-        mutable.update { it.copy(peers = peers) }
-        if (peers.isEmpty()) return
+        mutable.update { it.copy(peers = peers, shares = shares) }
+        if (peers.isEmpty() && shares.isEmpty()) return
         inflight?.let {
             if (it.isActive) {
                 it.join()
@@ -654,8 +679,9 @@ class AppModel(
         }
         val job = scope.launch {
             mutable.update { it.copy(loading = true) }
-            val rows = try {
-                withContext(Dispatchers.IO) { b.list() }
+            val got = try {
+                // 到点的、对方停了的共享，查的时候去掉了：再读一次
+                withContext(Dispatchers.IO) { b.list() to sharesOf(b) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -663,12 +689,12 @@ class AppModel(
             }
             if (b !== backend) return@launch
             mutable.update { s ->
-                if (rows == null) {
+                if (got == null) {
                     s.copy(loading = false)
                 } else {
                     val by = LinkedHashMap<String, PeerListing>()
-                    for (r in rows) by.putIfAbsent(r.peer.pid, r)
-                    s.copy(loading = false, listings = by, fetchedAt = nowEpoch())
+                    for (r in got.first) by.putIfAbsent(r.peer.pid, r)
+                    s.copy(loading = false, listings = by, shares = got.second, fetchedAt = nowEpoch())
                 }
             }
             // 开着的终端照新查到的说明更新（像能不能结束：刚远程启动的会话起的时候还不知道）
@@ -679,6 +705,7 @@ class AppModel(
                 val n = boardMark(s, page)
                 if (n != null && n > (page.board?.latest ?: 0L)) loadBoard(page.key)
             }
+            s.shareFor?.let { followShare(it) }
             updateGlance()
         }
         inflight = job
@@ -762,6 +789,7 @@ class AppModel(
         pair(inv)
     }
 
+    /** 和一台电脑配对，或者打开别人共享的会话（PairInvite.share：只多出那一个会话，不登记推送） */
     fun pair(inv: PairInvite) {
         setPairing(PairPhase.Working(inv, PairStep.Deriving))
         val b = backend
@@ -778,13 +806,13 @@ class AppModel(
                     }
                 }
                 if (b !== backend) return@launch
-                mutable.update { it.copy(pairing = PairPhase.Done(peer), peers = peersOf(b)) }
+                mutable.update { it.copy(pairing = PairPhase.Done(peer), peers = peersOf(b), shares = sharesOf(b)) }
                 fetch()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (b !== backend) return@launch
-                setPairing(PairPhase.Failed(inv, Texts.pairFailure((e as? RemoteFailure)?.code ?: "error")))
+                setPairing(PairPhase.Failed(inv, Texts.pairFailure((e as? RemoteFailure)?.code ?: "error", share = inv.share)))
             }
         }
     }
@@ -822,6 +850,33 @@ class AppModel(
             mutable.update { it.copy(peers = peersOf(b), listings = it.listings - p.pid) }
             showToast("已取消和「" + p.name + "」的配对", Toast.Style.Success)
             updateGlance()
+        }
+    }
+
+    /** 打开好了别人共享的会话，点了「查看会话」：关掉配对那一页，接上它（只看） */
+    fun watchShared(p: Peer) {
+        val sid = p.share?.sid ?: return
+        cancelPairing()
+        setTab(AppTab.Sessions)
+        reopen(p.pid, sid, readOnly = true)
+    }
+
+    /** 别人共享给这台手机的一个会话不再显示（和 Mac App 的「不再显示」一样）：开着的它的终端先断开，共享也就没有了（对方那边看得到） */
+    fun hideShared(p: Peer) {
+        if (p.share == null) return
+        detach(state.value.terminals.filter { it.peer.pid == p.pid })
+        val b = backend
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                try {
+                    b.unpair(p)
+                } catch (e: Exception) {
+                    false
+                }
+            }
+            if (b !== backend) return@launch
+            mutable.update { it.copy(shares = sharesOf(b), listings = it.listings - p.pid) }
+            showToast(Texts.sharedHidden(p), Toast.Style.Success)
         }
     }
 
@@ -895,7 +950,7 @@ class AppModel(
             for (i in 0 until 5) {
                 if (b !== backend || restoring && !untouched()) return@launch
                 val s = state.value
-                val p = s.peers.firstOrNull { it.pid == pid }
+                val p = (s.peers + s.shares).firstOrNull { it.pid == pid }
                 val r = s.listings[pid]?.sessions?.firstOrNull { it.sid == sid }
                 if (p != null && r != null) {
                     if (r.attachable) attach(r, p, readOnly)
@@ -1550,7 +1605,7 @@ class AppModel(
     fun openBoard(s: RemoteSession, p: Peer) {
         val tag = s.info.swarm ?: return
         if (!state.value.canOpenBoard(s, p)) return
-        val page = SwarmBoardPage(++swarmPages, p, tag.id, Texts.sessionName(s))
+        val page = SwarmBoardPage(++pageSeq, p, tag.id, Texts.sessionName(s))
         mutable.update { it.copy(boardFor = page) }
         loadBoard(page.key)
     }
@@ -1648,7 +1703,7 @@ class AppModel(
     /** 打开「判别器」那一页（那台电脑的「⋯」菜单里的「判别器…」） */
     fun openRoute(p: Peer) {
         if (!state.value.canOpenRoute(p)) return
-        val page = SwarmRoutePage(++swarmPages, p)
+        val page = SwarmRoutePage(++pageSeq, p)
         mutable.update { it.copy(routeFor = page) }
         loadRoute(page.key)
     }
@@ -1753,6 +1808,157 @@ class AppModel(
                 SwarmReply.Failed((e as? RemoteFailure) ?: RemoteFailure("error"))
             }
         }
+
+    // ---- 会话共享（Share.kt；iPhone AppModel 的同名几个，Mac App 的「共享…」）
+
+    /** 打开「共享会话」那一页（会话那一行的长按菜单、终端的菜单） */
+    fun openShare(s: RemoteSession, p: Peer) {
+        if (!state.value.canOpenShare(s, p)) return
+        val page = SharePage(++pageSeq, p, s)
+        mutable.update { it.copy(shareFor = page) }
+        loadShare(page.key)
+    }
+
+    fun closeShare() = mutable.update { it.copy(shareFor = null) }
+
+    /** 改开着的那一页（挑设备、能做什么、多久……；关掉了、换了一页的不改） */
+    fun updateShare(key: Long, f: (SharePage) -> SharePage) =
+        mutable.update { s -> s.shareFor?.takeIf { it.key == key }?.let { s.copy(shareFor = f(it)) } ?: s }
+
+    private fun sharePage(key: Long): SharePage? = state.value.shareFor?.takeIf { it.key == key }
+
+    fun loadShare(key: Long) {
+        scope.launch { fetchShare(key) }
+    }
+
+    /** 问一次能共享给谁、共享给了谁：打开时、改了以后、会话的说明里给了几个变了、下拉刷新、开着这一页时隔一会儿（有人打开了链接、开始看了） */
+    suspend fun fetchShare(key: Long) {
+        val page = sharePage(key) ?: return
+        if (page.loading || page.ended) return
+        updateShare(key) { it.copy(loading = true) }
+        try {
+            val op = ManageOp.ShareList(page.session.sid)
+            val r = shareOp(page.peer, op) ?: return // 中途切了演示
+            updateShare(key) { x ->
+                when (r) {
+                    is ShareReply.Listed -> x.took(r.sharing, page.changes)
+                    is ShareReply.Refused -> if (r.code == "no_session") x.gone() else x.copy(membersError = Texts.manageFailure(op, r.code, r.text))
+                    is ShareReply.Failed -> x.copy(membersError = Texts.manageUnreached(r.failure.code))
+                    is ShareReply.Done, ShareReply.Pending, is ShareReply.Consent -> x.copy(membersError = Texts.shareUnreadable)
+                }
+            }
+        } finally {
+            updateShare(key) { it.copy(loading = false) }
+        }
+    }
+
+    /** 共享给挑中的几台：只能看的马上就好；让它们操作的，电脑上的 cca 先问（SharePage.ask），点了同意才做 */
+    fun share(key: Long) {
+        val page = sharePage(key) ?: return
+        if (page.canShare) changeShare(page, ManageOp.Share(page.session.sid, page.picked, page.control, page.life, granted = false))
+    }
+
+    /** 给 Team 外面的人开一个只能看的链接（电脑上的 cca 先问）。链接只在内存里，关掉这一页就没有了 */
+    fun makeShareLink(key: Long) {
+        val page = sharePage(key) ?: return
+        if (page.canMakeLink) changeShare(page, ManageOp.ShareLink(page.session.sid, page.linkLife, granted = false))
+    }
+
+    /** 停止其中一个：对方正看着的马上断开，还没人打开的链接马上作废 */
+    fun stopShare(key: Long, s: SessionShare) {
+        sharePage(key)?.let { changeShare(it, ManageOp.Unshare(s.id)) }
+    }
+
+    /** 电脑上问的那一句答了：同意了带着同意再请一次，不同意就算了 */
+    fun answerShare(key: Long, ask: ShareAsk, yes: Boolean) {
+        val page = sharePage(key) ?: return
+        updateShare(key) { it.copy(ask = null) }
+        if (yes) changeShare(page, ask.op)
+    }
+
+    /** 请电脑共享、停止共享：做成了什么、没做成的原因写在那一页上（那一页已经关了的在底下的提示里说） */
+    private fun changeShare(page: SharePage, op: ManageOp) {
+        if (page.busy || page.ended) return
+        updateShare(page.key) { it.copy(busy = true, done = null, error = null) }
+        scope.launch {
+            val r = shareOp(page.peer, op) ?: return@launch // 中途切了演示：那一页已经没有了
+            updateShare(page.key) { it.copy(busy = false) }
+            when (r) {
+                is ShareReply.Done -> {
+                    val link = r.link
+                    updateShare(page.key) { x ->
+                        val now = x.took(r.shares)
+                        if (link != null) now.copy(link = link) else if (op is ManageOp.Share) now.copy(chosen = emptySet()) else now
+                    }
+                    if (link == null) sayShare(page, Texts.nonEmpty(r.text) ?: ("已" + Texts.manageWhat(op)), ok = true)
+                }
+                is ShareReply.Consent -> {
+                    val granted = when {
+                        op is ManageOp.Share && !op.granted -> op.copy(granted = true)
+                        op is ManageOp.ShareLink && !op.granted -> op.copy(granted = true)
+                        else -> null
+                    }
+                    if (granted == null) {
+                        sayShare(page, Texts.manageFailure(op, "host_consent", ""), ok = false)
+                    } else {
+                        updateShare(page.key) { it.copy(ask = ShareAsk(granted, r.title, r.question, r.detail)) }
+                    }
+                    return@launch // 还没做，不用再查
+                }
+                is ShareReply.Refused ->
+                    if (r.code == "no_session") {
+                        // 那一页上写着结束了
+                        updateShare(page.key) { it.gone() }
+                        if (sharePage(page.key) == null) sayShare(page, Texts.shareEnded, ok = false)
+                    } else {
+                        sayShare(page, Texts.manageFailure(op, r.code, r.text), ok = false)
+                        // 几台里有没成的，别的已经好了；已经没有了的那一个：都再看一遍
+                        loadShare(page.key)
+                    }
+                ShareReply.Pending -> sayShare(page, Texts.managePending(op, page.peer.name), ok = true)
+                is ShareReply.Failed -> {
+                    sayShare(page, Texts.manageUnreached(r.failure.code), ok = false)
+                    loadShare(page.key)
+                }
+                is ShareReply.Listed -> sayShare(page, Texts.shareUnreadable, ok = false)
+            }
+            followUp(2_000, 8_000) // 会话那一行里的「正在共享」跟着变
+        }
+    }
+
+    /** 做成了什么、没做成的原因：写在那一页上；那一页已经关了的在底下的提示里说 */
+    private fun sayShare(page: SharePage, text: String, ok: Boolean) {
+        if (sharePage(page.key) == null) {
+            showToast(if (ok) "「" + page.peer.name + "」：" + text else text, if (ok) Toast.Style.Success else Toast.Style.Warning)
+        } else {
+            updateShare(page.key) { if (ok) it.copy(done = text) else it.copy(error = text) }
+        }
+    }
+
+    /** 请那台电脑做共享的一样（在 IO 上等它回话；出了错当没等到）；中途切了演示是 null */
+    private suspend fun shareOp(p: Peer, op: ManageOp): ShareReply? {
+        val l = state.value.listing(p)?.launcher?.takeIf { it.info.canManage } ?: return ShareReply.Failed(RemoteFailure("no_session"))
+        val b = backend
+        joinGap(p)
+        val r = withContext(Dispatchers.IO) {
+            try {
+                b.sharing(p, l, op)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ShareReply.Failed((e as? RemoteFailure) ?: RemoteFailure("error"))
+            }
+        }
+        return if (b === backend) r else null
+    }
+
+    /** 开着的「共享会话」那一页跟着刚查到的列表：会话不在了就是结束了；说明里给了几个和看到的不一样，再问一次 */
+    private fun followShare(page: SharePage) {
+        val l = state.value.listing(page.peer)?.takeIf { it.failure == null } ?: return
+        val s = l.sessions.firstOrNull { it.sid == page.session.sid }
+        updateShare(page.key) { it.copy(missing = s == null) }
+        if (s != null && s.info.shared != page.shares.size.toLong() && !page.busy) loadShare(page.key)
+    }
 
     // ---- 底下的几页（iPhone 的 tab、accountPath、statsPath、costPath）
 
@@ -1957,6 +2163,14 @@ class AppModel(
     private fun peersOf(b: Backend): List<Peer> =
         try {
             b.peers()
+        } catch (e: Exception) {
+            emptyList()
+        }
+
+    /** 配对表里别人共享来的那几项（读不了的当作没有） */
+    private fun sharesOf(b: Backend): List<Peer> =
+        try {
+            b.shares()
         } catch (e: Exception) {
             emptyList()
         }

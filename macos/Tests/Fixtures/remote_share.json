@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "kind": "remote_share",
+  "session": "3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a",
+  "team_name": "研发组",
+  "members": [
+    {"id": "1f2e3d4c5b6a7988", "name": "home-mini", "seen_age": 42},
+    {"id": "2a3b4c5d6e7f8091", "name": "build-mac", "seen_age": 12600},
+    {"id": "3c4d5e6f708192a3", "name": "lab-server", "seen_age": null}
+  ],
+  "shares": [
+    {"id": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7", "kind": "team", "name": "home-mini", "access": "control", "state": "ok", "since_epoch": 1794041400, "until_epoch": null, "watching": true, "member": "1f2e3d4c5b6a7988"},
+    {"id": "b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8", "kind": "link", "name": "小王的 iPhone", "access": "view", "state": "ok", "since_epoch": 1794040800, "until_epoch": 1794046200, "watching": false},
+    {"id": "f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7", "kind": "link", "name": "", "access": "view", "state": "waiting", "since_epoch": 1794041880, "until_epoch": 1794042480, "watching": false}
+  ],
+  "error": null
+}

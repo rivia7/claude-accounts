@@ -3,14 +3,14 @@ import SwiftUI
 import VisionKit
 
 /// 和一台电脑配对：扫它显示的二维码（里面有服务器的地址、证书的指纹和配对码，扫了就配好），或者粘贴它给的链接。
-/// 经链接打开 App（系统相机扫的、在别处点的）时先问一句再配
+/// 经链接打开 App（系统相机扫的、在别处点的）时先问一句再配。别人共享一个会话的链接（PairInvite.share）也走这几步：打开以后只能看那一个会话
 struct PairSheet: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         NavigationStack {
             content
-                .navigationTitle("和电脑配对")
+                .navigationTitle(sharing ? Texts.openShareTitle : "和电脑配对")
                 .navigationBarTitleDisplayMode(.inline)
                 .demoSubtitle()
                 .toolbar {
@@ -32,6 +32,15 @@ struct PairSheet: View {
     private var working: Bool {
         if case .working = model.pairing { return true }
         return false
+    }
+
+    /// 打开的是别人共享会话的链接，不是和电脑配对
+    private var sharing: Bool {
+        switch model.pairing {
+        case .confirm(let inv), .working(let inv, _), .failed(let inv?, _): return inv.share
+        case .done(let p): return p.share != nil
+        case .choosing, .failed(nil, _), nil: return false
+        }
     }
 
     @ViewBuilder
@@ -79,6 +88,9 @@ private struct ChooseView: View {
                 Text("配对后，这台手机可以接入电脑上用 cca 启动的会话（电脑上可以随时改为只看或禁止接入）。内容端到端加密，中转服务器无法查看。")
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                Text(Texts.sharedScanHint)
+                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(20)
             .pageColumn()
@@ -86,7 +98,7 @@ private struct ChooseView: View {
     }
 }
 
-/// 经链接打开的：和谁配、经哪台服务器，确认了再配
+/// 经链接打开的：和谁配（谁共享的）、经哪台服务器，确认了再配、再打开
 private struct ConfirmView: View {
     @Environment(AppModel.self) private var model
     let invite: PairInvite
@@ -94,18 +106,19 @@ private struct ConfirmView: View {
     var body: some View {
         VStack(spacing: 22) {
             Spacer()
-            Image(systemName: "desktopcomputer").font(.system(size: 44)).foregroundStyle(.secondary)
+            Image(systemName: invite.share ? "eye" : "desktopcomputer").font(.system(size: 44)).foregroundStyle(.secondary)
             VStack(spacing: 8) {
-                Text("和「\(Texts.nonEmpty(invite.machine) ?? "这台电脑")」配对？").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+                Text(invite.share ? Texts.openShareAsk(invite.machine) : "和「\(Texts.nonEmpty(invite.machine) ?? "这台电脑")」配对？")
+                    .font(.title3.weight(.semibold)).multilineTextAlignment(.center)
                 Text(serverLine).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                Text("请只扫描你自己电脑上显示的二维码。配对后，这台手机可以查看和操作那台电脑上的会话。")
+                Text(invite.share ? Texts.openShareNote : "请只扫描你自己电脑上显示的二维码。配对后，这台手机可以查看和操作那台电脑上的会话。")
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Button {
                 model.pair(invite)
             } label: {
-                Text("配对").frame(maxWidth: .infinity)
+                Text(invite.share ? "打开" : "配对").frame(maxWidth: .infinity)
             }
             .glassButton(prominent: true)
             .controlSize(.large)
@@ -129,7 +142,8 @@ private struct WorkingView: View {
             Spacer()
             ProgressView().controlSize(.large)
             Text(text).font(.headline)
-            Text("和「\(Texts.nonEmpty(invite.machine) ?? "电脑")」配对，经 \(invite.server.host) 中转").font(.callout).foregroundStyle(.secondary)
+            Text(invite.share ? Texts.openShareFrom(invite) : "和「\(Texts.nonEmpty(invite.machine) ?? "电脑")」配对，经 \(invite.server.host) 中转")
+                .font(.callout).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             Spacer()
         }
@@ -138,9 +152,9 @@ private struct WorkingView: View {
 
     private var text: String {
         switch step {
-        case .deriving: return "正在生成配对密钥…"
+        case .deriving: return invite.share ? "正在生成密钥…" : "正在生成配对密钥…"
         case .asking: return "正在连接服务器…"
-        case .confirming: return "等待电脑确认…"
+        case .confirming: return invite.share ? "等待对方的电脑确认…" : "等待电脑确认…"
         }
     }
 }
@@ -153,11 +167,13 @@ private struct DoneView: View {
         VStack(spacing: 18) {
             Spacer()
             Image(systemName: "checkmark.circle.fill").font(.system(size: 52)).foregroundStyle(.green)
-            Text("已与「\(peer.name)」配对").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
-            Text("电脑上用 cca 启动的会话会显示在「远程会话」中。现在可以关闭电脑上的配对窗口了。")
+            Text(peer.share == nil ? "已与「\(peer.name)」配对" : Texts.openShareDone(peer))
+                .font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+            Text(peer.share == nil ? "电脑上用 cca 启动的会话会显示在「远程会话」中。现在可以关闭电脑上的配对窗口了。"
+                 : Texts.openShareDoneNote(peer, now: Date().timeIntervalSince1970))
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
             Button {
-                model.cancelPairing()
+                if peer.share == nil { model.cancelPairing() } else { model.watchShared(peer) }
             } label: {
                 Text("查看会话").frame(maxWidth: .infinity)
             }
@@ -179,7 +195,7 @@ private struct FailedView: View {
         VStack(spacing: 18) {
             Spacer()
             Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 44)).foregroundStyle(.orange)
-            Text("配对失败").font(.title3.weight(.semibold))
+            Text(invite?.share == true ? Texts.openShareFailed : "配对失败").font(.title3.weight(.semibold))
             Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             Button {

@@ -325,7 +325,7 @@ fn answer(tun: &mut Tunnel) -> Result<Result<String, LaunchErr>, &'static str> {
 fn fresh(srv: &Server, peer: &Peer, sid: &str) -> Option<Far> {
     let end = monotonic() + FRESH_FOR;
     loop {
-        if let Ok(Ok(mut l)) = far::fetch(srv, std::slice::from_ref(peer), 8) {
+        if let Ok(Ok(mut l)) = far::fetch(srv, std::slice::from_ref(peer), false, 8) {
             far::rename_here(peer.hub, &mut l.sessions, &mut []);
             if let Some(f) = l.sessions.into_iter().find(|f| f.sid == sid && f.online) {
                 return Some(f);
@@ -383,7 +383,7 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
         }
         return fail(EXIT_NOT_FOUND, why);
     }
-    let seen = far::fetch_all(&all, 8)?;
+    let seen = far::fetch_all(&all, false, 8)?;
     for (_, why, asked) in &seen.errors {
         crate::err!("别的机器上的模板{}：{why}", if asked.is_some() { "没查到" } else { "没查" });
     }
@@ -494,6 +494,7 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
         Ok(s) => s,
         Err(why) => return fail(EXIT_RELAY, &why),
     };
+    let way = far::Way { srv, peer: peer.clone(), secret, member: None };
 
     // 进启动器、说要起哪个、等回话
     crate::err!("正在「{}」上用模板「{}」新建会话…", l.peer, t.name);
@@ -516,7 +517,7 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
         .unwrap_or_default();
     let mut waited = false;
     let sid = loop {
-        let mut tun = match attach::dial(&l.sid, peer, &secret, &srv)? {
+        let mut tun = match attach::dial(&l.sid, &way)? {
             Ok(tun) => tun,
             Err(m) if m.code == EXIT_NOT_FOUND && !m.dialed => {
                 return fail(
@@ -562,7 +563,7 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
     if !as_json {
         crate::err!("起好了会话 {}，等它在服务器上登记好…", local::short(&sid));
     }
-    let found = fresh(&srv, peer, &sid);
+    let found = fresh(&way.srv, peer, &sid);
     if as_json {
         let session = found.as_ref().map_or(V::None, |f| V::Dict(far_entry(f, &all)));
         let doc = dict! { "version" => 1, "kind" => "remote_launch", "id" => sid.as_str(), "session" => session };
@@ -576,7 +577,7 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
         );
         return fail(EXIT_RELAY, &why);
     };
-    attach::attach_launched(f, srv)
+    attach::attach_launched(f)
 }
 
 #[cfg(test)]

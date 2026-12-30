@@ -127,6 +127,12 @@ struct TerminalMenu: View {
                     .disabled(session.reviewDeciding)
                 }
             }
+            // 共享给 Team 里的设备、Team 外面的人（会话那一行长按菜单里的同一项）
+            if model.canOpenShare(session.session, on: session.peer), !session.isClosed {
+                Section {
+                    Button { model.openShare(session.session, on: session.peer) } label: { Label(Texts.shareMenu, systemImage: "person.2") }
+                }
+            }
             Section {
                 Button { model.toggleTerminalFullScreen() } label: {
                     if model.terminalFullScreenShown {
@@ -168,7 +174,8 @@ struct TerminalMenu: View {
             Image(systemName: "ellipsis.circle")
         }
         .accessibilityLabel("终端选项")
-        .accessibilityHint("快捷键、按键条、" + (session.canRestartReview ? Texts.reviewAnew + "、" : "") + "全屏显示、改成只看或可以操作、断开、拖动统计"
+        .accessibilityHint("快捷键、按键条、" + (session.canRestartReview ? Texts.reviewAnew + "、" : "")
+                           + (model.canOpenShare(session.session, on: session.peer) ? "共享、" : "") + "全屏显示、改成只看或可以操作、断开、拖动统计"
                            + (inDeck && model.terminals.count > 1 ? "、换位置" : ""))
     }
 
@@ -488,10 +495,10 @@ struct TerminalStatusBar: View {
         return "会话已结束（退出码 \(c)）"
     }
 
-    /// 能再接一次的：连接上的问题（断了、没接上），不是会话没了、配对没了
+    /// 能再接一次的：连接上的问题（断了、没接上），不是会话没了、配对没了、对方不再共享了
     private var canReconnect: Bool {
         guard case .closed(let why) = session.state else { return false }
-        return !["ended", "gone", "unpaired", "refused", "version", "auth"].contains(why)
+        return !["ended", "gone", "unpaired", "unshared", "refused", "version", "auth"].contains(why)
     }
 }
 

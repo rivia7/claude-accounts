@@ -135,6 +135,45 @@ impl Rig {
     fn session(&self, sid: &str, dev: u32, pids: &[&str]) {
         self.sh.lock().test_session(sid, &fp(dev), pids, self.now);
     }
+
+    /// 同 `op`，名单里有公钥、有各台设备（会话共享的）
+    fn listed(&self, op: &str, dev: u32, j: Dict) -> (u16, String) {
+        let (st, v) = handle_op(&self.sh, op, &fp(dev), &V::Dict(j), self.now, None, &Listed).unwrap();
+        (st, json::dumps(&v, COMPACT))
+    }
+
+    /// 设备 a 把会话 sid 共享给设备 b（一小时），编号 pid
+    fn share(&self, a: u32, b: u32, sid: &str, pid: &str) -> (u16, String) {
+        self.listed("share_put", a, dict! { "sid" => sid, "to" => fp(b), "pid" => pid, "seed" => hex(900), "ttl" => 3600 })
+    }
+
+    /// 会话 sid 给 pid 的那一份说明
+    fn describe(&self, sid: &str, pid: &str) {
+        let mut r = self.sh.lock();
+        r.sessions.get_mut(sid).unwrap().blobs.insert(pid, wire::parse_blob(&blob(), 4096).unwrap());
+    }
+
+    fn shares(&self) -> Vec<String> {
+        self.sh.lock().shares.keys().map(str::to_string).collect()
+    }
+}
+
+/// 会话共享用的名单：编号的设备都在、都有公钥
+struct Listed;
+
+impl Roster for Listed {
+    fn name(&self, fp: &str) -> Option<String> {
+        name_of(fp)
+    }
+
+    fn key(&self, fp: &str) -> Option<String> {
+        name_of(fp).map(|_| format!("key {fp}"))
+    }
+
+    fn members(&self, _: f64) -> Vec<Member> {
+        let one = |i: u32| Member { fp: fp(i), key: format!("key {}", fp(i)), name: format!("dev-{i}"), age: (i > 1).then_some(5) };
+        (1..=3).map(one).collect()
+    }
 }
 
 /// 票据的样子：编号 32 个十六进制字符、密钥 32 个字节的 base64，各项的先后
@@ -404,7 +443,7 @@ fn relay_list_rows() {
     let mut t = Rig::new();
     let (p1, p2) = (t.pair(1, 2, 1).1, t.pair(1, 3, 2).1);
     let other = t.pair(4, 5, 3).1;
-    let many: Vec<V> = (0..17).map(|i| V::str(hex(i))).collect();
+    let many: Vec<V> = (0..49).map(|i| V::str(hex(i))).collect(); // 16 个配对加 32 个共享
     for j in [dict! {}, dict! { "pids" => &p1 }, dict! { "pids" => many }, dict! { "pids" => vec![V::str("x")] }] {
         assert_eq!(t.op("relay_list", 1, j), bad(400, "bad"));
     }
@@ -777,6 +816,297 @@ fn keep_only_drops_what_belongs_to_removed_devices() {
     t.sh.lock().keep_only(&[], t.now).unwrap();
     assert_eq!(t.file(), r#"{"v":1,"edges":{},"guests":{}}"#);
     assert!(t.sh.lock().tickets.is_empty() && t.sh.lock().sessions.is_empty());
+}
+
+// ---------------------------------------------------------------- 会话共享（share.rs）
+
+/// 共享给 Team 里的设备：只有给的那台、只有那一个会话；和配对各记各的，推送、账号的状态不认它；两头都能取消
+#[test]
+fn a_session_shared_with_a_member() {
+    let mut t = Rig::new();
+    let (sid, other, pid) = (hex(70), hex(71), hex(1));
+    // 能给哪几台：名单里别的设备
+    let row = |i: u32, age: &str| format!(r#"{{"fp":"{0}","key":"key {0}","name":"dev-{i}","seen_age":{age}}}"#, fp(i));
+    let want = format!(r#"{{"v":1,"ok":true,"members":[{},{}]}}"#, row(1, "null"), row(3, "5"));
+    assert_eq!(t.listed("share_members", 2, dict! {}), (200, want));
+    assert_eq!(t.share(1, 2, &sid, &pid), (200, OK.to_string()));
+    let saved = format!(
+        r#"{{"v":1,"edges":{{}},"guests":{{}},"shares":{{"{pid}":{{"a":"{}","b":"{}","sid":"{sid}","seed":"{}","at":1794000000.0,"exp":1794003600.0}}}}}}"#,
+        fp(1),
+        fp(2),
+        hex(900)
+    );
+    assert_eq!(t.file(), saved);
+    // 宿主的票据：只有这一个会话给得了它；配对的编号照旧，混在一起时各看各的
+    let host = |t: &Rig, dev: u32, sid: &str, pids: &[&str]| {
+        t.op("relay_host", dev, dict! { "sid" => sid, "pids" => pids.iter().map(V::str).collect::<Vec<V>>() })
+    };
+    assert_eq!(host(&t, 1, &sid, &[&pid]).0, 200);
+    assert_eq!(host(&t, 1, &other, &[&pid]), bad(404, "no_pairing"), "别的会话不行");
+    assert_eq!(host(&t, 2, &sid, &[&pid]), bad(404, "no_pairing"), "收到共享的那一头开不了会话给它看");
+    let edge = t.pair(1, 2, 8).1;
+    assert_eq!(host(&t, 1, &other, &[&edge, &pid]).0, 200);
+    let given: Vec<Vec<String>> = t.sh.lock().tickets.values().map(|k| k.pids.clone()).filter(|p| p.contains(&edge)).collect();
+    assert_eq!(given, [vec![edge.clone()]], "共享的编号不在这个会话的里面");
+    // 接入：给的那台、那一个会话（宿主在别的会话里写了它也不行）
+    t.session(&sid, 1, &[&pid, &edge]);
+    t.session(&other, 1, &[&pid, &edge]);
+    let attach = |t: &Rig, dev: u32, sid: &str| t.op("relay_attach", dev, dict! { "sid" => sid, "pid" => &pid });
+    let got = attach(&t, 2, &sid);
+    assert!(got.0 == 200 && ticket_shape(&got.1), "{got:?}");
+    for (dev, sid) in [(2, &other), (3, &sid), (1, &sid)] {
+        assert_eq!(attach(&t, dev, sid), bad(404, "no_session"), "{dev} {sid}");
+    }
+    // 列：不带 shares 的和以前一样；带了的、点了名的才有。那一行说是哪个会话、还剩多久，算密钥用的随机数和对方的公钥
+    for sid in [&sid, &other] {
+        t.describe(sid, &pid);
+        t.describe(sid, &edge);
+    }
+    let list = |t: &Rig, dev: u32, j: Dict| t.listed("relay_list", dev, j);
+    let none = || Vec::<V>::new();
+    let empty = r#"{"v":1,"ok":true,"peers":{},"sessions":{}}"#.to_string();
+    assert_eq!(list(&t, 2, dict! { "pids" => none() }), (200, empty.clone()));
+    assert_eq!(list(&t, 2, dict! { "pids" => none(), "shares" => false }), (200, empty.clone()));
+    assert_eq!(list(&t, 2, dict! { "pids" => none(), "shares" => 1 }), bad(400, "bad"));
+    let one = format!(r#"[{{"sid":"{sid}","blob":{BLOB},"age":0,"viewers":0,"online":true}}]"#);
+    let peer = format!(
+        r#"{{"fp":"{0}","name":"dev","share":{{"sid":"{sid}","left":3539,"seed":"{1}","key":"key {0}"}}}}"#,
+        fp(1),
+        hex(900)
+    );
+    let want = |tail: &str| format!(r#"{{"v":1,"ok":true,"peers":{{"{pid}":{peer}}},"sessions":{{"{pid}":{one}}}{tail}}}"#);
+    assert_eq!(list(&t, 2, dict! { "pids" => none(), "shares" => true }), (200, want(r#","shares":true"#)));
+    assert_eq!(list(&t, 2, dict! { "pids" => vec![V::str(&pid)] }), (200, want("")));
+    // 宿主自己看：记着是自己共享出去的（对方不要了就不在里面），没有会话
+    let mine = format!(
+        r#"{{"v":1,"ok":true,"peers":{{"{pid}":{{"fp":"{0}","name":"dev","share":{{"sid":"{sid}","left":3539,"out":true,"seed":"{1}","key":"key {0}"}}}}}},"sessions":{{"{pid}":[]}},"shares":true}}"#,
+        fp(2),
+        hex(900)
+    );
+    assert_eq!(list(&t, 1, dict! { "pids" => none(), "shares" => true }), (200, mine));
+    assert_eq!(list(&t, 3, dict! { "pids" => vec![V::str(&pid)] }), (200, empty), "不相干的设备问不出来");
+    // 推送、账号的状态只认配对
+    for (op, j) in [
+        ("status_put", dict! { "pid" => &pid, "blob" => blob() }),
+        ("push_note", dict! { "pid" => &pid, "id" => "0123456789abcdef", "note" => blob() }),
+    ] {
+        assert_eq!(t.op(op, 1, j), bad(404, "no_pairing"), "{op}");
+    }
+    // 重启以后还在；不相干的取消不了，收到共享的那一头（宿主也一样）能取消：会话不再给它看，配对的照旧
+    t.reopen(None);
+    assert!(t.shares() == [pid.as_str()]);
+    t.session(&sid, 1, &[&pid, &edge]);
+    assert_eq!(t.op("pair_drop", 3, dict! { "pid" => &pid }), (200, OK.to_string()));
+    assert_eq!(t.shares().len(), 1);
+    assert_eq!(t.op("pair_drop", 2, dict! { "pid" => &pid }), (200, OK.to_string()));
+    assert!(t.shares().is_empty() && !t.sh.lock().has_edge(&pid) && t.sh.lock().has_edge(&edge));
+    assert_eq!(t.sh.lock().sessions.get(&sid).unwrap().pids, [edge]);
+    assert!(!t.file().contains("shares"), "一个都没有了就不写这一项：{}", t.file());
+    assert_eq!(attach(&t, 2, &sid), bad(404, "no_session"));
+    t.share(1, 2, &sid, &pid);
+    assert_eq!(t.op("pair_drop", 1, dict! { "pid" => &pid }).0, 200);
+    assert!(t.shares().is_empty());
+}
+
+/// 接入的名额：配对过的一起算四处，共享给的一个共享两处，谁也占不掉谁的
+#[test]
+fn shares_have_their_own_seats() {
+    let mut t = Rig::new();
+    let (sid, s1, s2) = (hex(70), hex(1), hex(2));
+    let edge = t.pair(1, 2, 8).1;
+    assert_eq!(t.share(1, 3, &sid, &s1).0, 200);
+    assert_eq!(t.share(1, 4, &sid, &s2).0, 200);
+    t.session(&sid, 1, &[&edge, &s1, &s2]);
+    let attach = |t: &Rig, dev: u32, pid: &str| t.op("relay_attach", dev, dict! { "sid" => &sid, "pid" => pid });
+    let busy = |t: &Rig| [(2, &edge), (3, &s1), (4, &s2)].map(|(dev, pid)| attach(t, dev, pid) == bad(429, "busy"));
+    let seat = |t: &Rig, pid: &str, n: usize| (0..n).for_each(|_| t.sh.lock().seated(&sid, pid));
+    let seats = |t: &Rig| t.sh.lock().sessions.get(&sid).map(|x| (x.viewers, x.lent.len())).unwrap();
+    assert_eq!(busy(&t), [false; 3]);
+    // 一个共享一直占着两处：它自己再接不行了，别的共享、主人自己的机器照样
+    seat(&t, &s1, 2);
+    assert_eq!((seats(&t), busy(&t)), ((2, 2), [false, true, false]));
+    seat(&t, &s2, 2);
+    assert_eq!((seats(&t), busy(&t)), ((4, 4), [false, true, true]));
+    // 主人自己的机器接满四处：共享的照旧各算各的
+    seat(&t, &edge, 3);
+    assert_eq!(busy(&t), [false, true, true]);
+    seat(&t, &edge, 1);
+    t.sh.lock().unseated(&sid, &s2);
+    assert_eq!((seats(&t), busy(&t)), ((7, 3), [true, true, false]));
+    // 共享收回了才断开的：照接上时记着的减掉，主人自己的那几处不多不少
+    assert_eq!(t.op("pair_drop", 1, dict! { "pid" => &s1 }).0, 200);
+    t.sh.lock().unseated(&sid, &s1);
+    t.sh.lock().unseated(&sid, &s1);
+    assert_eq!((seats(&t), attach(&t, 2, &edge)), ((5, 1), bad(429, "busy")));
+    t.sh.lock().unseated(&sid, &edge);
+    assert_eq!((seats(&t), attach(&t, 2, &edge).0), ((4, 1), 200));
+}
+
+/// share_put 的检查、上限、换掉、到期
+#[test]
+fn share_put_refusals_and_expiry() {
+    let small = Limits { shares_sid: 2, shares_dev: 3, shares_max: 5, ..Limits::DEFAULT };
+    let mut t = Rig::with(small, None);
+    let ok = || dict! { "sid" => hex(70), "to" => fp(2), "pid" => hex(1), "seed" => hex(900), "ttl" => 3600 };
+    let put = |t: &Rig, k: &str, v: V| {
+        let j = ok();
+        j.set(k, v);
+        t.listed("share_put", 1, j)
+    };
+    for (k, v) in [
+        ("sid", V::str("x")),
+        ("pid", V::Int(1)),
+        ("seed", V::None),
+        ("to", V::str(fp(1))), // 自己
+        ("to", V::str("dev")),
+        ("ttl", V::Int(59)),
+        ("ttl", V::Int(7 * 86400 + 1)),
+        ("ttl", V::Float(3600.0)),
+        ("ttl", V::None),
+    ] {
+        assert_eq!(put(&t, k, v.clone()), bad(400, "bad"), "{k} {v:?}");
+    }
+    let stranger = guest(1).0;
+    assert_eq!(put(&t, "to", V::str(stranger)), bad(404, "no_device"), "名单里没有的设备");
+    let edge = t.pair(1, 5, 8).1;
+    assert_eq!(put(&t, "pid", V::str(&edge)), bad(409, "mismatch"), "编号已经是一个配对的");
+    assert!(t.shares().is_empty() && !t.file().contains("shares"));
+    // 同一个会话再给同一台：换掉原来的（换了编号，接着的要断开）；一个会话、一台设备各有上限，换掉的不算
+    assert_eq!(t.share(1, 2, &hex(70), &hex(1)).0, 200);
+    assert_eq!(t.share(1, 3, &hex(70), &hex(2)).0, 200);
+    assert_eq!(t.share(1, 4, &hex(70), &hex(3)), bad(429, "shares"), "一个会话两个");
+    assert_eq!(t.share(1, 3, &hex(70), &hex(2)), bad(409, "mismatch"), "用过的编号");
+    assert_eq!(t.share(1, 3, &hex(70), &hex(4)).0, 200);
+    assert_eq!(t.shares(), [hex(1), hex(4)]);
+    assert_eq!(t.share(1, 4, &hex(71), &hex(5)).0, 200);
+    assert_eq!(t.share(1, 4, &hex(72), &hex(6)), bad(429, "shares"), "一台设备三个");
+    assert_eq!(t.share(5, 4, &hex(80), &hex(6)).0, 200);
+    assert_eq!(t.share(6, 4, &hex(81), &hex(7)).0, 200);
+    assert_eq!(t.share(7, 4, &hex(82), &hex(9)), bad(429, "their_shares"), "给它的满三个了");
+    assert_eq!(t.share(7, 5, &hex(82), &hex(9)), bad(507, "full"));
+    // 到期：到点那一刻就不认了，文件里也没了
+    t.session(&hex(70), 1, &[&hex(1), &edge]);
+    t.now += 3599.5;
+    assert_eq!(t.op("relay_attach", 2, dict! { "sid" => hex(70), "pid" => hex(1) }).0, 200);
+    t.now += 0.5;
+    assert_eq!(t.op("relay_attach", 2, dict! { "sid" => hex(70), "pid" => hex(1) }), bad(404, "no_session"));
+    assert!(t.shares().is_empty() && !t.file().contains("shares"));
+    assert_eq!(t.sh.lock().sessions.get(&hex(70)).unwrap().pids, [edge], "配对不受影响");
+}
+
+/// 经一次性链接给外面的：配成了只是一个共享（两台设备原来的配对不动），访客只进得了那一个会话，登记不了推送；到期它就什么都不剩
+#[test]
+fn a_session_shared_by_link() {
+    let mut t = Rig::new();
+    let ((g, gpub), sid, pid) = (guest(1), hex(70), hex(1));
+    let open = |t: &Rig, rid: u32, j: Dict| {
+        j.set("rid", hex(rid));
+        t.op("pair_open", 1, j)
+    };
+    let ask = || dict! { "sid" => &sid, "ttl" => 3600 };
+    // share 要和 guest 一起带，样子要对；旧的服务器不认它：回的里面没有 share
+    for j in [
+        dict! { "share" => ask() },
+        dict! { "guest" => true, "share" => true },
+        dict! { "guest" => true, "share" => dict! { "sid" => "x", "ttl" => 3600 } },
+        dict! { "guest" => true, "share" => dict! { "sid" => &sid } },
+        dict! { "guest" => true, "share" => dict! { "sid" => &sid, "ttl" => 0 } },
+    ] {
+        assert_eq!(open(&t, 1000, j), bad(400, "bad"));
+    }
+    let opened = r#"{"v":1,"ok":true,"ttl":600,"guest":true,"share":true}"#.to_string();
+    assert_eq!(open(&t, 1000, dict! { "guest" => true, "share" => ask() }), (200, opened));
+    let gop = |t: &Rig, op: &str, j: Dict| t.op_as(op, &g, j, Some(&gpub));
+    let key = |t: &Rig, op: &str| t.sh.lock().guest_key(&g, op, &V::Dict(dict! {}), t.now);
+    let link = |t: &Rig, rid: u32, pid: &str| {
+        let rid = hex(rid);
+        assert_eq!(gop(t, "pair_put", dict! { "rid" => &rid, "m" => blob() }).0, 200);
+        assert_eq!(gop(t, "pair_commit", dict! { "rid" => &rid, "pid" => pid }).0, 200);
+        t.op("pair_commit", 1, dict! { "rid" => &rid, "pid" => pid })
+    };
+    assert_eq!(link(&t, 1000, &pid), (200, r#"{"v":1,"ok":true,"done":true}"#.to_string()));
+    assert!(t.edges().is_empty());
+    let saved = format!(
+        r#"{{"v":1,"edges":{{}},"guests":{{"{g}":{{"key":"{gpub}","at":1794000000.0}}}},"shares":{{"{pid}":{{"a":"{}","b":"{g}","sid":"{sid}","at":1794000000.0,"exp":1794003600.0}}}}}}"#,
+        fp(1)
+    );
+    assert_eq!(t.file(), saved);
+    t.reopen(None);
+    // 只进得了那一个会话；列得出来的也只有它（照编号问，和配对一样）
+    t.session(&sid, 1, &[&pid]);
+    t.session(&hex(71), 1, &[&pid]);
+    t.describe(&sid, &pid);
+    t.describe(&hex(71), &pid);
+    assert_eq!(gop(&t, "relay_attach", dict! { "sid" => &sid, "pid" => &pid }).0, 200);
+    assert_eq!(gop(&t, "relay_attach", dict! { "sid" => hex(71), "pid" => &pid }), bad(404, "no_session"));
+    let want = format!(
+        r#"{{"v":1,"ok":true,"peers":{{"{pid}":{{"fp":"{}","name":"dev","share":{{"sid":"{sid}","left":3600}}}}}},"sessions":{{"{pid}":[{{"sid":"{sid}","blob":{BLOB},"age":0,"viewers":0,"online":true}}]}}}}"#,
+        fp(1)
+    );
+    assert_eq!(gop(&t, "relay_list", dict! { "pids" => vec![V::str(&pid)] }), (200, want));
+    // 登记不了推送（名单里的设备的 op 更不行）
+    let token = "ab".repeat(32);
+    assert_eq!(gop(&t, "push_set", dict! { "token" => &token, "env" => "production" }), bad(403, "denied"));
+    assert_eq!(gop(&t, "push_set", dict! { "env" => "direct" }), bad(403, "denied"));
+    assert_eq!(gop(&t, "push_listen", dict! {}), bad(403, "denied"));
+    for op in ["share_put", "share_members", "relay_host", "pair_open"] {
+        assert_eq!(gop(&t, op, dict! { "rid" => hex(9) }), bad(403, "denied"), "{op}");
+    }
+    // 同一台手机又和这台电脑配了对：两样各是各的。再打开一次同一个会话的链接：换掉的是原来的共享，配对、登记的推送不动
+    assert_eq!(open(&t, 1001, dict! { "guest" => true }).0, 200);
+    assert_eq!(link(&t, 1001, &hex(2)).0, 200);
+    assert_eq!(gop(&t, "push_set", dict! { "env" => "direct" }).0, 200);
+    assert_eq!(open(&t, 1002, dict! { "guest" => true, "share" => ask() }).0, 200);
+    assert_eq!(link(&t, 1002, &hex(3)).0, 200);
+    assert_eq!((t.edges(), t.shares()), (vec![hex(2)], vec![hex(3)]));
+    assert!(t.sh.lock().direct(&g));
+    // 配对取消了，共享还在：访客留着，推送的登记不管用了
+    assert_eq!(t.op("pair_drop", 1, dict! { "pid" => hex(2) }).0, 200);
+    assert!(key(&t, "relay_list").is_some());
+    assert_eq!(gop(&t, "push_listen", dict! {}), bad(403, "denied"));
+    // 到期：共享没了，什么都不剩的访客也没了，它的请求不认了
+    t.now += 3600.0;
+    assert_eq!(t.op("relay_list", 1, dict! { "pids" => Vec::<V>::new() }).0, 200);
+    assert!(t.shares().is_empty() && t.sh.lock().guests.is_empty() && key(&t, "relay_list").is_none());
+    assert_eq!(t.file(), r#"{"v":1,"edges":{},"guests":{}}"#);
+}
+
+/// 名单变了：移除了的设备共享出去的、收到的都没了；共享满了时链接开不出来（开着的时候满了，配的时候也配不成）
+#[test]
+fn shares_follow_the_roster_and_the_limits() {
+    let mut t = Rig::with(Limits { shares_sid: 1, ..Limits::DEFAULT }, None);
+    let (g, gpub) = guest(1);
+    let ask = |sid: u32| dict! { "sid" => hex(sid), "ttl" => 3600 };
+    let open = |t: &Rig, dev: u32, rid: u32, sid: u32| {
+        t.op("pair_open", dev, dict! { "rid" => hex(rid), "guest" => true, "share" => ask(sid) })
+    };
+    let link = |t: &Rig, dev: u32, rid: u32, pid: u32| {
+        assert_eq!(t.op_as("pair_put", &g, dict! { "rid" => hex(rid), "m" => blob() }, Some(&gpub)).0, 200);
+        assert_eq!(t.op_as("pair_commit", &g, dict! { "rid" => hex(rid), "pid" => hex(pid) }, Some(&gpub)).0, 200);
+        t.op("pair_commit", dev, dict! { "rid" => hex(rid), "pid" => hex(pid) })
+    };
+    assert_eq!(open(&t, 1, 1000, 70).0, 200);
+    assert_eq!(t.share(1, 2, &hex(70), &hex(1)).0, 200);
+    assert_eq!(open(&t, 1, 1001, 70), bad(429, "shares"));
+    assert_eq!(link(&t, 1, 1000, 2), bad(429, "shares"), "开着的时候满了");
+    assert_eq!(t.op("pair_get", 1, dict! { "rid" => hex(1000) }), bad(404, "no_pairing"), "这次配对作废了");
+    assert!(t.sh.lock().guests.is_empty());
+    assert_eq!(open(&t, 3, 1002, 71).0, 200);
+    assert_eq!(link(&t, 3, 1002, 3).0, 200);
+    assert_eq!(t.share(3, 1, &hex(72), &hex(4)).0, 200);
+    assert_eq!(t.share(2, 1, &hex(73), &hex(5)).0, 200);
+    t.now += 61.0;
+    // 名单没变：不动
+    let all: Vec<String> = (1..=3).map(fp).collect();
+    let saved = t.file();
+    t.sh.lock().keep_only(&all, t.now).unwrap();
+    assert_eq!(t.file(), saved);
+    // 设备 3 被移除：它共享出去的（给 1 的、给外面的）都没了，那个访客也没了；别的还在
+    t.sh.lock().keep_only(&all[..2], t.now).unwrap();
+    assert_eq!((t.shares(), t.sh.lock().guests.len()), (vec![hex(1), hex(5)], 0));
+    // 设备 2 被移除：它收到的、共享出去的都没了
+    t.sh.lock().keep_only(&all[..1], t.now).unwrap();
+    assert!(t.shares().is_empty() && !t.file().contains("shares"));
 }
 
 // ---------------------------------------------------------------- 状态文件

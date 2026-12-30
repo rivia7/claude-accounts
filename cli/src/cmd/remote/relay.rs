@@ -11,7 +11,7 @@
 
 use super::crypto::{self, Channel, Role};
 use super::local;
-use super::peers::Peer;
+use super::peers::{self, Peer};
 use crate::cmd::hub::{route, HubKind, TeamTag};
 use crate::cmd::presence::{presence_post, presence_why};
 use crate::cmd::team::route::{host_port, Lane, Routes};
@@ -38,6 +38,13 @@ pub struct Fault {
     pub text: String,
 }
 
+impl Fault {
+    /// 服务器不认这把密钥：Team 的设备是不在名单里了；打开链接用的那把是它经那台服务器打开过的链接都没有了（访客的记录跟着最后一个共享一起去掉）
+    pub fn unknown(&self) -> bool {
+        self.code == 403 && self.error == "unknown_device"
+    }
+}
+
 /// 一台中转服务器（某个 Team 的同步服务器）：配置和它的主机名
 pub struct Server {
     cfg: Dict,
@@ -46,6 +53,13 @@ pub struct Server {
     pub fp: String,
     /// 是哪一台：配对记在它上面（`Peer::hub`）
     pub kind: HubKind,
+}
+
+impl Server {
+    /// 照配置（`presence_post` 用的那种：地址、指纹、密钥文件……）来的一台；地址不对是 Err(原因)
+    pub(super) fn of(kind: HubKind, cfg: Dict) -> Result<Server, String> {
+        build(kind, cfg)
+    }
 }
 
 fn build(kind: HubKind, cfg: Dict) -> Result<Server, String> {
@@ -67,6 +81,14 @@ fn build(kind: HubKind, cfg: Dict) -> Result<Server, String> {
 /// 给人看的：这是谁的服务器
 pub fn label(kind: HubKind) -> String {
     format!("「{}」的服务器", team_name(kind))
+}
+
+/// 同 `label`：打开共享链接去的那台（不是这台机器的哪个 Team 的）说是谁共享会话用的
+fn label_of(srv: &Server) -> String {
+    if srv.kind == HubKind::Team(TeamTag::NONE) {
+        return format!("「{}」共享会话的服务器", srv.cfg.at("name").py_str());
+    }
+    label(srv.kind)
 }
 
 /// 给人看的：这台中转服务器是哪个 Team 的（本机记着的名字；没有时是 `Team 编号的前 8 位`）
@@ -141,6 +163,19 @@ pub struct Ticket {
     pub port: u16,
 }
 
+impl Ticket {
+    /// 服务器回的那一份；样子不对是 None。编号一定要是 32 个小写的十六进制字符：它原样写进连数据端口时说的那一行（`crypto::relay_line`），
+    /// 连到哪里又是服务器说的——夹着换行的话，就成了替那台服务器往这台机器连得到的地方（同一个局域网里的别的机器）说几行它要说的话。
+    /// 打开别人的共享链接时，服务器是链接里写的，更信不得
+    fn of(j: &Dict) -> Option<Ticket> {
+        Some(Ticket {
+            tid: j.str("tid").filter(|t| peers::hex32(t))?.to_string(),
+            key: b64decode(&j.str("tkey")?, true).ok().filter(|k| k.len() == 32)?,
+            port: u16::try_from(j.at("port").as_int()?).ok().filter(|p| *p > 0)?,
+        })
+    }
+}
+
 impl Server {
     /// 发一个请求：Ok(回的内容)，或者 Err(没成的原因)
     pub fn post(&self, op: &str, payload: &Dict, timeout: i64) -> R<Result<Dict, Fault>> {
@@ -159,6 +194,9 @@ impl Server {
             (429, "busy") => "这个会话接入的已经够多了".into(),
             (429, "edges") => "配对的机器太多了：先取消几个不用的（cca remote unpair）".into(),
             (429, "sessions") => "这台机器开着的可以接入的会话太多了".into(),
+            (404, "no_device") => "那台设备已经不在这个 Team 里了".into(),
+            (429, "shares") => "共享得太多了：先收回几个（cca remote share 看有哪些，cca remote unshare 收回）".into(),
+            (429, "their_shares") => "共享给那台设备的已经够多了：让那边去掉几个不看的".into(),
             _ => presence_why(&self.cfg, code, &j)?,
         };
         Ok(Err(Fault { code, error, text }))
@@ -166,12 +204,12 @@ impl Server {
 
     /// 这台服务器不认中转的那几个 op（旧版，或者没开中转）
     pub fn old(&self) -> String {
-        format!("{}还没开远程会话的中转（管理员要重新部署、把中转打开：cca team deploy）", label(self.kind))
+        format!("{}还没开远程会话的中转（管理员要重新部署、把中转打开：cca team deploy）", label_of(self))
     }
 
     /// 这台服务器不认手机（旧版，不认 `pair_open` 的 guest 这一项；或者用 --no-guests 关掉了）
     pub fn no_guest(&self) -> String {
-        format!("{}还不认手机，手机上接入不了（管理员要更新服务器：cca team deploy）", label(self.kind))
+        format!("{}还不认手机，手机上接入不了（管理员要更新服务器：cca team deploy）", label_of(self))
     }
 
     /// 配置：{url, pins, …}（给手机的二维码要地址和证书指纹）
@@ -184,14 +222,7 @@ impl Server {
             Ok(j) => j,
             Err(f) => return Ok(Err(f)),
         };
-        let got = (|| {
-            Some(Ticket {
-                tid: j.str("tid")?.to_string(),
-                key: b64decode(&j.str("tkey")?, true).ok().filter(|k| k.len() == 32)?,
-                port: u16::try_from(j.at("port").as_int()?).ok().filter(|p| *p > 0)?,
-            })
-        })();
-        Ok(got.ok_or_else(|| Fault { code: 200, error: "bad".into(), text: "服务器回的票据看不懂".into() }))
+        Ok(Ticket::of(&j).ok_or_else(|| Fault { code: 200, error: "bad".into(), text: "服务器回的票据看不懂".into() }))
     }
 
     /// 连数据端口、说开场白、等它回 OK（接入方要等宿主那一头连上来，所以最多等 wait 秒）。
@@ -291,7 +322,7 @@ pub const HOST_WAIT: f64 = 5.0;
 
 /// 读够 n 个字节（握手用：流还是阻塞的），最多等到 end（`monotonic` 的秒数）：一个字节一个字节慢慢说的也到点不等（不然局域网里
 /// 有人拿着配对编号连上来，就能一直占着一个子进程）。对面先关了、到点了是 Err，读到的不够的那一截带在错误里看不到
-fn read_exact_or(s: &mut TcpStream, n: usize, end: f64) -> io::Result<Vec<u8>> {
+pub(super) fn read_exact_or(s: &mut TcpStream, n: usize, end: f64) -> io::Result<Vec<u8>> {
     let mut buf = vec![0u8; n];
     let mut have = 0;
     while have < n {
@@ -318,16 +349,19 @@ fn read_exact_or(s: &mut TcpStream, n: usize, end: f64) -> io::Result<Vec<u8>> {
 /// 握手时拒绝对方的原因
 pub const REFUSE_UNKNOWN: u8 = 1;
 pub const REFUSE_VERSION: u8 = 4;
+/// 不认这个共享（member.rs）
+pub const REFUSE_SHARE: u8 = 5;
 
 fn refusal(code: u8) -> &'static str {
     match code {
         REFUSE_UNKNOWN => "那台机器不认这个配对（它取消了配对，或者刚改成不让这台机器接入）",
         REFUSE_VERSION => "两台机器的 cca 版本差太多：都更新到最新的",
+        REFUSE_SHARE => "那台机器不认这个共享（收回了、到期了，或者不是共享给这台设备的）",
         _ => "那台机器拒绝了",
     }
 }
 
-fn refuse(s: &mut TcpStream, code: u8) {
+pub(super) fn refuse(s: &mut TcpStream, code: u8) {
     let _ = s.write_all(&[b'C', b'R', 0x7f, code]);
 }
 
@@ -561,6 +595,32 @@ mod tests {
         assert_eq!(ctl_next(&mut buf), Some((F_BYE, Vec::new())));
         assert_eq!(ctl_next(&mut buf), None, "这一帧还没到齐");
         assert_eq!(buf.len(), 4);
+    }
+
+    /// 票据里的编号原样写进数据端口的那一行：不是 32 个小写的十六进制字符的不用，免得服务器借它往别处说几行话
+    #[test]
+    fn a_ticket_says_only_what_it_should() {
+        let (tid, tkey) = ("ab".repeat(16), crate::py::base64::b64encode(&[7u8; 32]));
+        let of = |tid: &str, tkey: &str, port: i64| {
+            Ticket::of(&crate::dict! { "v" => 1, "ok" => true, "tid" => tid, "tkey" => tkey, "port" => port })
+        };
+        let t = of(&tid, &tkey, 18444).expect("好的票据");
+        assert_eq!((t.tid.as_str(), t.key.as_slice(), t.port), (tid.as_str(), &[7u8; 32][..], 18444));
+        let (line, _) = crypto::relay_line("view", &t.tid, &t.key, "0011223344556677");
+        assert_eq!(line.matches('\n').count(), 1, "{line:?}");
+        for bad in [
+            "",
+            "ab",
+            &tid.to_uppercase(),
+            &format!("{tid}0"),
+            &format!("{}\n", &tid[1..]),
+            &format!("{tid}\nEHLO x"),
+            &format!("{} {}", &tid[..15], &tid[..16]),
+        ] {
+            assert!(of(bad, &tkey, 18444).is_none(), "{bad:?}");
+        }
+        assert!(of(&tid, "AAAA", 18444).is_none() && of(&tid, "", 18444).is_none());
+        assert!(of(&tid, &tkey, 0).is_none() && of(&tid, &tkey, 70000).is_none());
     }
 
     /// 两头真的握手、通道接在真的连接上：分块到、大块的、对面关了、被人改了

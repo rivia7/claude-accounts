@@ -129,29 +129,6 @@ fn shows(t: &mut Term, needle: &str, limit: Duration) -> bool {
     }
 }
 
-/// 进程 pid 的父进程；问不到是 0。Linux 上读 /proc/<pid>/stat（busybox 的 ps 不认 `-o ppid= -p`）：
-/// "pid (comm) state ppid …"，comm 里可以有空格和括号，从最后一个 ) 往后数
-#[cfg(target_os = "linux")]
-fn parent_of(pid: i32) -> i32 {
-    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { return 0 };
-    stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(1)).and_then(|ppid| ppid.parse().ok()).unwrap_or(0)
-}
-
-/// 进程 pid 的父进程（`ps -o ppid= -p pid`）；问不到是 0
-#[cfg(not(target_os = "linux"))]
-fn parent_of(pid: i32) -> i32 {
-    let mut ps = kit::proc::Cmd::new("/bin/ps");
-    ps.args(["-o", "ppid=", "-p", &pid.to_string()]).timeout(secs(30));
-    ps.output().map(|out| out.out().trim().parse().unwrap_or(0)).unwrap_or(0)
-}
-
-/// `os.kill(pid, 9)`
-fn kill9(pid: i32) {
-    // SAFETY: kill 只是发信号；pid 是这条用例刚问到的那个转接进程
-    let rc = unsafe { libc::kill(pid, libc::SIGKILL) };
-    assert!(rc == 0, "kill -9 {pid}：{}", std::io::Error::last_os_error());
-}
-
 /// 路径照字面放进 pgrep 的正则里：只转义 ERE 里有别的意思的那几个字符（regex::escape 连 - # & ~ 也转义，
 /// 那是它自己的写法，别的 pgrep 不一定认）
 fn ere(text: &str) -> String {
@@ -576,8 +553,9 @@ fn pair(shower: &Device, joiner: &Device) -> (String, String) {
 
 fn pair_list_attach(t: &mut Ctx) {
     let (fx, a, b, asked) = client_fx(t);
-    assert_eq!(asked.far(&b), no_rows(), "没配对过：不问服务器");
-    assert_eq!(b.sent(None), no_values());
+    // 没配对过也问一声：Team 里的设备有没有把会话共享给它（remote_share.rs）
+    assert_eq!(asked.far(&b), no_rows());
+    assert_eq!(rows_of(&Value::from(b.sent(None)), &["op", "pids", "shares"]), [list!["relay_list", list![], true]]);
     let mut h = session(&a); // 配对之前就开着的会话，配对以后也接得上
     let (code, pid) = pair(&a, &b);
     let pid = pid.as_str();
@@ -2053,16 +2031,13 @@ fn the_link_process_is_killed(t: &mut Ctx) {
     let sid = sid.as_str();
     let mut v = relay::term(&b, &["remote-attach", sid]);
     v.expect("<ready 24 80");
-    let pattern = format!("remote-link {sid}");
-    let links = relay::pgrep(&pattern);
-    assert_eq!(links.len(), 2, "转接进程，和它为这个接入方分出来的那一个");
-    // 父进程不在这两个里的那个
-    let link = *links.iter().min_by_key(|pid| links.contains(&parent_of(**pid))).expect("两个里的一个");
-    kill9(link);
+    let (link, kids) = relay::link_procs(sid);
+    assert_eq!(kids.len(), 1, "它为这个接入方分出来的那一个");
+    relay::signal(link, libc::SIGKILL);
     // 没人管着的那个子进程自己走（不然配对表变了它也照转）：接入方那头断开，说一句、自己接着试；会话不受影响
     let mark = v.mark();
     v.expect_in("连接断了，正在重新接上", secs(20), mark);
-    wait_for("子进程都走了", secs(20), || relay::pgrep(&pattern).len() <= 1);
+    wait_for("子进程都走了", secs(20), || relay::pgrep(&format!("remote-link {sid}")).len() <= 1);
     h.send("say link-was-killed\n");
     h.expect("<link-was-killed>");
     v.send("say typed-while-cut-off\n"); // 断着的时候敲的不攒着：接上以后不会迟到

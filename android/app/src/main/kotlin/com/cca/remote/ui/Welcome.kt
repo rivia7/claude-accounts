@@ -73,6 +73,7 @@ fun Welcome(model: AppModel, demo: Boolean, openSettings: () -> Unit) {
                     }
                     BigButton("扫码配对", onClick = { model.startPairing() }, modifier = Modifier.padding(top = 4.dp), glyph = Glyph.Qr)
                 }
+                Text(Texts.sharedScanHint, style = Type.footnote, color = palette.secondary, textAlign = TextAlign.Center)
                 if (demo) {
                     Text("演示模式", style = Type.footnote, color = palette.secondary)
                 } else {

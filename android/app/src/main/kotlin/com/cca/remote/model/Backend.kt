@@ -19,11 +19,12 @@ import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.SerialQueue
 import com.cca.remote.kit.ServerPaths
 import com.cca.remote.kit.ServerRef
+import com.cca.remote.kit.ShareReply
 import com.cca.remote.kit.SwarmReply
 
 /**
  * 界面背后的那一头（ios/App/Model/Backend.swift）：真的（kit 的 RemoteClient，连服务器）或者演示（DemoBackend，不联网）。
- * 除了 peers、deviceName、link 都是阻塞的（联网、算密钥、等那台电脑回话）：AppModel 在 Dispatchers.IO 上调；link 只是建好，start 以后在后台接
+ * 除了 peers、shares、deviceName、link 都是阻塞的（联网、算密钥、等那台电脑回话）：AppModel 在 Dispatchers.IO 上调；link 只是建好，start 以后在后台接
  */
 interface Backend {
     val isDemo: Boolean
@@ -33,6 +34,10 @@ interface Backend {
 
     fun peers(): List<Peer>
 
+    /** 别人只共享给这台手机看的会话（kit 的 RemoteClient.shares：一个会话一项，不算配对的电脑；测试里假的没有） */
+    fun shares(): List<Peer> = emptyList()
+
+    /** 配对的电脑和它们上面的会话，再是共享来的会话 */
     fun list(): List<PeerListing>
 
     /** 没成是 kit 的 RemoteFailure（code 是原因） */
@@ -74,6 +79,9 @@ interface Backend {
     /** 多账号协作的看板、判别器的偏好表（远程管理的 swarm_board、swarm_route）：启动器自己答，回的是数据 */
     fun swarm(peer: Peer, launcher: HostLauncher, op: ManageOp): SwarmReply
 
+    /** 会话共享（kit 的 Share.kt，RemoteClient.sharing）：请那台电脑共享、停止共享，问它共享给了谁 */
+    fun sharing(peer: Peer, launcher: HostLauncher, op: ManageOp): ShareReply
+
     /**
      * 给会话起别名（列表里长按的「重命名…」）：经服务器接上它那台电脑上的宿主说一句（不接进会话），宿主改好了回清理过的别名。
      * 空的是去掉别名
@@ -96,6 +104,8 @@ class LiveBackend(store: RemoteStore, deviceName: String) : Backend {
         }
 
     override fun peers(): List<Peer> = client.peers()
+
+    override fun shares(): List<Peer> = client.shares()
 
     override fun list(): List<PeerListing> = client.list()
 
@@ -128,6 +138,8 @@ class LiveBackend(store: RemoteStore, deviceName: String) : Backend {
     override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult = client.manage(peer, launcher.sid, op)
 
     override fun swarm(peer: Peer, launcher: HostLauncher, op: ManageOp): SwarmReply = client.swarm(peer, launcher.sid, op)
+
+    override fun sharing(peer: Peer, launcher: HostLauncher, op: ManageOp): ShareReply = client.sharing(peer, launcher.sid, op)
 
     override fun rename(peer: Peer, session: RemoteSession, alias: String): RenameResult = client.rename(peer, session.sid, alias)
 

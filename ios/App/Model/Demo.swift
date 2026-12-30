@@ -17,10 +17,15 @@ final class DemoBackend: Backend {
     private var aliases: [String: String] = [:]
     /// 在终端里定过评审的意见交不交的会话：不再列它等着的意见
     private var reviewed: Set<String> = []
+    /// 别人只共享给这台手机看的会话（一个会话一项）；这台手机请电脑共享出去的（会话编号 → 现在给了谁）
+    private var incoming: [Peer]
+    private var given: [String: [SessionShare]]
 
     init() {
         let server = ServerRef(url: "https://demo.example.com", pins: [])!
         let now = Date().timeIntervalSince1970
+        incoming = [DemoShares.incoming(server, now: now)]
+        given = [DemoShares.sid: [DemoShares.first(now: now)]]
         all = [
             Peer(pid: String(repeating: "a1", count: 16), fp: "SHA256:demo-studio", name: "工作室的 Mac mini", at: now - 86400 * 9, server: server,
                  team: "示例 Team"),
@@ -31,6 +36,11 @@ final class DemoBackend: Backend {
 
     var isDemo: Bool { true }
     func peers() -> [Peer] { all }
+
+    func shares() -> [Peer] {
+        let now = Date().timeIntervalSince1970
+        return incoming.filter { ($0.share?.until ?? 0) > now }
+    }
 
     func list() async -> [PeerListing] {
         try? await Task.sleep(for: .milliseconds(350))
@@ -92,7 +102,7 @@ final class DemoBackend: Backend {
             let status = DemoAccounts.status(p.pid, machine: p.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
             return PeerListing(peer: p, gone: false, sessions: listed.filter { !ended.contains($0.sid) }.map(dressed), failure: nil,
                                status: status, statusServed: true, launcher: DemoLaunch.launcher(p, reviews: status.flatMap(DemoLaunch.reviews)))
-        }
+        } + shares().map { PeerListing(peer: $0, gone: false, sessions: DemoShares.sessions($0, started: t), failure: nil) }
     }
 
     func launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int,
@@ -125,8 +135,8 @@ final class DemoBackend: Backend {
         switch op {
         case .usage, .cost:
             break
-        case .swarmBoard, .swarmRoute:
-            // 看板、偏好表回的是数据，经 swarm(peer:launcher:op:)
+        case .swarmBoard, .swarmRoute, .shareList, .share, .shareLink, .unshare:
+            // 看板、偏好表、会话共享回的是数据，经 swarm(peer:launcher:op:)、sharing(peer:launcher:op:)
             return .refused(code: "bad", text: "")
         case .remote(let on):
             tweaks.remote[peer.pid] = on
@@ -514,6 +524,56 @@ final class DemoBackend: Backend {
         }
     }
 
+    /// 会话共享（工作室的 Mac mini 让这台手机管理它）：Team 里的几台设备照 DemoShares 写好的；共享、停止照着改，让对方操作、给 Team 外面的链接
+    /// 先问一句（和真的 cca 问的一样），同意了才做。链接是演示的，扫了打不开
+    func sharing(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ShareReply {
+        try? await Task.sleep(for: .milliseconds(600))
+        guard launcher.usable else { return .failed(RemoteFailure("nohost")) }
+        guard launcher.info.canManage else { return .refused(code: "denied", text: "") }
+        guard op.payload != nil else { return .failed(RemoteFailure("bad_ask")) }
+        let now = Date().timeIntervalSince1970
+        let gone = ShareReply.refused(code: "no_session", text: "那台电脑上没有这个会话了：刷新一下")
+        switch op {
+        case .shareList(let s):
+            guard !ended.contains(s) else { return gone }
+            return .list(SessionSharing(team: peer.team, members: DemoShares.members, shares: current(s, now)))
+        case .share(let s, let to, let control, let life, let granted):
+            guard !ended.contains(s) else { return gone }
+            let picked = DemoShares.members.filter { to.contains($0.id) }
+            let who = picked.map { "「\($0.name)」" }.joined(separator: "、")
+            guard granted || !control else {
+                return .consent(title: "让 Team 里的设备操作会话", question: "让\(who)操作这个会话吗？", detail: DemoShares.controlDetail(picked, Texts.shareLife(life)))
+            }
+            let until = DemoShares.seconds(life).map { now + $0 }
+            given[s] = current(s, now).filter { x in !picked.contains { $0.id == x.member } }
+                + picked.map { SessionShare(id: Self.newID(), outside: false, name: $0.name, control: control, until: until, member: $0.id) }
+            return .done(text: "已经共享给\(who)（\(Texts.shareAccess(control: control))）", shares: current(s, now), link: nil)
+        case .shareLink(let s, let life, let granted):
+            guard !ended.contains(s) else { return gone }
+            guard granted else {
+                return .consent(title: "共享给 Team 外面的人", question: "给一个只能看的链接吗？", detail: DemoShares.linkDetail(Texts.shareLife(life)))
+            }
+            let link = SharedLink(id: Self.newID(), url: DemoShares.url(peer), until: now + 600)
+            given[s] = current(s, now) + [SessionShare(id: link.id, outside: true, name: "", waiting: true, until: link.until)]
+            return .done(text: "共享链接好了：10 分钟内有效，只能一台设备打开", shares: current(s, now), link: link)
+        case .unshare(let id):
+            guard let s = given.first(where: { $0.value.contains { $0.id == id } })?.key else {
+                return .refused(code: "no_share", text: "这个共享已经没有了：刷新一下")
+            }
+            given[s] = current(s, now).filter { $0.id != id }
+            return .done(text: "已经停止共享", shares: current(s, now), link: nil)
+        default:
+            return .failed(RemoteFailure("bad_ask"))
+        }
+    }
+
+    /// 一个会话现在共享给了谁：到点了的、没人打开的链接过了 10 分钟的不算
+    private func current(_ sid: String, _ now: Double) -> [SessionShare] {
+        (given[sid] ?? []).filter { ($0.until ?? .infinity) > now }
+    }
+
+    private static func newID() -> String { (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined() }
+
     /// 一起恢复默认别名（和真的 cca team reset-aliases 一样算、一样说）：优先 team 给的，它没给的照第一个；有要改的先问（单子的编号是演示的），
     /// 同意了照改
     private func aliasResetAll(peer: Peer, team: String?, scope: String?) -> ManageResult {
@@ -542,24 +602,28 @@ final class DemoBackend: Backend {
         try await Task.sleep(for: .milliseconds(500))
         progress(.confirming)
         try await Task.sleep(for: .milliseconds(400))
-        let p = Peer(pid: Bytes((0..<16).map { _ in UInt8.random(in: 0...255) }).map { String(format: "%02x", $0) }.joined(),
-                     fp: "SHA256:demo", name: Texts.nonEmpty(invite.machine) ?? "演示的电脑", at: Date().timeIntervalSince1970,
-                     server: invite.server, team: invite.team)
-        all.append(p)
+        // 共享的链接：多出一个只能看的会话，1 小时后就没有了
+        let now = Date().timeIntervalSince1970
+        let p = Peer(pid: Self.newID(), fp: "SHA256:demo", name: Texts.nonEmpty(invite.machine) ?? "演示的电脑", at: now,
+                     server: invite.server, team: invite.team, share: invite.share ? PeerShare(sid: Self.newID(), until: now + 3600) : nil)
+        if invite.share { incoming.append(p) } else { all.append(p) }
         return p
     }
 
     func unpair(_ peer: Peer) async -> Bool {
         all.removeAll { $0.pid == peer.pid }
+        incoming.removeAll { $0.pid == peer.pid }
         return true
     }
 
-    /// 列出来的会话换上在列表里改过的别名；能操作的都改得了名、贴得了图片（演示的终端里贴了只显示一行字）；评审的意见在终端里定过了的不再列（只剩谁在评）
+    /// 列出来的会话换上在列表里改过的别名、现在共享给了几个；能操作的都改得了名、共享得了、贴得了图片（演示的终端里贴了只显示一行字）；
+    /// 评审的意见在终端里定过了的不再列（只剩谁在评）
     private func dressed(_ s: RemoteSession) -> RemoteSession {
         let i = s.info
         let info = SessionInfo(machine: i.machine, tool: i.tool, name: i.name, cwd: i.cwd, since: i.since, viewOnly: i.viewOnly, aid: i.aid,
                                canEnd: i.canEnd, topic: i.topic, alias: aliases[s.sid] ?? i.alias, canRename: true, canImage: true,
-                               swarm: i.swarm, turn: i.turn, review: reviewed.contains(s.sid) ? DemoReview.decided(i.review) : i.review)
+                               swarm: i.swarm, turn: i.turn, review: reviewed.contains(s.sid) ? DemoReview.decided(i.review) : i.review,
+                               canShare: true, shared: current(s.sid, Date().timeIntervalSince1970).count)
         return RemoteSession(sid: s.sid, info: info, online: s.online, viewers: s.viewers, busy: s.busy)
     }
 
@@ -611,6 +675,64 @@ enum DemoReview {
     /// 定了以后：没有等着定的，还开着评审（宿主说的就是这样）
     static func decided(_ r: Review?) -> Review? {
         r.flatMap { r in r.by.flatMap { Review(to: r.to, n: 0, items: [], by: $0) } }
+    }
+}
+
+/// 演示的会话共享：Team 里的几台设备；工作室的 Mac mini 上「部署排查」已经共享给了其中一台；别人共享给这台手机的一个会话（小李的，Codex）
+enum DemoShares {
+    /// 已经共享着的那个会话（「部署排查」）
+    static let sid = String(repeating: "1", count: 32)
+    static let members = [
+        ShareMember(id: "b2b2b2b2b2b2b2b2", name: "MacBook Air", seenAge: 40),
+        ShareMember(id: "d4d4d4d4d4d4d4d4", name: "小王的 MacBook Pro", seenAge: 20),
+        ShareMember(id: "e5e5e5e5e5e5e5e5", name: "机房的 Linux", seenAge: 3 * 3600),
+    ]
+
+    static func first(now: Double) -> SessionShare {
+        SessionShare(id: String(repeating: "d4", count: 16), outside: false, name: members[1].name, until: now + 5 * 3600, watching: true, member: members[1].id)
+    }
+
+    static func incoming(_ server: ServerRef, now: Double) -> Peer {
+        Peer(pid: String(repeating: "c3", count: 16), fp: "SHA256:demo-shared", name: "小李的 Mac Studio", at: now - 600, server: server, team: nil,
+             share: PeerShare(sid: String(repeating: "4", count: 32), until: now + 50 * 60))
+    }
+
+    /// 共享来的那一个会话（和真的一样：只说得出是哪个程序、别名、什么时候起的）
+    static func sessions(_ p: Peer, started t: Double) -> [RemoteSession] {
+        guard let s = p.share else { return [] }
+        return [RemoteSession(sid: s.sid, info: SessionInfo(machine: p.name, tool: "codex", name: "", cwd: "", since: t - 35 * 60, viewOnly: true, alias: "数据迁移"),
+                              online: true, viewers: 1)]
+    }
+
+    static func seconds(_ l: ShareLife) -> Double? {
+        switch l {
+        case .end: return nil
+        case .halfHour: return 1800
+        case .hour: return 3600
+        case .workday: return 8 * 3600
+        case .day: return 86400
+        case .week: return 7 * 86400
+        }
+    }
+
+    /// 演示的链接：样子和真的一样，服务器是演示的
+    static func url(_ p: Peer) -> String {
+        let name = p.name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        return "cca-remote://share?v=1&u=https%3A%2F%2Fdemo.example.com&c=DEMO-DEMO-DEMO-DEMO&n=\(name)"
+    }
+
+    // 电脑上的 cca 问的那两句的说明（和 bash 的 remote_share 一样）
+    static func controlDetail(_ to: [ShareMember], _ life: String) -> String {
+        let who = to.map { "「\($0.name)」" }.joined(separator: "、")
+        let ids = to.map { "「\($0.name)」是 \($0.id)" }.joined(separator: "、")
+        return "\(who)能接进这一个会话，看得到它最近留着的输出和之后屏幕上的一切，还能往里打字：等于能在这台机器上用这个账号让会话里的工具执行命令、改文件。"
+            + "改不了名、结束不了会话，看不到这台机器上别的会话。多久：\(life)，随时能停止共享。只想让对方看的话，共享成「只能看」。"
+            + "有哪些设备是 Team 的服务器说的，要确认没弄错，就和对方对一下核对码：\(ids)（对方运行 cca remote share 看得到自己的）。"
+    }
+
+    static func linkDetail(_ life: String) -> String {
+        "10 分钟内第一台打开链接的设备（手机上的 cca App、装了 cca 的电脑）能看这一个会话 \(life)：它最近留着的输出和之后屏幕上的一切，里面有密钥、私人信息的话对方也看得到。"
+            + "对方只能看：打不了字、改不了名、结束不了会话，看不到这台机器上别的会话。到时间、会话结束或者你停止共享就断开。谁先打开就是谁的，只发给要给看的人。"
     }
 }
 

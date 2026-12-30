@@ -37,8 +37,17 @@ pub struct Limits {
     pub tickets_dev: usize,
     /// 一台设备同时开着几个可以接入的会话（SESSIONS_DEV，Py:915 是 8；3.7.10 起 101：100 个远程会话加上启动器）
     pub sessions_dev: usize,
-    /// 一个会话同时几处接入（VIEWERS，Py:916）
+    /// 一个会话同时几处接入（VIEWERS，Py:916）；会话共享给的另算（`viewers_share`）
     pub viewers: usize,
+    /// 会话共享：同一个共享同时几处接着（断了重新接上时，旧的那一处可能还没断干净）。和 `viewers` 分开算：拿着一个链接的人一直接着几处，
+    /// 也占不掉主人自己的手机、电脑的。一个会话最多共享给 `shares_sid` 个，所以这一项加起来也有头
+    pub viewers_share: usize,
+    /// 会话共享：一个会话最多共享给几个（级别 6 起）
+    pub shares_sid: usize,
+    /// 会话共享：一台设备最多共享出去几个、最多收着几个（各算各的）
+    pub shares_dev: usize,
+    /// 会话共享一共最多几个
+    pub shares_max: usize,
 }
 
 impl Limits {
@@ -56,6 +65,10 @@ impl Limits {
         tickets_dev: 128,
         sessions_dev: 101,
         viewers: 4,
+        viewers_share: 2,
+        shares_sid: 8,
+        shares_dev: 32,
+        shares_max: 4096,
     };
 }
 
@@ -228,6 +241,7 @@ mod tests {
         );
         assert_eq!((d.max_team_members, d.max_invites), (256, 64));
         assert_eq!((d.pair_slots, d.edges_dev, d.edges_max, d.tickets_dev, d.sessions_dev, d.viewers), (4, 16, 4096, 128, 101, 4));
+        assert_eq!((d.shares_sid, d.shares_dev, d.shares_max, d.viewers_share), (8, 32, 4096, 2)); // 会话共享的：Python 那一份没有
         let small = Limits { max_keys: 3, ..Limits::DEFAULT };
         assert_eq!((small.max_keys, small.cost_slots), (3, 128));
     }

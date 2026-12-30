@@ -40,6 +40,7 @@ import com.cca.remote.model.AppTab
 import com.cca.remote.model.BrowserPickTarget
 import com.cca.remote.model.CostScope
 import com.cca.remote.model.CostSessionOrder
+import com.cca.remote.model.DemoShares
 import com.cca.remote.model.FileStore
 import com.cca.remote.model.GlanceSnapshot
 import com.cca.remote.model.GlanceStore
@@ -144,7 +145,10 @@ import kotlin.math.roundToLong
  *   能管理的电脑上这个工具（--es tool）的账号的「调整顺序」；browser-pick：头一台能管理的电脑上头一个能指定的账号的「机型和系统」；browsers：它上面所有账号的浏览器那一页；risk、cemetery：「账号风控」页的两样
  *   （cemetery 可以再给 --es axis source 按来源分、--es group max 只看一组、--es scroll compare|tombs|end 滚到哪一节）；manage-ask：重置额度前电脑上的 cca 问的那几句（在那个 ChatGPT 账号的页上问）；
  *   alias-teams：一起恢复默认别名，先问优先用哪个 Team 给的；alias-ask：选了 Team 以后要改的那张单子；list-manage：请它关掉「远程会话」，
- *   会话列表里那台电脑一组多一行「打开远程会话」；toast：结束会话没成的那一句
+ *   会话列表里那台电脑一组多一行「打开远程会话」；toast：结束会话没成的那一句；swarm-board、swarm-route：多账号协作的看板、判别器的偏好表
+ * - 会话共享（演示模式，照 iPhone 的 -screen）→ screen ready：--es screen share：「共享会话」那一页，挑了 Team 里的一台；share-control：再请电脑让它操作，
+ *   停在电脑上的 cca 问的那一句；share-link：给 Team 外面的人开好了链接（问的那一句答了同意）；shared-only：没配对过电脑，只有别人共享来的会话；
+ *   shared-ask：点了别人给的链接，先问一句
  * - --es launch 模板编号（可以再给 --es line 开场白、--es launch-account 账号的名字）：配好以后（或者本来就配过）等启动器列出这个模板，照「新建会话」
  *   那样启动 → launch size 列 行（新会话照多大起）、launch ok 新会话的编号 / launch fail 原因码 App 说的那句话；起来了接着像 --ez attach true 那样
  *   （state open …，后面几项照样）。那台电脑的 cca 让挑账号时挑 launch-account 给的那个，没给的话能挑的只有一个时挑它，挑不出来是 launch fail no_pick
@@ -223,7 +227,8 @@ object TestDriver {
                 accountPage(model, e, screen)
             "terminal", "terminal-full", "terminal-view", "terminal-keys", "terminal-review" -> demoTerminal(model, e.getString("screen") ?: "")
             "deck", "deck-full", "deck-keys" -> demoDeck(model, screen)
-            "launch", "reorder", "browser-pick", "browsers", "risk", "safeguard", "cemetery", "list-manage", "toast", "swarm-board", "swarm-route" -> remotePage(model, e, screen)
+            "launch", "reorder", "browser-pick", "browsers", "risk", "safeguard", "cemetery", "list-manage", "toast", "swarm-board", "swarm-route",
+            "share", "share-control", "share-link", "shared-only", "shared-ask" -> remotePage(model, e, screen)
             "widgets", "widgets-more" -> widgets(model, screen)
             "tutorial", "whatsnew" -> guidePage(model, e, screen)
         }
@@ -499,7 +504,7 @@ object TestDriver {
 
     /**
      * 截图用（演示模式）：新建会话、调整顺序、给账号的浏览器选机型和系统、所有账号的浏览器、账号风控（风险检测、Claude 墓碑）、关掉远程会话以后的会话列表、结束会话没成的那一句、多账号协作的看板（展开另存了全文的那一条）、
-     * 判别器的偏好表（在改「只读代码」那一类）→ screen ready
+     * 判别器的偏好表（在改「只读代码」那一类）、会话共享的几张（见最上面）→ screen ready
      */
     private suspend fun remotePage(model: AppModel, e: Bundle, screen: String) {
         if (!waitFor { model.state.value.fetchedAt != null }) return say("screen fail no_list")
@@ -586,6 +591,42 @@ object TestDriver {
                 val page = model.state.value.routeFor ?: return say("screen fail no_route")
                 page.route?.kind("review")?.let { k -> model.updateRoute(page.key) { it.edit(k) } }
                 page.route?.choices?.firstOrNull { it.spec == "codex:gpt-6.2-sol" }?.let { c -> model.updateRoute(page.key) { it.add(c) } }
+            }
+            "share", "share-control", "share-link" -> {
+                // 头一台能管理的电脑上头一个能共享的会话（「部署排查」）：等设备要到了挑第一台；share-control 再请电脑让它操作（停在问的那一句），
+                // share-link 是开好了链接。每一步都进一次启动器：两次要隔 3.2 秒
+                model.setTab(AppTab.Sessions)
+                model.setSorting(false)
+                val p = s.peers.firstOrNull { s.manageable(it) } ?: return say("screen fail no_manage")
+                val x = s.listing(p)?.sessions?.firstOrNull { s.canOpenShare(it, p) } ?: return say("screen fail no_share")
+                model.openShare(x, p)
+                if (!waitFor(10_000) { model.state.value.shareFor?.members != null }) return say("screen fail no_members")
+                val page = model.state.value.shareFor ?: return say("screen fail no_share")
+                if (screen == "share-link") {
+                    model.updateShare(page.key) { it.copy(outside = true) }
+                    model.makeShareLink(page.key)
+                    if (!waitFor(10_000) { model.state.value.shareFor?.ask != null }) return say("screen fail no_ask")
+                    model.state.value.shareFor?.ask?.let { model.answerShare(page.key, it, yes = true) }
+                    if (!waitFor(10_000) { model.state.value.shareFor?.link != null }) return say("screen fail no_link")
+                } else {
+                    page.members?.firstOrNull()?.let { m -> model.updateShare(page.key) { it.choose(m, true) } }
+                    if (screen == "share-control") {
+                        model.updateShare(page.key) { it.copy(control = true) }
+                        model.share(page.key)
+                        if (!waitFor(10_000) { model.state.value.shareFor?.ask != null }) return say("screen fail no_ask")
+                    }
+                }
+            }
+            "shared-only" -> {
+                // 没配对过电脑的手机，别人共享来一个会话：演示的电脑都取消配对
+                for (p in s.peers) model.unpair(p)
+                if (!waitFor { model.state.value.sharedOnly }) return say("screen fail still_paired")
+                model.dismissToast()
+            }
+            "shared-ask" -> {
+                // 点了别人给的共享链接（系统相机扫的、聊天里点的）：先问一句再打开
+                val p = s.shares.firstOrNull() ?: return say("screen fail no_share")
+                model.open(DemoShares.url(p))
             }
             "toast" -> {
                 // 结束会话没成的那一句（Mac App 的提示条）
@@ -707,7 +748,7 @@ object TestDriver {
         for (i in 0 until 60) {
             model.fetch()
             val s = model.state.value
-            target = s.peers.firstNotNullOfOrNull { p -> s.listings[p.pid]?.sessions?.firstOrNull { it.attachable }?.let { p to it } }
+            target = (s.peers + s.shares).firstNotNullOfOrNull { p -> s.listings[p.pid]?.sessions?.firstOrNull { it.attachable }?.let { p to it } }
             if (target != null) break
             delay(500)
         }

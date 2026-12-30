@@ -61,6 +61,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -88,8 +89,8 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * 会话列表（iPhone 的 SessionsView）：一台电脑一组（照配对的先后），组里是它上面这台手机能接入的会话。看得见时 15 秒查一次，
- * 下拉也查。「排序」：拖动右边的把手调整会话的先后，不点它也能长按一行拖（读屏用这一行的「上移」「下移」）。那台电脑让这台手机远程启动、
+ * 会话列表（iPhone 的 SessionsView）：一台电脑一组（照配对的先后），组里是它上面这台手机能接入的会话；别人只共享给这台手机看的会话另一组，在最后
+ * （ShareViews.kt 的 SharedRow）。看得见时 15 秒查一次，下拉也查。「排序」：拖动右边的把手调整会话的先后，不点它也能长按一行拖（读屏用这一行的「上移」「下移」）。那台电脑让这台手机远程启动、
  * 远程管理时，组里有「新建会话」「打开远程会话」，电脑的名字右边是「⋯」
  */
 @Composable
@@ -128,6 +129,28 @@ fun Sessions(model: AppModel, state: AppState, openSettings: () -> Unit) {
                 }
             }
             pageItem("g " + p.pid) { Machine(model, state, p, now) }
+        }
+        if (state.shares.isNotEmpty()) {
+            pageItem("h shared") {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 20.dp, bottom = 8.dp).semantics(mergeDescendants = true) { heading() },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    GlyphIcon(Glyph.People, tint = palette.secondary, size = 18.dp)
+                    Text(Texts.shareGroup, style = Type.subheadline.copy(fontWeight = FontWeight.SemiBold), color = palette.primary)
+                }
+            }
+            pageItem("g shared") {
+                Group(Modifier.clip(RoundedCornerShape(12.dp))) {
+                    state.shares.forEachIndexed { i, p ->
+                        key(p.pid) {
+                            if (i > 0) RowDivider(start = 36.dp)
+                            SharedRow(model, state, p, now)
+                        }
+                    }
+                }
+            }
         }
         pageItem("footer") { Footer(state, now) }
     }
@@ -419,7 +442,7 @@ private fun swarmColor(t: SwarmTurn?): Color? =
 /**
  * 一个会话：状态点、名字（起了别名的是别名，后面灰着写是哪个程序、哪个账号）、内容简介、在哪个文件夹、开了多久；点一下接入（终端那一页）。
  * 已经开着它的终端的（平板分栏里显示着的：「已接入」）换过去（和 Mac App 的「切换」一样）。长按弹出菜单（接入、只看，不操作；开着的是切换到
- * 它的终端、换一种接法、断开；起别名（重命名）；能操作的还能结束会话：先问一句；多账号协作的领队还有「看板」，会话离线了也有），会话列表里
+ * 它的终端、换一种接法、断开；起别名（重命名）；共享给别人；能操作的还能结束会话：先问一句；多账号协作的领队还有「看板」，会话离线了也有），会话列表里
  * 左滑露出「结束」、领队右滑露出「看板」（iPhone 的 swipeActions；账号页里没有：swipable）。正在结束的右边转圈、写「正在结束…」。
  * lift：会话列表里长按拖的手势（长按了没挪就放手时由它弹出菜单，见 SessionRows）；null 时长按直接弹出菜单（账号页）。actions：读屏的「上移」「下移」。
  * movable：排序时有没有把手（同一次协作的队员跟着第一行挪，自己没有）；nested：协作的队员，缩进、左边一道竖线，挂在领队下面（Mac App 的 SwarmBlock）；
@@ -450,8 +473,10 @@ internal fun SessionRow(
     // 正在起别名（弹出的框）；宿主说改得了的（能操作、电脑上的 cca 认）、没在等上一次改名的回话时才能改
     var renaming by remember(s.sid) { mutableStateOf(false) }
     val canRename = s.attachable && s.info.canRename && s.sid !in state.renamingSessions
+    // 共享给 Team 里的设备、Team 外面的人（经远程管理请那台电脑做）
+    val canShare = s.attachable && !ending && state.canOpenShare(s, p)
     // 这个会话在 App 里开着、还接着的终端（平板分栏里显示着的；手机上看得到列表时一个都没接着）：点一下换过去，不再接一次
-    val open = liveTerminal(state, p, s)
+    val open = liveTerminal(state, p, s.sid)
     // 多账号协作的领队：这次协作的看板（电脑让这台手机管理它时，经远程管理要；会话离线了也看得了）
     val canBoard = !sorting && state.canOpenBoard(s, p)
     val hint = when {
@@ -503,6 +528,12 @@ internal fun SessionRow(
             if (canRename) {
                 add(CustomAccessibilityAction("重命名…") {
                     renaming = true
+                    true
+                })
+            }
+            if (canShare) {
+                add(CustomAccessibilityAction(Texts.shareMenu) {
+                    model.openShare(s, p)
                     true
                 })
             }
@@ -630,6 +661,13 @@ internal fun SessionRow(
                         Text(Texts.reviewWaiting(r.n, r.to), style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
+                // 共享着的（会话的说明里的 shared，能操作的配对才有）：给了几个；给了谁在长按菜单的「共享…」里看
+                if (s.info.shared > 0) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        GlyphIcon(Glyph.People, tint = palette.secondary, size = 14.dp)
+                        Text(Texts.shareRow(s.info.shared), style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
                 if (detail.isNotEmpty()) {
                     Text(
                         detail,
@@ -691,6 +729,12 @@ internal fun SessionRow(
                 MenuRow("重命名…", Glyph.Pencil) {
                     onMenu(false)
                     renaming = true
+                }
+            }
+            if (canShare) {
+                MenuRow(Texts.shareMenu, Glyph.People) {
+                    onMenu(false)
+                    model.openShare(s, p)
                 }
             }
             if (canEnd) {
@@ -765,8 +809,8 @@ private fun SessionRenameDialog(s: RemoteSession, p: Peer, onDismiss: () -> Unit
 
 /** 这个会话在 App 里开着、还接着的终端：断了、结束了的不算（跟着终端的状态变，不等下一次查列表） */
 @Composable
-private fun liveTerminal(state: AppState, p: Peer, s: RemoteSession): TerminalSession? {
-    val t = state.openTerminal(s.sid, p.pid) ?: return null
+internal fun liveTerminal(state: AppState, p: Peer, sid: String): TerminalSession? {
+    val t = state.openTerminal(sid, p.pid) ?: return null
     val ui by t.ui.collectAsState()
     return if (ui.isClosed) null else t
 }
@@ -803,7 +847,8 @@ private fun Footer(state: AppState, now: Double) {
             Text(Texts.agoPhrase(now - at) + "查询", style = Type.footnote.copy(fontFeatureSettings = Type.digits), color = palette.secondary)
         }
         Text(
-            "只有电脑上用 cca 启动、且打开了「之后启动的会话可以重新接入」的会话才会显示在这里。断开后，会话仍在电脑上运行。",
+            if (state.sharedOnly) Texts.sharedOnlyFooter
+            else "只有电脑上用 cca 启动、且打开了「之后启动的会话可以重新接入」的会话才会显示在这里。断开后，会话仍在电脑上运行。",
             style = Type.footnote,
             color = palette.secondary,
         )

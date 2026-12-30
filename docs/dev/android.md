@@ -24,6 +24,7 @@ iPhone App（ios.md）在 Android 上的那一份：和它一样是服务器上�
 | A14 | 分屏里打开会话不自己弹键盘（和 iPad 同一次：「终端」的「什么时候接键盘」） | 做完了（2026-12-06）：用户在折叠屏上分屏时，打开远程会话软键盘和按键条一下子占掉窗口的一大半。分屏、自由窗口里（`isInMultiWindowMode`）没接实体键盘时，打开会话、平板分栏里换到一格、盖着的那一页拿掉以后 App 不自己弹软键盘，只拿焦点，点了终端才弹；软键盘已经在别的终端上弹着的（分栏里换一格）照样接过来，刚点了的那一格不收回去，盖上以前用户弹着的拿掉以后照样弹回来（`TermView.takeKeyboard`、`TermInput.popsKeyboard`；三处看接没接实体键盘的合成 `Configuration.hardKeys`）；整个屏幕时照旧。iPad 的分屏、侧拉、台前调度同一次改的（`TerminalSurface.autoFocus`）。`bash android/box.sh test` 单元测试 194 个（`:kit` 12、App 182：`TermInputTest` 多了分屏里弹不弹的一个）、截图 98 张（测试机的模拟器接着实体键盘、截图时不在分屏里：打开会话照旧接键盘，按键条在下面）；`bash android/box.sh e2e` 的 `android_kit` 通过 21 个（`term_page` 在测试机上照旧跳过）；`ios/test.sh` 过了（截图里 iPhone 整页的终端照旧一打开就弹键盘）；回归 1414 个都过。分屏那一路没在模拟器里试（Android 的模拟器接着实体键盘、截图的流程不进分屏，iPad 的分屏也没在模拟器里摆），要在真的折叠屏、iPad 上看 |
 | A15 | 平板、展开的折叠屏上打开会话也不自己弹键盘（A14 的后续，和 iPad 同一次：「终端」的「什么时候接键盘」） | 做完了（2026-12-06）：4.0.3 发出去以后，用户在展开的折叠屏上整个屏幕用（App 自己的左右分栏：左边会话列表、右边终端），打开会话照旧弹键盘，连会话列表一起盖住下半个屏幕：A14 只看了系统的分屏、自由窗口。改成 App 自己接键盘时只有手机整个屏幕显示才弹；平板、展开的折叠屏（`isTablet`：最窄的一边有 600dp，竖着拿、照手机排的整页终端也算）和分屏、自由窗口里一样只拿焦点，点了终端才弹（`TermInput.popsKeyboard` 多看一样 `tablet`）。iPad 上整个屏幕的分栏同一次改的：`TerminalSurface.autoFocus` 只看是不是 iPad（原来比窗口和屏幕大小的那一步用不着了）。`bash android/box.sh test` 单元测试 194 个（`TermInputTest` 分屏里弹不弹的那一个换成 `appTakesKeyboard`：手机、平板、分屏，接着实体键盘、键盘已经弹着的几种都算一遍）、截图 98 张（模拟器接着实体键盘：打开会话照旧接键盘）；`bash android/box.sh e2e` 的 `android_kit` 通过 21 个（`term_page` 照旧跳过）；`ios/test.sh --build` 过了。没接实体键盘的这一路照旧没在模拟器里试，要在真的折叠屏、iPad 上看 |
 | A16 | 一直显示按键条（和 iPhone / iPad 同一次：「终端」的 `ui/KeyBar.kt`，ios.md「按键」） | 做完了（2026-12-07）：用户在展开的折叠屏上看 Antigravity 的 /btw（要按 ↑ ↓ 翻），A15 起打开会话不弹键盘，按键条又跟着键盘才出来，得先点终端把键盘弹出来。改成能打字、没关掉的会话按键条一直在终端下面（平板分栏里在几格下面；键盘弹出来时在键盘上面），没弹软键盘、没接实体键盘时中间那一截最前面多一个回车；终端菜单里的「一直显示按键条」打勾，默认开着（`AppState.keysPinned`，设置里的键 `keysPinned`），关掉以后和以前一样。什么时候有、带不带回车在 `TermInput.keyBar`。`bash android/box.sh test` 单元测试 197 个（`TermInputTest` 多了 `keyBarShown`、`AppModelTest` 多了 `keysPinnedIsKept`）、截图 100 张（多了 `api37-terminal-keys`、`tablet-deck-keys`：收起键盘以后按键条还在终端下面、几格下面，多一个回车；模拟器接着实体键盘，别的几张照旧没有回车）；`bash android/box.sh e2e` 的 `android_kit` 通过 21 个（`in_the_emulator` 按键那一步最后点按键条上的回车把那一行交出去；`term_page` 在测试机上照旧跳过）。iPhone / iPad 那一半：`bash ios/test.sh` 过了、截图看过（`terminal-keys`、`ipad-deck-keys`，关着的样子带 `-keysPinned NO` 看过），模拟器里端到端过了（`in_the_simulator`：接着键盘时没有回车、收起键盘以后点它把那一行交出去；`back_from_the_background`）；回归 1421 个都过。没接实体键盘的这一路（软键盘弹出来、收起来时按键条跟着让）没在模拟器里试（Android 的模拟器接着实体键盘），菜单里点那个开关没有自动的测试（记不记得住有 `keysPinnedIsKept`，出不出来的规矩有 `keyBarShown`），要在真的折叠屏、iPad 上看 |
+| A17 | 会话共享：看别人共享来的会话、把电脑上的会话共享给别人（和命令行、Mac App、iPhone 同一次：remote.md「会话共享」，ios.md「会话共享」） | 做完了（2026-12-30，还没发布）：单元测试 264 个；`e2e` 27 条都过（两边互相共享、真的 App 打开链接接进去看、对方停了以后说一声），截图看过。真手机没试过。`:kit`：新的 `Share.kt`（iPhone 的 `Share.swift`）、`PairInvite.share`、`Peer.share`、`RemoteClient.shares` / `sharing`、`SessionInfo.canShare` / `shared`；`ccaguest` 的 `share`，对照多了 23 项（`KIT_CHECKS` 626 → 649，两边一样）。App：「共享会话」那一页、「共享给你的」一组、打开共享链接（清单里多接 `cca-remote://share?…`），二维码用本来就有的 ZXing core 算，共享链接掺的 X25519 用本来就有的 BouncyCastle（`Crypto.kt` 的 `LinkKey`），没加依赖，也没多要权限 |
 
 定下来的（维护者 2026-12-03，别重新讨论）：
 - 范围：做到和 iPhone App 一样（不只是远程会话），分阶段
@@ -47,7 +48,7 @@ Claude 提的、维护者没反对的：Kotlin + Jetpack Compose；minSdk 26（A
 | | iPhone、iPad | Android 手机、平板 |
 |---|---|---|
 | 数据 | 配对的电脑放上来的账号状态和会话的说明（协议核心 CcaRemoteKit） | 同一份（`:kit`，和 CcaRemoteKit 一个文件对一个文件） |
-| 页、操作 | 总览（点进去是账号页）、用量统计、折合金额（会话与评审）、远程会话、共享与同步；设置、配对、新手教程和提示卡片。接入（操作 / 只看）、贴图片、给会话起别名、远程启动、结束会话、远程管理 | 同左 |
+| 页、操作 | 总览（点进去是账号页）、用量统计、折合金额（会话与评审）、远程会话、共享与同步；设置、配对、新手教程和提示卡片。接入（操作 / 只看）、贴图片、给会话起别名、远程启动、结束会话、把会话共享给别人、看别人共享来的（只能看）、远程管理 | 同左 |
 | 通知 | Apple 的推送服务转来，通知扩展解开 | App 在前台服务里连着 Team 的服务器收（直推），自己解开 |
 | 小组件 | 主屏幕的小、中、大，锁屏上的长条 | 桌面上的「账号额度」，大小照桌面给的 |
 | 大屏、键盘 | iPad：侧栏、分栏（1、2、4 格），⌘ 的快捷键 | 平板：左边一竖排、分栏（1、2、4 格），Ctrl+Alt 的快捷键 |
@@ -73,6 +74,8 @@ Claude 提的、维护者没反对的：Kotlin + Jetpack Compose；minSdk 26（A
   （这台让手机远程管理，领队那一行看得了看板），标准截图（`sessions`、`dark-sessions`、`sorting`、平板的 `sessions`）里就有那一块；`drag_check` 跟着改
   （第一台电脑是三个会话、后面一次协作的三行，api37 另拖一次领队那一行），看板、判别器另截 `swarm-board`、`swarm-route`；那天在测试机上：`box.sh test`
   单元测试 198 个、截图 102 张、拖动调整先后两台都过，`e2e` android_kit 21 个过（跳过的一个是 `term_page`）
+- 会话共享（ios.md「会话共享」）：「共享会话」是盖在上面的一整页（iPhone 是弹出的一页）；二维码由 ZXing 算好、自己画（iPhone 是系统的 CoreImage），一样白底黑点、容错选中等；
+  复制的链接标成敏感的，系统的剪贴板小窗里不显示内容（Android 13 起），到时候不会自己拿掉（iPhone 定得了；链接 10 分钟没人打开就作废）；「共享给你的」那几行左滑露出的「不再显示」是自己画的，长按弹的菜单同「会话列表」
 - 配对（「App」）：扫码前问相机的权限，不给时是「允许使用相机」，拒绝两次以后换成「在系统设置里打开」，从系统设置回来重新看一眼；相机打不开时说用下面的「粘贴」；扫码是 CameraX + ZXing（反色的码也认）；
   「粘贴」是普通的按钮（iPhone 是系统的 `PasteButton`；Android 12 起系统提示「已粘贴」），剪贴板里没有字时说一句；正在配时返回键不管用（iPhone 是不能往下划掉）
 - 平板、键盘（「平板、键盘快捷键」）：iPad 的 ⌘ 换成 Ctrl+Alt（Android 把带 Meta 的组合键留给系统），粘贴是 Ctrl+Alt+V（iPad 的 ⌘V），系统的快捷键列表（Meta+/）里列着这几项；
@@ -230,18 +233,18 @@ android/
 `:app`（`app/src/main/kotlin/com/cca/remote/`）照 iPhone App（`ios/App`）的分法，样子、口径、说法照它（成对修改见 `.claude/rules/android-app.md`，终端、会话列表、平板的见 `android-terminal.md`）：
 - `model/`：`AppModel.kt`（整个 App 一份，放在 `CcaApp` 里，进程活着就在：状态是一个 `StateFlow<AppState>`，界面只读它、只调它的方法；配对的几步、15 秒查一次、会话的先后都在这里）、
   `Backend.kt`（真的经 `:kit` 的 `RemoteClient`，演示的不联网）、`Demo.kt`（演示的数据，和 iPhone 的 `Demo.swift` 一样）、`Store.kt` 和 `Keystore.kt`（下面「存的东西、权限」）、`Terminal.kt`（接着的终端，下面「终端」）、
-  `Guide.kt` 和 `WhatsNew.kt`（新手引导，下面「新手引导」）
+  `Guide.kt` 和 `WhatsNew.kt`（新手引导，下面「新手引导」）、`Share.kt`（「共享会话」那一页的数据，下面「远程启动、远程管理」的「会话共享」）
 - `ui/`：一页一个文件（`Welcome.kt` ↔ `RootView.swift` 的 `WelcomeView`、`Sessions.kt`、`Pair.kt`、`Settings.kt`，账号的几页见下面「账号的几页」，终端那几个见下面「终端」）；`Root.kt`（Navigation Compose：
   底下五个标签的那一页 → 设置 → 开源许可，配对是盖在上面的一层，跟着 `AppState.pairing` 走；终端在手机上也是盖在上面的一层，跟着 `AppState.terminal` 从右边滑进来，平板分栏时在「远程会话」右边：「平板、键盘快捷键」）；
   `Texts.kt`（界面上的字，照 `Texts.swift`）；`Design.kt`（颜色、字号、几样小部件：照 iPhone 的样子，不用 Material 默认的）；`Glyphs.kt`（自己画的十几个图标，不带 Material Icons 那个大包）；
-  `Scanner.kt`（CameraX 取景）、`Qr.kt`（ZXing 认，正的、反色的都认）；`Guide.kt`（新手教程、更新说明的卡片，各页顶上的提示卡片：下面「新手引导」）；
+  `Scanner.kt`（CameraX 取景）、`Qr.kt`（ZXing 认，正的、反色的都认；`QrCode` 算给对方扫的那一张：共享的链接）；`Guide.kt`（新手教程、更新说明的卡片，各页顶上的提示卡片：下面「新手引导」）；
   `Motion.kt`（进出全屏、平板分栏换布局的过渡动画：下面「终端」「平板、键盘快捷键」）
 - App 有新版本时会话列表上面提示、设置的「关于」里能下载（`AppVersion.kt`、`AppModel.kt` 的 `appUpdateOf`；iPhone 经 TestFlight 更新，没有这一样）：下面「新版本的提示」
 - `src/debug` 的 `TestDriver.kt`（iPhone 的 `TestDriver.swift`）：只在调试版里，`am start` 带的参数（`--es pair 链接`、`--ez demo true`、`--es screen 哪一页`……，说明在文件开头）让 App 自己走一遍、不点界面
   （账号的几页：`--es screen accounts|account|account-cost|account-fp|account-actual|stats|cost|cost-sessions|cost-sessions-usd|review-map|review-guide|sharing`，筛选照默认的、或者 `--es tool|plan|team|layout|days|scope` 给的，`--ei account N` 是照配对的先后第几个账号，摆好了、真的画到屏幕上了说 `screen ready`
   （Android 10 起听系统说「这一帧交出去了」：模拟器没有显卡，夜景那样的一页头一次要现编几十个着色器，两三秒才出来，界面线程早就闲着了）；
   远程启动、远程管理：`--es screen launch|reorder|browser-pick|browsers|risk|safeguard|cemetery|manage-ask|alias-teams|alias-ask|list-manage|toast`，和 iPhone 的 `-screen` 同名（`cemetery` 可以再给 `--es axis source`、`--es group max`、`--es scroll compare|tombs|end`，同 iPhone 的 `-axis`、`-group`、`-scroll`）；`--es launch 模板编号`（再给 `--es line`、`--es launch-account`）照「新建会话」那样起一个、接着接入，
-  说 `launch size 列 行`、`launch ok 会话编号` / `launch fail 原因码 那句话`，和 iPhone 的 `-test-launch` 一样；平板的分栏：`--es screen deck|deck-full`（和 iPhone 的同名：接入两个会话、再全屏），
+  说 `launch size 列 行`、`launch ok 会话编号` / `launch fail 原因码 那句话`，和 iPhone 的 `-test-launch` 一样；会话共享：`--es screen share|share-control|share-link|shared-only|shared-ask`，和 iPhone 的 `-screen` 同名；平板的分栏：`--es screen deck|deck-full`（和 iPhone 的同名：接入两个会话、再全屏），
   `--ez watch true` 一直说在哪一页、全不全屏、正在用哪一格（`watch 页 full|- 会话编号|none`），按了快捷键说 `key 名字`；小组件：`--es screen widgets|widgets-more`（照小组件的尺寸画的几个，
   `src/debug` 的 `widget/WidgetGallery.kt`，和 iPhone 的 `GlanceGallery` 同名的两页），`--ez glance true` 说 App 写给小组件的那一份（`glance 几个账号 工具:名字:标签=百分比,…`，和 iPhone 的 `-test-glance` 一样），
   `--ez widget true` 请桌面放一个，`--ez where true` 说 App 在哪一页；新手引导：`--es screen tutorial|whatsnew`（`--ei step 第几步`）、`--es tips off` 关掉提示卡片，和 iPhone 的
@@ -360,6 +363,11 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
   「全部备份」「全部同步」（`ManageOp.BrowserBackupAll`、不带账号的 `BrowserSyncNow`，等 90 秒；电脑放上来 `browser_now` 时，`Actions`，「全部同步」的图标是新画的 `Glyph.CloudSync`；4.1.1 的电脑是一个「全部备份并同步」）、自动同步的总开关、按工具一个账号一行（小字照 iPhone 的 `browsersNote`：Team 换了新的一版、还没换上的先说一句；行上的开关和「机型和系统…」，别的是同一个 `BrowserMenu`）
 - Team 的身份牌（照 iPhone，browser.md「套餐」的「身份牌」）：「共享与同步」里 Team 的卡片顶上一排（`TeamIdentity`：牌子、名字、「Pro · 你创建的」、服务器；`TeamGroup.plan`，几台电脑都在时照管理员的那台的），下面一行 `Texts.teamBrowser`；
   各页电脑的标题行（`MachineTitle` 的 `tier`）、账号页名字下面是 `TeamTag`，总览按 Team 筛着时按钮前面是它的牌子（`FilterMenu` 的 `seal`）。颜色只在牌子上，那一排的底和字都是中性的。画法在 `ui/Marks.kt`（`TierStyle`、`TierSeal`），哪一档照 `AppState.teamTier`
+- 会话共享（照 iPhone，新加的，remote.md「会话共享」、ios.md「会话共享」）：会话那一行长按的菜单（读屏是这一行的自定义操作）、终端的菜单里的「共享…」（`AppState.canOpenShare`：电脑说能共享、那台电脑让这台手机远程管理）打开 `ui/ShareViews.kt` 的 `ShareScreen`。
+  数据是 `model/Share.kt` 的 `SharePage`：iPhone 的是会变的对象，这边不变、改的时候 copy，`key` 认是哪一次打开的（关了又开的，晚到的回话不写进新的那一页，结果在底下的提示里说）；请电脑做的四样经 `Backend.sharing`（`:kit` 的 `RemoteClient.sharing`），
+  电脑要先问的用 `ShareAskDialog` 照原样问。别人共享来的是 `SharedRow`（会话列表最后一组「共享给你的」），打开链接走配对那一页（`Pair.kt`）；没配对过电脑、只有它们时只有「远程会话」那一页（`Root.kt` 的 `Home`，`AppState.sharedOnly`）。演示的照 `Demo.kt` 的 `DemoShares` 回话。
+  别人共享来的会话写来的通知不弹（`Terminal.kt` 的 `noted`，`PushTest` 的 `sharedSessionsNeverNotify`），只看的会话动不了剪贴板（`TermView.clip`）。
+  文件：`model/Share.kt` ↔ `Model/Share.swift`，`ui/ShareViews.kt` ↔ `Views/ShareViews.swift`，`ui/ShareTexts.kt` ↔ `ShareTexts.swift`（一字不差）
 - 文件和 iPhone 的对照：`ui/LaunchSheet.kt` ↔ `Views/LaunchSheet.swift`，`ui/ManageViews.kt` ↔ `Views/ManageViews.swift`，`ui/LaunchTexts.kt` 是 `Texts.swift` 里远程启动、
   远程管理的那一半，`model/Launch.kt` ↔ `Model/AppModel.swift` 里同名的几样（`LaunchTarget`、`ManageAsk`、`AliasResetAsk`、`ReorderTarget`、`BrowserPickTarget`、`TerminalGrid`）和 `LaunchSheet` 的 `same` / `opening`
 - 和 iPhone 不一样的：iPhone 长按是系统的菜单、左滑是列表自带的；这边长按松手时才弹菜单（按住拖是调整先后），左滑是 `SessionRow` 自己画的（露出的那一格 88dp 宽，点这一行收回去）；
@@ -623,7 +631,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
 - 要的权限、对外开放的界面写在 `tests/android_kit.rs` 的 `PERMISSIONS`、`EXPORTED`，说清楚为什么（装的时候、系统设置里用户看得到）：联网；相机（扫码，只在配对那一页、要扫的时候才问，拒绝两次以后系统不再弹，App 让去系统设置里开；没有相机、不给都能「粘贴」）；
   直推的那几样（「推送」）：发通知（Android 13 起要问）、前台服务和它的类型 remoteMessaging、开机以后接着连、唤醒锁、问一句不受省电优化限制（点了才问）、网络的状态（网络换了马上看一眼；CameraX 也带它），
   局域网直连的本地网络（Android 17 起，有能直接连的会话时问一次，「终端」）；除了发通知、本地网络都是普通权限，装的时候不问。依赖的清单带进来的写在 `LIBRARY_PERMISSIONS`：AndroidX core 给 App 自己定的签名级权限；签好的安装包要的正好是这两张表里的（`box.sh` 的 `APK_PERMISSIONS`，`release` 核对）。
-  对外开放的是 `MainActivity`，也接配对链接（`cca-remote://pair?…`，`singleTask`）：先问一句再配（和 iPhone 一样），转屏、换深色重建时不再处理同一个链接；
+  对外开放的是 `MainActivity`，也接配对、共享会话的链接（`cca-remote://pair?…`、`cca-remote://share?…`，`singleTask`）：先问一句再配、再打开（和 iPhone 一样），转屏、换深色重建时不再处理同一个链接；
   还有加小组件时选工具的 `WidgetSetup`（桌面是别的 App，要打得开它；带的小组件编号不是这个 App 的就直接关掉）。小组件的接收器不对外开放（系统的小组件服务照样发得进来）。
   依赖带进来的对外开放的（WorkManager 的 `SystemJobService`、`DiagnosticsReceiver`，Glance 的 `GlanceRemoteViewsService`，profileinstaller 的接收器）都要只有系统才有的权限，别的 App 用不了
 
@@ -637,7 +645,8 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   `kit::phone` 里共用的用例 `tests/ios_kit.rs`、`tests/android_kit.rs` 都登记了（`shared_cases`）；终端那一页在真的浏览器里（`term_page`：无界面的 Chrome，
   `tests/android_term.mjs` 照 `TermView` 的消息一下子交过去，回放的几段照各自的大小解析、之后说的大小排在它们后面；没有 Node 22 以上、没有 Chrome 时跳过，测试机上也是跳过的）
 - 测试机：`bash android/box.sh test`，编、单元测试（JUnit：`:kit` 的，其中 `PairCancelTest` 对着本机的假服务器（HTTPS，证书是 keytool 现做的）在等电脑回话时中断配对：不存配对、发 `pair_close`；
-  App 的 `StoreTest` 换一把普通的 AES 钥匙测封、开、对调、改过、换了钥匙，`TextsTest` 界面上的字，`QrTest` 照相机交来的样子拼一帧认二维码，
+  App 的 `StoreTest` 换一把普通的 AES 钥匙测封、开、对调、改过、换了钥匙，`TextsTest` 界面上的字，`QrTest` 照相机交来的样子拼一帧认二维码、自己画的那一张（共享的链接）扫得回来，
+  `ShareTest` 会话共享（那一页的规矩：最多挑 8 台、设备没要到、晚到的回话不改掉后来的；几句说法；演示的电脑当成真的走一遍：共享给一台、让它操作先问、给外面的链接先问、停止，打开别人的链接先问、只能看、不登记推送、不再显示，没配对过电脑只有共享来的会话时有哪几页），
   `AccountPagesTest` 账号的几页的口径和说法（拿演示的两台电脑：账号的先后、用量统计不列第三方 API、折合金额页只列有记录的第三方 API 账号（在官方账号后面、算进合计）、那一句建议、没有会话时那一句、合计是分开列的几行加起来（算上不在列表里的账号，无法识别账号列着、不算；所有设备、只看一台的都是）、不在列表里的账号去重（并成一项的电脑、两台电脑都放了同一个账号）和图的纵轴、合计下面的说明、一台电脑经几个 Team 配对时那几样只算一份、Team 不再分配时滚到折合金额是第几项、滚到模型检测和实际模型是第几项、请了检测模型以后什么时候不再说正在检测、演示的模型检测、总览里上次模型检测的结论（`overviewShowsTheLastModelCheck`：一个系列一句、读屏的整句最后是它、没比出来的不放、登录有问题时不放、提示卡片多的那一句）、几台电脑上的同一个账号总览只列一次（`overviewListsEachAccountOnce`：留哪一份（别的都一样时留能请电脑检测模型的）、没有 `aid` 的照列、别的电脑下面那一句）、别的设备查到、经 Team 同步来的额度（`usageFromAnotherDevice`：几句说法、没登录的账号还没有额度时那一句；`statsPreferTheLoggedInCopy`：用量统计先留登录着的那一份）、
   会话用量展开的几行、按时间 / 按金额排、评审导图（列哪几个会话、几台电脑放在一起的先后、账号和会话的说法、什么时候有入口、顶上列哪几台电脑）、各台电脑上传的那一行、共享与同步按 Team 分、总览一行几张卡片、工位显示器里滚动的代码每一帧都走），`CostChartTest` 图的纵轴、横轴、表头的日期（和 Mac App 的 `CostTests` 同几项），`CemeteryTest` Claude 墓碑那张夜景的排法（和 Mac App 的 `CemeteryTests` 同几条，星星、草用的骰子和 iPhone 掷出一样的数，会动的几处踩着同一个点），`SafeguardTest` 触发 SafeGuard 的次数和提醒（过了今天、这一周、这个月的当成 0 次，正建议停着的不标「建议先用」，几句说法和 Mac App 的 `SafeguardTests` 一样，提醒的开关），`ActualModelsTest` 实际模型（几句说法和 iPhone、Mac App 一字不差，哪几天的写法，那一节什么时候出现，演示数据读得出来），
   `LaunchManageTest` 远程启动、远程管理（开场白：换行、制表符换成空格，按码位数；新会话照多大起：上次打字时的、照屏幕估的、超出范围的收回来；新建会话那一页的几句话、列哪几个模板和账号、挑账号时每个账号下面那一句、起会话时打开并行评审（`launchWithReview`：什么时候有这个开关、那一句、带没带给电脑、没选好时说什么，风控问过再起也带着）；
@@ -689,6 +698,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   调整顺序、拖了一行以后的，关了远程会话以后的列表、没结束成的提示，长按一行的菜单、左滑露出的「结束」、点了以后问的那一句：TestDriver 的
   `--es screen launch|reorder|browser-pick|browsers|risk|safeguard|cemetery|manage-ask|alias-teams|alias-ask|list-manage|toast`，别的是 box.sh 经 uiautomator 找到那一处点、拖），
   api26 十四张：它的终端那两张（整页、全屏）是画不了终端的那一句说明，见「终端」，全屏那张看没有挖孔时两个小按钮放在细的那一条里；小组件那张是 Android 12 以前的画法），
+  api37 另有会话共享的五张（`--es screen share|share-control|share-link|shared-only|shared-ask`，和 iPhone 的同名：挑了 Team 里的一台、让它操作前问的那一句、开好了给外面的链接、没配对过电脑只有共享来的、点了链接先问的那一句），
   最后拖几下演示的会话（`drag_check`：uiautomator 找到那几行，`input swipe` 拖排序时的把手、连着三次；api37 再拖一次多账号协作的领队那一行（三行一起挪；api26 的屏幕矮，那一行在标签栏下面），再不点「排序」长按一行拖，
   `input motionevent` 要 Android 11 起；每次拖完 App 说出先后（TestDriver 的 `--ez order true`），不对就停）；再开平板（`tablet`：Pixel Tablet 的屏幕、Android 17；
   截图前先等任务栏换成在 App 里的样子（`taskbar_settled`：模拟器刚开机的十来秒里，桌面开着 App 也还当自己露在外面，任务栏的三个键往上挪 91 像素去对齐程序坞，
@@ -698,12 +708,12 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   用不了的那一项 App 不该说），再开着动画进出一次全屏（`motion_check`：系统的动画时长放回 1 倍，按两下 Ctrl+Alt+Enter，每按一下动画开始过、挪完了（TestDriver
   `--ez sizes true` 的 `glide`、`glide end`），框挪完了是最后的大小（没有 `glide stuck`），每一格的终端只改一次大小（`view`），api37 的整页终端也这样看一遍）。回归不跑它（要测试机）：动了 `android/`，提交前跑一遍、看截图
 - 端到端：`bash android/box.sh e2e`（几分钟）。这台 Mac 上照测试机的芯片交叉编好辅助程序、`cca-test`、`suite`（musl，和 `tests/linux.sh` 一样的编法），连同源码送过去；
-  那头编 `ccaguest`（`:guest:installDist`），在临时容器里跑 `suite --module android_kit`：`kit::phone` 里和 iPhone 共用的 13 个（对照 `kit::spec`，两份通过的项数都要正好是 `KIT_CHECKS`；配对、列会话、接入、敲键、只看、
+  那头编 `ccaguest`（`:guest:installDist`），在临时容器里跑 `suite --module android_kit`：`kit::phone` 里和 iPhone 共用的 15 个（对照 `kit::spec`，两份通过的项数都要正好是 `KIT_CHECKS`；配对、列会话、接入、敲键、只看、
   配对码不对和用过的（`wrong_pin_and_used_code`）、结束会话、改名和贴图片、评审找到的在手机上定（`a_phone_decides_review_findings`）、局域网直连、远程启动、远程管理（含普通屏幕、局域网直连的开关）、
-  远程管理里 Team 的几样（`a_phone_manages_team_things`）、推送、账号的状态（Android 的另查新版本的那一项 `android`）、服务器有入口时手机经它连（`a_phone_behind_an_entry`）），Android 才有的直推 `direct_pushes_reach_the_phone`（写在 `tests/android_kit.rs` 里，用 `kit::phone` 的 `Guest`）；
-  真的 cca（送去的辅助程序）、真的服务器（`kit::relay`），手机那一头是 `ccaguest`（`CCA_ANDROID_GUEST` 指给它；没有时这 14 个跳过，所以这台 Mac 上的回归里它们是跳过的）。
-  再加模拟器里真的 App：`in_the_emulator`（`CCA_ANDROID_APK` 指着调试版，没有时跳过）。suite 的容器和模拟器的容器共用网络（`--network container:`），`adb` 连得上它；App 经 `adb reverse` 连 suite 在 127.0.0.1 上起的服务器。
-  每次先卸载再装；配对链接像别的 App 那样打开（系统照清单交给 App，停在「先问一句」，问的是链接里写的那台电脑），再经 TestDriver 配对、
+  远程管理里 Team 的几样（`a_phone_manages_team_things`）、推送、账号的状态（Android 的另查新版本的那一项 `android`）、服务器有入口时手机经它连（`a_phone_behind_an_entry`）、会话共享的两头（`a_phone_opens_a_shared_session`、`a_phone_shares_a_session`）），Android 才有的直推 `direct_pushes_reach_the_phone`（写在 `tests/android_kit.rs` 里，用 `kit::phone` 的 `Guest`）；
+  真的 cca（送去的辅助程序）、真的服务器（`kit::relay`），手机那一头是 `ccaguest`（`CCA_ANDROID_GUEST` 指给它；没有时这 16 个跳过，所以这台 Mac 上的回归里它们是跳过的）。
+  再加模拟器里真的 App：`in_the_emulator`、`a_shared_session_in_the_emulator`（`CCA_ANDROID_APK` 指着调试版，没有时跳过）。suite 的容器和模拟器的容器共用网络（`--network container:`），`adb` 连得上它；App 经 `adb reverse` 连 suite 在 127.0.0.1 上起的服务器。
+  每次先卸载再装；配对链接像别的 App 那样打开（系统照清单交给 App，停在「先问一句」，问的是链接里写的那台电脑；共享会话的链接也这样打开一次），再经 TestDriver 配对、
   列会话（电脑上记着的是 App 的默认名字；box 把会话的说明封给新配的手机要一会儿，重开 App 查到为止，最多 30 秒），
   小组件（`widget`：box 放上来 alice 的用量，App 写给小组件的那一份另开一份读得出来（`--ez glance true`）；`--ez widget true` 请桌面放一个，点桌面问的那一句的「添加」，
   回到桌面画出 alice 那一行，点它打开 App 里 alice 的那一页（`--ez where true`）），
@@ -723,7 +733,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   才重建：事件日志里 MainActivity 又 onCreate 了）、换回来时一直数着；回到桌面、像系统那样关掉进程（调试版 `run-as` 发 SIGKILL）再打开接回原来那个终端；又关掉、
   先点小组件的链接（像小组件那样指名交给 MainActivity：清单对外只接配对链接）再打开照点的不接回；
   每次回来敲的字、接回以后粘贴的那一行都到了；截一张 `e2e-back`），关掉重开配对还在，密钥库自检，取消配对后服务器上没了、前台服务停了、桌面上的小组件说没配对；
-  截图：列着真会话的那一页、桌面上的小组件（配对着的、取消配对以后的）、终端、设置里「通知」那一节、拉下来的通知栏（和 shots 一样先关掉动画、状态栏用演示模式）。结果、日志、截图拿回 `android/build/e2e/`（`results.tsv`、`logs/`、`out.log`、`shots/`）。动了 `android/kit`、`android/guest`、`tests/kit/phone.rs`、协议的格式，或者 App 的配对、存储、终端、TestDriver，提交前跑
+  截图：列着真会话的那一页、桌面上的小组件（配对着的、取消配对以后的）、终端、设置里「通知」那一节、拉下来的通知栏（和 shots 一样先关掉动画、状态栏用演示模式）。`a_shared_session_in_the_emulator` 照 iPhone 的 `a_shared_session_in_the_simulator`（ios.md「测试」）：没配对过电脑的 App 打开别人共享会话的链接，接进去只能看，那头停止共享就断开（截图 `e2e-shared`、`e2e-shared-over`）。结果、日志、截图拿回 `android/build/e2e/`（`results.tsv`、`logs/`、`out.log`、`shots/`）。动了 `android/kit`、`android/guest`、`tests/kit/phone.rs`、协议的格式，或者 App 的配对、存储、终端、TestDriver，提交前跑
 - 发布版：`bash android/box.sh release`（下面「签名和发布」：单元测试、签名和包的核对、在刚开的 api37 里开一次，截欢迎页和配对链接那一句），要这台 Mac 上的签名钥匙；release.sh 每次公开版都跑。
   调试版也开着 R8，压掉了还要用的东西 `test`、`e2e` 已经看得出大半；动了编译脚本、R8 的规则、依赖，提交前再跑一遍它
 

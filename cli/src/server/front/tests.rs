@@ -14,7 +14,7 @@ use crate::server::store::{Store, StoreCfg};
 use crate::server::web::Web;
 use crate::server::x509::testkit::{new_key, pem, self_signed};
 use crate::server::x509::San;
-use crate::server::{tls, MAX_CONN, MAX_CONN_IP};
+use crate::server::{tls, LEVEL, MAX_CONN, MAX_CONN_IP};
 use std::io::Read;
 use std::os::fd::AsRawFd;
 
@@ -631,7 +631,7 @@ fn requests_arrive_through_an_entry() {
     let mut got = Vec::new();
     c.read_to_end(&mut got).unwrap();
     let got = text(&got);
-    assert!(got.starts_with("HTTP/1.0 200 OK\r\n") && got.ends_with(r#"{"v":1,"level":5}"#), "{got}");
+    assert!(got.starts_with("HTTP/1.0 200 OK\r\n") && got.ends_with(&format!(r#"{{"v":1,"level":{LEVEL}}}"#)), "{got}");
     // 签了名的请求也一样：根密钥看入口的名单，这个入口刚来过
     let body = format!(r#"{{"v":1,"op":"team_entries","key":"{}","ts":{},"nonce":"{}"}}"#, admin.fp, time::time(), "ab".repeat(16));
     let req = signed("team_entries", &admin, &body);

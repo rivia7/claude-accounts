@@ -109,8 +109,8 @@ fun Attachment.State.dot(): Dot =
         is Attachment.State.Closed -> Dot.Off
     }
 
-/** 断了能再接一次的（连接上的问题）：不是会话没了、配对没了、电脑不让、版本不对、认不出对方 */
-private val NO_RECONNECT = setOf("ended", "gone", "unpaired", "refused", "version", "auth")
+/** 断了能再接一次的（连接上的问题）：不是会话没了、配对没了、对方不再共享了、电脑不让、版本不对、认不出对方 */
+private val NO_RECONNECT = setOf("ended", "gone", "unpaired", "unshared", "refused", "version", "auth")
 
 /** 全屏时那两个小按钮放在哪：竖着时顶上摄像头那一条的右边、横着时右边那一截里（系统栏收起来以后空着的那一截） */
 private enum class Ear { Top, End }
@@ -342,6 +342,8 @@ internal fun TerminalMenu(
     val pasteable = remember(open) { open && view?.canPaste == true }
     // 在分栏里第几格（不止一格时才有换位置那两项）
     val at = if (deck != null && deck.size > 1) deck.indexOfFirst { it === t } else -1
+    // 共享给 Team 里的设备、Team 外面的人（会话那一行长按菜单里的同一项）
+    val sharable = !ui.isClosed && st.canOpenShare(ui.session, t.peer)
     // 打开时总是最上面那一层；返回键先回到最上面那一层，再关掉
     val show = {
         page = MenuPage.Main
@@ -360,8 +362,8 @@ internal fun TerminalMenu(
             modifier = Modifier.semantics {
                 contentDescription = "终端选项"
                 onClick(
-                    label = "快捷键、按键条、" + (if (t.canRestartReview) Texts.reviewAnew + "、" else "") + "全屏显示、选择文字、粘贴、改成只看或可以操作、断开、拖动统计" +
-                        if (at >= 0) "、换位置" else "",
+                    label = "快捷键、按键条、" + (if (t.canRestartReview) Texts.reviewAnew + "、" else "") + (if (sharable) "共享、" else "") +
+                        "全屏显示、选择文字、粘贴、改成只看或可以操作、断开、拖动统计" + if (at >= 0) "、换位置" else "",
                 ) {
                     show()
                     true
@@ -383,7 +385,7 @@ internal fun TerminalMenu(
                         }
                     }
                 }
-                MenuPage.Main -> MainItems(model, t, ui, view, st, fullShown, pasteable, at, deck, onSelect, close = { open = false }) { page = it }
+                MenuPage.Main -> MainItems(model, t, ui, view, st, fullShown, pasteable, sharable, at, deck, onSelect, close = { open = false }) { page = it }
             }
         }
     }
@@ -402,6 +404,7 @@ private fun MainItems(
     st: AppState,
     fullShown: Boolean,
     pasteable: Boolean,
+    sharable: Boolean,
     at: Int,
     deck: List<TerminalSession>?,
     onSelect: () -> Unit,
@@ -424,6 +427,12 @@ private fun MainItems(
             t.restartReview()
         }
         HorizontalDivider(thickness = 0.5.dp)
+    }
+    if (sharable) {
+        MenuRow(Texts.shareMenu, Glyph.People) {
+            close()
+            model.openShare(ui.session, t.peer)
+        }
     }
     MenuRow(if (fullShown) "退出全屏" else "全屏显示", if (fullShown) Glyph.Contract else Glyph.Expand) {
         close()

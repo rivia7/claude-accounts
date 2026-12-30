@@ -264,6 +264,9 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
                                        message: "在终端里显示给手机上的 cca App 的配对链接。", inApp: true)
     static let remoteJoin = Handoff(arguments: ["remote", "join"], title: "输入配对码",
                                     message: "在终端里输入另一台机器显示的配对码。", inApp: true)
+    /// 同一条命令，cca 有会话共享时（`hello.remote_share`）：别人给的共享链接也在这里打开
+    static let remoteJoinOrShare = Handoff(arguments: ["remote", "join"], title: "输入配对码或共享链接",
+                                           message: "在终端里输入另一台机器显示的配对码，或者粘贴别人给你的共享链接。", inApp: true)
 
     /// 加入一个 Team（`cca team join`，PROTOCOL 4.14）：贴管理员给的邀请链接（`team.join`，链接不对时带着原因重问）
     static let teamJoin = Handoff(arguments: ["team", "join"], title: "加入 Team",

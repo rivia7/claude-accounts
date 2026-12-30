@@ -32,6 +32,7 @@ mod release;
 mod remote_host;
 mod remote_launch;
 mod remote_relay;
+mod remote_share;
 mod review;
 mod risk;
 mod router_merge;
@@ -73,6 +74,7 @@ fn main() {
             mail_view::MODULE,
             remote_host::MODULE,
             remote_relay::MODULE,
+            remote_share::MODULE,
             remote_launch::MODULE,
             swarm::MODULE,
             review::MODULE,

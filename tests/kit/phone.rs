@@ -5,7 +5,8 @@
 //! - [`pair_list_attach_type`]、[`wrong_pin_and_used_code`]、[`session_ends`]、[`a_phone_renames_and_pastes`]、[`a_phone_decides_review_findings`]、
 //!   [`lan_direct_from_the_phone`]、[`a_phone_launches_a_session`]、
 //!   [`a_phone_manages_the_host`]、[`a_phone_manages_team_things`]、[`pushes_reach_the_phone`]、[`accounts_reach_the_phone`]、
-//!   [`a_phone_behind_an_entry`]（连不上服务器的手机经入口走）：整条路。box 上是真的 cca（辅助程序：
+//!   [`a_phone_behind_an_entry`]（连不上服务器的手机经入口走）、[`a_phone_opens_a_shared_session`]、
+//!   [`a_phone_shares_a_session`]（会话共享的两头）：整条路。box 上是真的 cca（辅助程序：
 //!   在宿主里运行的会话、remote-pair-show --web），手机那一头是 ccaguest（和 App 用的是同一份协议核心：钉住证书的 HTTPS、TCP 进数据端口）：
 //!   扫二维码（链接）配对、列会话、接入、敲键、只看、取消配对、远程启动、远程管理；登记推送，会话里的通知、额度的通知经服务器、推送网关
 //!   （kit::apnsfake 的假网关、假推送服务）送到，像通知扩展那样拿通知密钥解开；列会话时带回 box 上的账号
@@ -54,7 +55,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 626;
+pub const KIT_CHECKS: u32 = 649;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -104,10 +105,33 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
     let (na, nb) = (crypto::random(32), crypto::random(32));
     let (fpa, fpb) = (format!("SHA256:{}xyz", "a/b+".repeat(10)), format!("SHA256:{}", "Q".repeat(43)));
     let (p, pid) = spec::pair_secret(&kc, &na, &nb, &fpa, &fpb);
+    // 共享一个会话的：宿主多写两项，share 和一把一次性公钥 x。写着 share、样子不对的（share 不是对象、少一样、编号不对、秒数不对，
+    // x 没有、短了、不是十六进制）解不开
+    let lent = crypto::token_hex(16);
+    let once = spec::Once::new();
+    let xa = once.public.clone();
+    let share_msg = |more: Value| spec::share_msg(&keys, &rid, "a", &fpa, &na, "Mac 上的 cca", &more);
+    let good = obj! { "sid" => &lent, "ttl" => 5400 };
+    let mut share_odd: Vec<Value> = [
+        Value::Bool(true),
+        Value::Null,
+        obj! { "sid" => &lent },
+        obj! { "sid" => "x".repeat(32), "ttl" => 60 },
+        obj! { "sid" => lent[..16].to_string(), "ttl" => 60 },
+        obj! { "sid" => &lent, "ttl" => 0 },
+        obj! { "sid" => &lent, "ttl" => "60" },
+    ]
+    .into_iter()
+    .map(|s| share_msg(obj! { "share" => s, "x" => hx(&xa) }))
+    .collect();
+    share_odd.push(share_msg(obj! { "share" => good.clone() }));
+    share_odd.extend([hx(&xa[..31]), "zz".repeat(32)].map(|x| share_msg(obj! { "share" => good.clone(), "x" => x })));
     v.insert(
         "pair",
         obj! {
             "code" => hx(code), "other_code" => crypto::token_hex(10),
+            "msg_share" => share_msg(obj! { "share" => good.clone(), "x" => hx(&xa) }), "share" => good, "x_a" => hx(&xa),
+            "share_odd" => share_odd,
             "msg_a" => spec::pair_msg(&keys, &rid, "a", &fpa, &na, "Mac 上的 cca"),
             "fp_a" => &fpa, "n_a" => hx(&na), "name_a" => "Mac 上的 cca", "nb" => hx(&nb), "fp_b" => &fpb, "p" => hx(&p), "pid" => &pid
         },
@@ -195,6 +219,14 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
         sw_case(obj! { "role" => "lead" }, null.clone(), null.clone(), null.clone()),
         sw_case(Value::from("lead"), null.clone(), null.clone(), null.clone())
     ];
+    // 能共享的会话的说明（宿主给能操作的配对写的那种：什么都有）
+    let lending = |access: &str, share: Value, shared: i64| {
+        obj! {
+            "v" => 1, "machine" => "box", "tool" => "claude", "name" => "账号 1", "cwd" => "~/srv", "since" => 1763800000.5, "aid" => "ab".repeat(16),
+            "access" => access, "topic" => "修复登录", "alias" => "部署", "rename" => true, "image" => true, "end" => true,
+            "lan" => list!["192.0.2.10:5"], "swarm" => obj! { "id" => sa, "role" => "lead" }, "share" => share, "shared" => shared
+        }
+    };
     v.insert(
         "dir",
         obj! {
@@ -209,6 +241,10 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             // 能操作的配对：改得了名、贴得了图片；不是 true 的（字、数）不算
             "tools" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "access" => "control", "rename" => true, "image" => true }),
             "tools_odd" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "rename" => "yes", "image" => 1 }),
+            // 能操作的配对：共享得了、现在共享着几个；只让看的写了也不算，不是 true 的、负数不算
+            "share" => spec::dir_seal(&p, &pid, &sid, &lending("control", Value::Bool(true), 3)),
+            "share_view" => spec::dir_seal(&p, &pid, &sid, &lending("view", Value::Bool(true), 3)),
+            "share_odd" => spec::dir_seal(&p, &pid, &sid, &lending("control", Value::from("yes"), -2)),
             // 宿主在局域网里的地址（和辅助程序 far.rs 的 lan_of 的测试同一份）：样子不对的、端口是 0 的、不是字的不要，最多 4 个
             "lan" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "lan" => list![
                 "192.168.1.20:52011", "x", "[::1]:3", "10.0.0.5:0", 5, "192.0.2.10:5", "198.51.100.7:9", "203.0.113.9:9", "192.0.2.11:8"
@@ -856,10 +892,14 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
     let url = "https://192.0.2.10:18443";
     let base = format!("cca-remote://pair?v=1&u={}&p={}&c={bare}&n={}", enc(url), enc(&pin), enc("我的 Mac"));
     let link = |link: String, pins: Value, team: Value, entries: Value| {
+        let share = link.trim().starts_with("cca-remote://share?");
         obj! {
-            "link" => link, "url" => url, "pins" => pins, "code" => &ctext, "name" => "我的 Mac", "team" => team, "entries" => entries
+            "link" => link, "url" => url, "pins" => pins, "code" => &ctext, "name" => "我的 Mac", "team" => team, "entries" => entries,
+            "share" => share
         }
     };
+    // 共享一个会话的（cca remote share --link 出的）：只有开头不一样
+    let share = format!("{}&t={}", base.replacen("cca-remote://pair", "cca-remote://share", 1), enc("Team A"));
     // 入口（&a=主机:端口,…：pair.rs 的 link_of）：写法不对的、重复的、和服务器自己的地址一样的不要，最多 8 个；没有指纹的服务器没有入口
     let pinless = base.replace(&format!("&p={}", enc(&pin)), "");
     let entry = "https://entry.example.com:18445";
@@ -882,7 +922,8 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             ),
             link(format!("{base}&a={}", enc(&format!("{messy},entry.example.com:18445"))), list![&pin], Value::Null, list![entry]),
             link(format!("{pinless}&a={}", enc("entry.example.com:18445")), list![], Value::Null, list![]),
-            link(format!("{base}&a={}", enc(&ten.join(","))), list![&pin], Value::Null, Value::List(first8))
+            link(format!("{base}&a={}", enc(&ten.join(","))), list![&pin], Value::Null, Value::List(first8)),
+            link(share.clone(), list![&pin], Value::from("Team A"), list![])
         ],
     );
     let many_pins: String = (0..4).map(|_| format!("&p={}", enc(&pin))).collect();
@@ -891,6 +932,8 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
         list![
             base.replace("v=1", "v=2"),
             base.replace("cca-remote://pair", "cca-remote://join"),
+            share.replace("cca-remote://share", "cca-remote://share/x"),
+            share.replace("v=1", "v=2"),
             base.replace("cca-remote", "https"),
             base.replace(&enc("https://"), &enc("http://")),
             base.replace(&bare, &"U".repeat(16)),
@@ -1015,6 +1058,14 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
     assert_eq!(relay::cols(&theirs, &["v", "fp", "n", "name"]), list![1, &fpb, hx(&nb), phone.name]);
     let c = crypto::b64_decode(out["msg_b"]["c"].str()).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(c.len() % 256, 0, "补齐到 256 的整数倍");
+    assert!(theirs.get("x").is_none(), "普通的配对没有一次性的公钥：{theirs}");
+    // 打开共享的链接的那一份：多一把一次性的公钥；kit::spec 拿自己的私钥算，两边是同一把密钥、同一个编号
+    let link = &out["link"];
+    let theirs = spec::pair_open(&keys, &rid, "b", &link["msg"]).expect("那一份封的认证得过");
+    assert_eq!(relay::cols(&theirs, &["v", "fp", "n", "name"]), list![1, &fpb, hx(&nb), phone.name]);
+    let xb = crypto::unhex(theirs["x"].str()).expect("十六进制");
+    let (lp, lpid) = spec::link_secret(&p, &once.agree(&xb), &xa, &xb);
+    assert_eq!((link["p"].str(), link["pid"].str()), (hx(&lp).as_str(), lpid.as_str()));
     // 这一份发的记录：宿主收得到
     let mut buf: Vec<u8> = out["records"].list().iter().flat_map(|x| crypto::unhex(x.str()).expect("十六进制")).collect();
     let got: Vec<Vec<u8>> = lens.iter().map(|_| host.open(&mut buf).expect("记录认证得过").expect("够一条")).collect();
@@ -2438,6 +2489,243 @@ pub fn a_phone_behind_an_entry(t: &mut Ctx, phone: &Phone) {
     assert_eq!(paths()["entries"], list![host], "连不上的时候入口还记着");
     assert_eq!(g.ok(&["unpair", &pid]).trim(), "told-no");
     assert_eq!((g.ok(&["list"]), g.ok(&["paths"])), (String::new(), String::new()));
+}
+
+/// a 上的会话（都是这台机器上的）的编号
+fn local_sids(a: &Device) -> Vec<String> {
+    let doc = relay::parsed(&a.ok(&["remote-list", "--json", "--local"]));
+    doc["sessions"].list().iter().map(|s| s["id"].str().to_string()).collect()
+}
+
+/// 别人只共享一个会话给这台手机（docs/dev/remote.md「会话共享」）：打开 box 给的链接，列得出、接得进那一个会话，只能看——说明里没有账号、
+/// 文件夹、内容简介，敲的键、结束会话都不送，box 那头也不照它的屏幕排、不给它通知；它不算配对的电脑（不登记推送，box 的配对表里没有它）。
+/// box 停止共享：手机马上断开、两头都收拾干净；手机上不要了，box 那头也没有了。改过的链接（配对的写成共享的、共享的写成配对的）不认：
+/// 封在里面的说了算
+pub fn a_phone_opens_a_shared_session(t: &mut Ctx, phone: &Phone) {
+    let (fx, a) = guest_fx(t);
+    let g = Guest::new(&fx, phone, phone.name);
+    let mut h = relay::session(&a, Device::KEY, "alice", &[]);
+    let sid = local_sids(&a).remove(0);
+    let _other = relay::session(&a, Device::KEY, "alice", &[]);
+    h.send("title ✳ 修复登录超时\r");
+    h.expect("<title>");
+    let share = || {
+        let out = a.ok(&["remote-share-link", &sid, "1h"]);
+        let line = |k: &str| out.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_else(|| panic!("{out:?}")).to_string();
+        (line("link "), line("share "))
+    };
+    // 那个会话现在的共享
+    let shares = || relay::parsed(&a.ok(&["remote-share-list", "--json", &sid]))["shares"].clone();
+    // 改过的链接：不认，也不会配成整台机器的
+    let (link, _) = share();
+    let r = g.run(&["pair", &link.replacen("cca-remote://share", "cca-remote://pair", 1)]);
+    assert_eq!((r.code, r.out.trim()), (1, "fail bad_peer"), "{}", r.err);
+    let (mut p, pairing) = show(&a);
+    let r = g.run(&["pair", &pairing.replacen("cca-remote://pair", "cca-remote://share", 1)]);
+    assert_eq!((r.code, r.out.trim()), (1, "fail bad_peer"), "{}", r.err);
+    assert_eq!(p.wait(secs(60)), 1, "box 那头也没配成");
+    assert_eq!((g.ok(&["list"]), relay::peers(&a)), (String::new(), obj! {}));
+    wait_for("作废的链接收走了", secs(20), || shares().list().is_empty());
+
+    let (link, id) = share();
+    let out = g.ok(&["pair", &link]);
+    let said: Vec<&str> = out.trim().splitn(4, ' ').collect();
+    assert_eq!((said.len(), said[0], said[2]), (4, "share", sid.as_str()), "{out:?}");
+    let pid = said[1].to_string();
+    let r = Guest::new(&fx, phone, phone.other).run(&["pair", &link]);
+    assert_eq!((r.code, r.out.trim()), (1, "fail no_pairing"), "只能一台设备打开：{}", r.err);
+    // 只有那一个会话，说明里只有是哪个程序、哪台机器
+    let r = one_session(&g);
+    assert_eq!(relay::cols(&r, &["pid", "sid", "tool", "online", "view"]), list![&pid, &sid, "claude", true, true], "{r}");
+    assert_eq!(relay::cols(&r, &["name", "cwd", "topic", "aid"]), list!["", "", "", ""], "{r}");
+    assert_eq!(relay::cols(&r, &["end", "rename", "image", "can_share", "shared"]), list![false, false, false, false, 0], "{r}");
+    assert!(
+        !r["machine"].str().is_empty() && (r["share"]["left"].f64() - 3600.0).abs() < 60.0 && r["share"]["sid"].str() == sid,
+        "{r}"
+    );
+    let head = g.rows().into_iter().find(|r| r.get("sid").is_none()).expect("那台机器的一行");
+    assert_eq!(relay::cols(&head, &["pid", "gone", "status", "launcher"]), list![&pid, false, Value::Null, Value::Null], "{head}");
+    // 不算配对的电脑
+    assert_eq!((g.ok(&["push-set", &"ab".repeat(32), "sandbox"]), g.ok(&["paths"])), (String::new(), String::new()));
+    assert_eq!(relay::peers(&a), obj! {});
+
+    // 接进去（不带 --view）：只看
+    let mark = h.mark();
+    let mut p = g.attach(&pid, &sid, &["--size", "40x20", "--end"]);
+    p.wait_open();
+    p.type_in(b"say sneaky\r");
+    h.send(format!("run {} remote-notify --title 做完了 第一行回复\n", relay::helper(&a).display()));
+    h.send(b"say from-the-box\r");
+    wait_for("手机收到会话的输出", secs(20), || has(&p.out(), "<from-the-box>"));
+    let row = wait_for("box 知道谁在看", secs(20), || {
+        shares().list().first().filter(|s| s["watching"] == Value::Bool(true)).cloned()
+    });
+    assert_eq!(relay::cols(&row, &["id", "kind", "name", "access", "state"]), list![&id, "link", phone.name, "view", "ok"]);
+    let said = String::from_utf8_lossy(&p.err()).to_string();
+    assert!(said.contains("end not_sent\n"), "{said}");
+    assert!(!said.contains("note ") && !said.contains("topic") && !said.contains("修复登录超时"), "{said}");
+    let shown = String::from_utf8_lossy(&h.out()[mark..]).to_string();
+    assert!(!shown.contains("sneaky") && !shown.contains("<size 20 40>"), "{shown}");
+    // box 停止共享：马上断开（不是一直重新接），手机上没有它了
+    a.ok(&["remote-share-drop", &id[..8]]);
+    assert_eq!(p.wait(), 1, "{}", String::from_utf8_lossy(&p.err()));
+    assert!(has(&p.err(), "closed unshared"), "{}", String::from_utf8_lossy(&p.err()));
+    assert_eq!(g.ok(&["list"]), "");
+    h.send(b"say still-here\r");
+    h.expect("<still-here>");
+    let on_server = || {
+        let doc = remote(&fx.d);
+        (doc["edges"].clone(), doc["guests"].clone(), doc.get("shares").map(relay::names).unwrap_or_default())
+    };
+    assert_eq!(on_server(), (obj! {}, obj! {}, vec![]));
+
+    // 手机上不要了：服务器上也没有了（box 列会话时照它收走自己那一条：tests/remote_share.rs）
+    let out = g.ok(&["pair", &share().0]);
+    let pid = out.split_whitespace().nth(1).expect("share 后面是编号").to_string();
+    assert_eq!((shares().list().len(), on_server().2.len()), (1, 1));
+    assert_eq!(g.ok(&["unpair", &pid]).trim(), "unpaired");
+    assert_eq!((g.ok(&["list"]), on_server()), (String::new(), (obj! {}, obj! {}, vec![])));
+    // 会话结束：转接进程收了场才退，box 上剩的那一条也没有了
+    h.send(b"exit 0\r");
+    assert_eq!(h.wait(), 0);
+    wait_for("转接进程退了", secs(20), || relay::pgrep(&format!("remote-link {sid}")).is_empty());
+    assert!(!a.cca.join("remote/share/shares.json").exists());
+}
+
+/// 手机请 box 把一个会话共享出去（Share.swift / Share.kt；box 的启动器替它运行的是真的 cca）：看能共享给 Team 里的哪几台、共享给一台（只能看的不问，
+/// 能操作的先同意）、给 Team 外面的人一个链接（先同意；另一台手机打得开、只能看）、停止共享；会话的说明里跟着写共享着几个。不让这台手机管理了就
+/// 共享不了
+pub fn a_phone_shares_a_session(t: &mut Ctx, phone: &Phone) {
+    let fx = Base::new(t);
+    let (a, b) = (fx.device("box"), fx.device("laptop"));
+    fx.machines(&[&a, &b]);
+    let g = Guest::new(&fx, phone, phone.name);
+    let (out, _) = pair(&a, &g);
+    let pid = out.split_whitespace().nth(1).expect("peer 后面是配对编号").to_string();
+    let _h = relay::session(&a, Device::KEY, "alice", &[]);
+    let r = one_session(&g);
+    assert_eq!(relay::cols(&r, &["can_share", "shared", "share"]), list![true, 0, Value::Null], "{r}");
+    let sid = r["sid"].str().to_string();
+    a.ok(&["remote-allow", &pid, "manage", "on"]);
+    let _l = relay::cca_manager(&a);
+    wait_for("手机看到启动器", secs(30), || {
+        g.rows().into_iter().find(|r| r.get("launcher").is_some_and(|l| l.as_obj().is_some()))
+    });
+    let ask = |args: &[&str]| {
+        let r = g.run(&[&["share", &pid], args].concat());
+        relay::join_gap();
+        r
+    };
+    let done = |head: &str, args: &[&str]| {
+        let r = ask(args);
+        let line = r.out.trim().strip_prefix(head).unwrap_or_else(|| panic!("{args:?}：{} {}", r.out, r.err));
+        relay::parsed(line)
+    };
+    let asked = |args: &[&str]| {
+        let r = ask(args);
+        assert_eq!(r.code, 2, "{} {}", r.out, r.err);
+        r.out.trim().split('\t').map(str::to_string).collect::<Vec<String>>()
+    };
+    let doc = done("list ", &["list", &sid]);
+    assert_eq!(relay::cols(&doc, &["team", "more", "shares", "error"]), list!["测试组", 0, list![], Value::Null], "{doc}");
+    let m = relay::only(&doc["members"]);
+    assert_eq!(m["name"].str(), "laptop");
+    let m = m["id"].str();
+
+    let got = done("done ", &["to", &sid, m, "8h"]);
+    assert_eq!((got["text"].str(), &got["link"]), ("已经共享给「laptop」（只能看）", &Value::Null));
+    let row = relay::only(&got["shares"]);
+    assert_eq!(relay::cols(row, &["outside", "name", "control", "waiting", "member"]), list![false, "laptop", false, false, m]);
+    let said = asked(&["to", &sid, m, "end", "--control"]);
+    assert_eq!(said[..2], ["consent 让 Team 里的设备操作会话", "让「laptop」操作这个会话吗？"]);
+    let got = done("done ", &["to", &sid, m, "end", "--control", "--granted"]);
+    let row = relay::only(&got["shares"]);
+    assert_eq!(relay::cols(row, &["name", "control", "until"]), list!["laptop", true, Value::Null], "{got}");
+    let given = row["id"].str().to_string();
+    wait_for("会话的说明里说共享着一个", secs(30), || {
+        std::thread::sleep(Duration::from_secs(1));
+        (one_session(&g)["shared"].i64() == 1).then_some(())
+    });
+
+    let said = asked(&["link", &sid, "30m"]);
+    assert_eq!(said[..2], ["consent 共享给 Team 外面的人", "给一个只能看的链接吗？"]);
+    let got = done("done ", &["link", &sid, "30m", "--granted"]);
+    let link = &got["link"];
+    assert!(link["url"].str().starts_with("cca-remote://share?"), "{got}");
+    let id = link["id"].str().to_string();
+    let find = |doc: &Value| doc["shares"].list().iter().find(|s| s["id"].str() == id).cloned().unwrap_or(Value::Null);
+    assert_eq!(relay::cols(&find(&got), &["outside", "name", "waiting"]), list![true, "", true], "{got}");
+    let visitor = Guest::new(&fx, phone, phone.other);
+    let out = visitor.ok(&["pair", link["url"].str()]);
+    assert!(out.starts_with("share "), "{out}");
+    let row = wait_for("手机上看得到谁打开了", secs(20), || {
+        Some(find(&done("list ", &["list", &sid]))).filter(|s| s["waiting"] == Value::Bool(false))
+    });
+    assert_eq!(relay::cols(&row, &["outside", "name", "control"]), list![true, phone.other, false], "{row}");
+    assert_eq!(one_session(&visitor)["view"], Value::Bool(true));
+
+    let got = done("done ", &["stop", &given]);
+    assert_eq!((got["text"].str(), relay::only(&got["shares"])["id"].str()), ("已经停止共享", id.as_str()));
+    let r = ask(&["stop", &given]);
+    assert_eq!((r.code, r.out.trim()), (1, "refused no_share 这个共享已经没有了：刷新一下"));
+    assert_eq!(done("done ", &["stop", &id])["shares"], list![]);
+    wait_for("另一台手机上没有了", secs(20), || visitor.ok(&["list"]).is_empty());
+    a.ok(&["remote-allow", &pid, "manage", "off"]);
+    let r = ask(&["link", &sid, "30m", "--granted"]);
+    assert_eq!(r.code, 1, "{} {}", r.out, r.err);
+    assert!(["fail no_launcher", "refused denied "].iter().any(|s| r.out.starts_with(s)), "{}", r.out);
+    assert_eq!(relay::parsed(&a.ok(&["remote-share-list", "--json", &sid]))["shares"], list![]);
+}
+
+/// 在模拟器里开真的 App 打开共享链接的那一条（ios_kit、android_kit 各有一条，App 那一半各写各的）：box 这一头两边一样。开着两个会话，把头一个的
+/// 链接给 Team 外面的人
+pub struct SharedOut<'a> {
+    a: &'a Device,
+    h: crate::term::Term,
+    /// 没共享的那一个：App 列不出来
+    _other: crate::term::Term,
+    pub sid: String,
+    pub link: String,
+    id: String,
+    mark: usize,
+}
+
+impl<'a> SharedOut<'a> {
+    pub fn new(a: &'a Device) -> SharedOut<'a> {
+        let h = relay::session(a, Device::KEY, "alice", &[]);
+        let sid = local_sids(a).remove(0);
+        let _other = relay::session(a, Device::KEY, "alice", &[]);
+        let out = a.ok(&["remote-share-link", &sid, "1h"]);
+        let line = |k: &str| out.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_else(|| panic!("{out:?}")).to_string();
+        let (link, id, mark) = (line("link "), line("share "), h.mark());
+        SharedOut { a, h, _other, sid, link, id, mark }
+    }
+
+    /// App 接进来、敲过一行 `say sneaky` 以后：会话照常，box 知道是哪台手机在看、只能看；敲的字没到会话，窗口的大小也没跟着手机变
+    pub fn watched_by(&mut self, name: &str) {
+        self.h.send(b"say from-the-box\r");
+        self.h.expect_since("<from-the-box>", self.mark);
+        let row = wait_for("box 知道谁在看", secs(20), || {
+            let doc = relay::parsed(&self.a.ok(&["remote-share-list", "--json", &self.sid]));
+            doc["shares"].list().first().filter(|s| s["watching"] == Value::Bool(true)).cloned()
+        });
+        assert_eq!(relay::cols(&row, &["id", "kind", "name", "access"]), list![&self.id, "link", name, "view"], "{row}");
+        let shown = String::from_utf8_lossy(&self.h.out()[self.mark..]).to_string();
+        let sizes: Vec<&str> = shown.split("<size ").skip(1).filter_map(|s| s.split('>').next()).collect();
+        assert!(!shown.contains("sneaky") && sizes.iter().all(|s| ["23 80", "24 80"].contains(s)), "{shown}");
+    }
+
+    /// box 停止共享（App 那头接着该断开）
+    pub fn stop(&self) {
+        self.a.ok(&["remote-share-drop", &self.id[..8]]);
+    }
+
+    /// 会话结束，转接进程也退了
+    pub fn end(mut self) {
+        self.h.send(b"exit 0\r");
+        assert_eq!(self.h.wait(), 0);
+        wait_for("转接进程退了", secs(20), || relay::pgrep(&format!("remote-link {}", self.sid)).is_empty());
+    }
 }
 
 pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {

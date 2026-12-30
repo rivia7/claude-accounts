@@ -69,6 +69,9 @@ struct HelloDoc: CcaDocument, Equatable {
     /// 评审照会话打开（4.1.28 起）：`config.reviewers` 只是选好由谁评审，启动时带 `--review` 的会话才评审（PROTOCOL 2.2、6、9.5、9.6）。旧版 cca 没有这个字段：
     /// 选了以后新启动的会话都评审，App 不给「带并行评审打开」和弹层里的「并行评审」
     var reviewLaunch: Int?
+    /// 能共享会话（PROTOCOL 9.7：`cca remote share`、`cca remote unshare`，`remote list --json` 的会话有 `can_share`、`shares`、`shared`，`cca remote join` 认
+    /// 共享链接）。旧版 cca 没有这个字段：App 不给「共享…」，「输入配对码…」也只认配对码
+    var remoteShare: Int?
     /// 有多账号协作（PROTOCOL 9.6：`cca swarm list --json`、`cca swarm stop|clean`，开协作交给终端；`remote list --json` 的会话有 `swarm`、`turn`）。
     /// 旧版 cca 没有这个字段：App 不给「开协作…」、不按协作把会话分在一起、不调 `cca swarm`（旧版 cca 会把它当成启动账号的参数）
     var swarm: Int?
@@ -125,6 +128,7 @@ struct HelloDoc: CcaDocument, Equatable {
         case remoteRename = "remote_rename"
         case remoteImage = "remote_image"
         case remoteReview = "remote_review"
+        case remoteShare = "remote_share"
         case reviewers
         case reviewLaunch = "review_launch"
         case swarm
@@ -168,6 +172,7 @@ struct HelloDoc: CcaDocument, Equatable {
         remoteRename = c.int(.remoteRename)
         remoteImage = c.int(.remoteImage)
         remoteReview = c.int(.remoteReview)
+        remoteShare = c.int(.remoteShare)
         reviewers = c.int(.reviewers)
         reviewLaunch = c.int(.reviewLaunch)
         swarm = c.int(.swarm)

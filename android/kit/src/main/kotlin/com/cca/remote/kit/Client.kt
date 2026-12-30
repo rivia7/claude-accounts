@@ -18,10 +18,12 @@ data class Peer(
     val server: ServerRef,
     /** 那台服务器是哪个 Team 的（名字，给人看的；维护者的服务器没有） */
     val team: String?,
+    /** 不是配对：那台机器的主人只共享了一个会话给这台手机看（Share.kt）。这样的在 RemoteClient.shares 里，不在 peers 里 */
+    val share: PeerShare? = null,
 ) {
     val id: String get() = pid
 
-    /** 存进配对表的那一份（和 Swift 的 Codable 一样的键；没有 Team 的不写 team） */
+    /** 存进配对表的那一份（和 Swift 的 Codable 一样的键；没有 Team 的不写 team，不是共享来的不写 share） */
     fun toJson(): Map<String, Any?> {
         val m = LinkedHashMap<String, Any?>()
         m["pid"] = pid
@@ -30,6 +32,7 @@ data class Peer(
         m["at"] = at
         m["server"] = server.toJson()
         if (team != null) m["team"] = team
+        if (share != null) m["share"] = share.toJson()
         return m
     }
 
@@ -38,6 +41,7 @@ data class Peer(
             val j = jsonObject(x) ?: return null
             val team = j["team"]
             if (team != null && team !is String) return null
+            val share = j["share"]
             return Peer(
                 pid = j["pid"] as? String ?: return null,
                 fp = j["fp"] as? String ?: return null,
@@ -45,6 +49,7 @@ data class Peer(
                 at = jsonNumber(j["at"]) ?: return null,
                 server = ServerRef.fromJson(j["server"]) ?: return null,
                 team = team as String?,
+                share = if (share == null) null else PeerShare.fromJson(share) ?: return null,
             )
         }
     }
@@ -117,6 +122,9 @@ class RemoteClient(
     @Volatile var deviceName: String,
 ) {
     private val lock = Any()
+
+    /** 改配对表时拿着（change） */
+    private val bookLock = Any()
     private val requesters = HashMap<String, Requester>()
 
     /** 解开过的账号的状态（配对编号 → 那一份的 n 和解开的）：查的时候告诉服务器手里有哪一份（have），一样的它就不再发 */
@@ -234,9 +242,9 @@ class RemoteClient(
             ServerPaths(alt.map { Routes.entryText(it) }, api, relay)
         }
 
-    /** 这台服务器上一个配对都没有了：入口、记着的先后不留 */
+    /** 这台服务器上一个配对、一个共享来的会话都没有了：入口、记着的先后不留 */
     private fun forgetNet(s: ServerRef) {
-        if (peers().any { it.server.url == s.url }) return
+        if (book().any { it.server.url == s.url }) return
         synchronized(lock) {
             nets.remove(s.url)
             bestEffort { store.setSecret(netKey(s), null) }
@@ -256,15 +264,37 @@ class RemoteClient(
             }
         }
 
-    fun peers(): List<Peer> {
+    /** 配对过的机器 */
+    fun peers(): List<Peer> = book().filter { it.share == null }
+
+    /** 别人只共享给这台手机看的会话（一个会话一项：Peer.share），照打开链接的先后；到点了的不算 */
+    fun shares(): List<Peer> {
+        val now = nowEpoch()
+        return book().filter { it.share != null && it.share.until > now }
+    }
+
+    /** 配对表里的全部：配对的、共享来的 */
+    private fun book(): List<Peer> {
         val d = store.peersData() ?: return emptyList()
         val all = jsonArray(Json.parse(d)) ?: return emptyList()
         // 和 Swift 的 JSONDecoder 一样：有一项读不了就当整个没有
         return all.map { Peer.fromJson(it) ?: return emptyList() }
     }
 
-    private fun setPeers(all: List<Peer>) {
-        store.setPeersData(Json.bytes(all.map { it.toJson() }))
+    /** 改配对表（读出来、改、写回是一口气的：列会话时去掉没有了的共享，可能和配对、取消配对同时）；没变的不写 */
+    private fun change(edit: (List<Peer>) -> List<Peer>) {
+        synchronized(bookLock) {
+            val old = book()
+            val all = edit(old)
+            if (all != old) store.setPeersData(Json.bytes(all.map { it.toJson() }))
+        }
+    }
+
+    /** 配对表里去掉这几项（编号），它们的密钥也删掉 */
+    private fun forget(pids: Set<String>) {
+        if (pids.isEmpty()) return
+        bestEffort { change { all -> all.filter { it.pid !in pids } } }
+        for (p in pids) bestEffort { store.setSecret(pKey(p), null) }
     }
 
     /** 这台设备在这台服务器上的指纹（设置页里显示前几位，电脑那头 cca remote peers 看得到同一个） */
@@ -343,7 +373,10 @@ class RemoteClient(
 
     // ---- 配对
 
-    /** 扫到的二维码（或者粘贴的链接）里的配对码：和那台机器配对。回配对表里新的那一项。没成抛 RemoteFailure */
+    /**
+     * 扫到的二维码（或者粘贴的链接）里的配对码：和那台机器配对。回配对表里新的那一项。共享的链接（PairInvite.share）也走这里：配好的那一项
+     * 只有对方说的那一个会话（Peer.share），到点就没有了。没成抛 RemoteFailure
+     */
     fun pair(invite: PairInvite, progress: (PairStep) -> Unit = {}): Peer {
         // 二维码里的入口先记下：这台手机连不上服务器自己的地址时，配对的请求就经它们走
         setEntries(invite.server, invite.entries, merge = true)
@@ -368,10 +401,12 @@ class RemoteClient(
         val k = pairKeys(invite.code)
         stopIfInterrupted()
         val nb = random(32)
+        val once = if (invite.share) LinkKey() else null
+        val mine = pairMsg(k.keys, k.rid, "b", me.fp, nb, deviceName, once?.pub)
         progress(PairStep.Asking)
         try {
             // 带上公钥：这台设备不在服务器的设备清单里，凭这次配对（知道配对码才知道 rid）让服务器认它
-            req.post("pair_put", mapOf("rid" to k.rid, "pub" to me.pub, "m" to pairMsg(k.keys, k.rid, "b", me.fp, nb, deviceName)))
+            req.post("pair_put", mapOf("rid" to k.rid, "pub" to me.pub, "m" to mine))
         } catch (e: RemoteFailure) {
             // 没有这个配对码（过期了、用过了）、它不是开给手机的：服务器对不认识的设备回的都一样
             if (e.status in listOf(400, 403, 404, 409)) throw RemoteFailure("no_pairing", e.status)
@@ -390,8 +425,14 @@ class RemoteClient(
             }
             if (theirs == null) throw RemoteFailure("no_answer")
             val opened = pairOpen(k.keys, k.rid, "a", theirs.first)
-            if (opened == null || opened.fp != theirs.second || opened.fp == me.fp) throw RemoteFailure("bad_peer")
-            val (p, pid) = pairSecret(k.kc, opened.n, nb, opened.fp, me.fp)
+            // 链接说的是配对还是共享，要和对方封在里面的一样：别让一个共享的链接配成整台机器的，也别反过来
+            if (opened == null || opened.fp != theirs.second || opened.fp == me.fp || (opened.share != null) != invite.share) {
+                throw RemoteFailure("bad_peer")
+            }
+            val plain = pairSecret(k.kc, opened.n, nb, opened.fp, me.fp)
+            val (p, pid) = opened.share.let { offer ->
+                if (offer == null) plain else once?.secret(plain.first, offer.x) ?: throw RemoteFailure("bad_peer")
+            }
             progress(PairStep.Confirming)
             var done = req.post("pair_commit", mapOf("rid" to k.rid, "pid" to pid))["done"] == true
             stopIfInterrupted()
@@ -405,14 +446,18 @@ class RemoteClient(
             // 名字先用服务器的设备清单里那台机器叫什么（访客问到的总是空的），再是它自己说的、二维码里写的
             val named = listOf(theirs.third, opened.name, invite.machine).map { clean(it, peerName) }.firstOrNull { it.isNotEmpty() }
             val name = named ?: "电脑 ${pid.take(6)}"
-            val peer = Peer(pid, opened.fp, name, nowEpoch(), invite.server, invite.team)
+            val now = nowEpoch()
+            val share = opened.share?.let { PeerShare(it.sid, now + minOf(it.ttl, PeerShare.ttlMax)) }
+            val peer = Peer(pid, opened.fp, name, now, invite.server, invite.team, share)
             store.setSecret(pKey(pid), p)
-            // 同一台服务器上的同一台机器以前配过的换掉（服务器上也是换掉）；别的服务器上的照旧
-            val all = peers().toMutableList()
-            val old = all.filter { (it.fp == peer.fp && it.server.url == peer.server.url) || it.pid == pid }
-            all.removeAll { x -> old.any { it.pid == x.pid } }
-            all.add(peer)
-            setPeers(all)
+            // 同一台服务器上的同一台机器以前配过的换掉（服务器上也是换掉）；别的服务器上的照旧。共享的只换掉同一个会话的那一个：和配对、别的会话不相干
+            var old = emptyList<Peer>()
+            change { all ->
+                old = all.filter {
+                    (it.fp == peer.fp && it.server.url == peer.server.url && it.share?.sid == share?.sid) || it.pid == pid
+                }
+                all.filter { x -> old.none { it.pid == x.pid } } + peer
+            }
             for (o in old) {
                 if (o.pid == pid) continue
                 try {
@@ -449,7 +494,9 @@ class RemoteClient(
         if (Thread.interrupted()) throw InterruptedException("配对取消了")
     }
 
-    /** 取消配对：服务器上的记录删掉（删不成也不拦着，回 false），这台设备上的密钥、配对表里的那一项删掉 */
+    /**
+     * 取消配对：服务器上的记录删掉（删不成也不拦着，回 false），这台设备上的密钥、配对表里的那一项删掉。共享来的会话「不再显示」也是它
+     */
     fun unpair(peer: Peer): Boolean {
         var told = true
         try {
@@ -457,51 +504,60 @@ class RemoteClient(
         } catch (e: Exception) {
             told = false
         }
-        try {
-            setPeers(peers().filter { it.pid != peer.pid })
-        } catch (e: Exception) {
-            // 和 Swift 的 try? 一样
-        }
-        try {
-            store.setSecret(pKey(peer.pid), null)
-        } catch (e: Exception) {
-            // 同上
-        }
+        forget(setOf(peer.pid))
         bestEffort { forgetNet(peer.server) }
         return told
     }
 
     // ---- 会话
 
-    /** 配对过的机器和它们上面可以接入的会话（照配对表的先后）。每台服务器问一次（几台一起问） */
+    /**
+     * 配对过的机器和它们上面可以接入的会话（照配对表的先后），再是共享来的会话（peer.share 不是 null 的，各只有那一个会话）。每台服务器问一次
+     * （几台一起问）。共享来的到点了、服务器说没有了（对方停了、会话结束了）的从配对表里去掉，不在回的里面
+     */
     fun list(): List<PeerListing> {
-        val all = peers()
+        val now = nowEpoch()
+        forget(book().filter { it.share != null && it.share.until <= now }.mapTo(HashSet()) { it.pid })
+        val all = peers() + shares()
         val byServer = LinkedHashMap<ServerRef, MutableList<Peer>>()
         for (p in all) byServer.getOrPut(p.server) { ArrayList() }.add(p)
         val jobs = byServer.map { (server, ps) -> kitIO.submit(Callable { list(server, ps) }) }
         val out = HashMap<String, PeerListing>()
         for (j in jobs) for (r in j.get()) out[r.peer.pid] = r
-        return all.mapNotNull { out[it.pid] }
+        val over = out.values.filter { it.gone && it.peer.share != null }.mapTo(HashSet()) { it.peer.pid }
+        forget(over)
+        for (s in all.filter { it.pid in over }.mapTo(LinkedHashSet()) { it.server }) bestEffort { forgetNet(s) }
+        return all.mapNotNull { p -> if (p.pid in over) null else out[p.pid] }
     }
 
     private fun list(server: ServerRef, ps: List<Peer>): List<PeerListing> {
         // 手里有的账号的状态是哪一份（可以是空的：带了 have 的，3.7.5 起的服务器才回 status）
         val have = LinkedHashMap<String, Any?>()
         synchronized(lock) { for (p in ps) statuses[p.pid]?.let { if (!have.containsKey(p.pid)) have[p.pid] = it.first } }
+        val ask = LinkedHashMap<String, Any?>()
+        ask["pids"] = ps.map { it.pid }
+        ask["have"] = have
+        // 有共享来的才说：认得共享的服务器（级别 6 起）回的里面也有这一项
+        if (ps.any { it.share != null }) ask["shares"] = true
         val j: Map<String, Any?>
         try {
-            j = requester(server).post("relay_list", mapOf("pids" to ps.map { it.pid }, "have" to have))
+            j = requester(server).post("relay_list", ask)
         } catch (e: Exception) {
             val f = e as? RemoteFailure ?: RemoteFailure("error")
-            // 没问到：账号的状态照手里那一份（界面上写着是多久以前的）
-            return ps.map { p -> PeerListing(p, false, emptyList(), f, synchronized(lock) { statuses[p.pid]?.second }) }
+            // 没问到：账号的状态照手里那一份（界面上写着是多久以前的）。这台手机在那台服务器上只有共享来的、都没有了的话，服务器连它也不认了
+            val unknown = f.code == "unknown_device" && f.status == 403
+            return ps.map { p ->
+                PeerListing(p, unknown && p.share != null, emptyList(), f, synchronized(lock) { statuses[p.pid]?.second })
+            }
         }
+        val shared = jsonBool(j["shares"]) == true
         val known = jsonObject(j["peers"]) ?: emptyMap()
         val rows = jsonObject(j["sessions"]) ?: emptyMap()
         val served = jsonObject(j["status"]) != null
         val status = jsonObject(j["status"]) ?: emptyMap()
         val now = nowEpoch()
         val listed = ps.map { peer ->
+            if (peer.share != null) return@map sharedRow(peer, peer.share, jsonObject(known[peer.pid]), rows[peer.pid], shared)
             val gone = !known.containsKey(peer.pid)
             val p = store.secret(pKey(peer.pid))
                 ?: return@map PeerListing(peer, gone, emptyList(), RemoteFailure("no_key"), statusServed = served)
@@ -543,6 +599,38 @@ class RemoteClient(
     }
 
     /**
+     * relay_list 回的一个共享来的会话：peers 里的那一行有 share（还剩多少秒），会话只认链接里说的那一个，说明里别的都不要（SessionInfo.watched：
+     * 总是只看）。服务器认得共享（served）又不在回的里面的是没有了；旧版的服务器（退回去了）说不准，当没问到
+     */
+    private fun sharedRow(peer: Peer, share: PeerShare, known: Map<String, Any?>?, rows: Any?, served: Boolean): PeerListing {
+        val p = store.secret(pKey(peer.pid)) ?: return PeerListing(peer, known == null && served, emptyList(), RemoteFailure("no_key"))
+        val row = jsonObject(known?.get("share"))
+            ?: return PeerListing(peer, served, emptyList(), if (served) null else RemoteFailure("old_server"))
+        val keys = dirKeys(p)
+        var one: RemoteSession? = null
+        for (x in jsonArray(rows) ?: emptyList()) {
+            if (one != null) break
+            val r = jsonObject(x) ?: continue
+            if (r["sid"] as? String != share.sid) continue
+            val info = dirOpen(keys, peer.pid, share.sid, r["blob"]) ?: continue
+            one = RemoteSession(share.sid, info.watched, r["online"] == true, (jsonInt(r["viewers"]) ?: 0L).toInt(), r["busy"] == true)
+        }
+        synchronized(lock) { lans[peer.pid] = mapOf(share.sid to emptyList()) } // 共享的不走局域网直连
+        // 到点的时候以服务器说的为准：这台手机的钟改过、差得多了才换（每次都差一点，不为它写文件）
+        var now = peer
+        val left = finiteNumber(row["left"])
+        if (left != null && left >= 0) {
+            val until = nowEpoch() + minOf(left, PeerShare.ttlMax)
+            if (Math.abs(until - share.until) > 60) {
+                val moved = peer.copy(share = PeerShare(share.sid, until))
+                now = moved
+                bestEffort { change { all -> all.map { if (it == peer) moved else it } } }
+            }
+        }
+        return PeerListing(now, false, listOfNotNull(one), null)
+    }
+
+    /**
      * relay_list 回的一个配对的状态（{"blob", "age"}，和手里那一份一样的是 {"same": true, "age"}）：解开、记下；没有的（还没放过、
      * 服务器重启过、对方取消了配对）、解不开的把手里那一份也忘掉
      */
@@ -579,10 +667,20 @@ class RemoteClient(
     ): Link {
         if (!Frame.validSize(cols, rows)) throw RemoteFailure("error")
         val p = store.secret(pKey(peer.pid)) ?: throw RemoteFailure("error")
+        // 别人只共享了一个会话给这台手机看：别的会话接不了，只看（宿主那头也只替它转只看的那几样）
+        if (peer.share != null && peer.share.sid != sid) throw RemoteFailure("no_session")
+        val watch = readOnly || peer.share != null
         val req = requester(peer.server)
         learn(peer, sid)
-        direct(peer, sid, p, req.identity.fp, cols, rows, readOnly, first, queue, events)?.let { return it }
-        val t = req.post("relay_attach", mapOf("sid" to sid, "pid" to peer.pid))
+        direct(peer, sid, p, req.identity.fp, cols, rows, watch, first, queue, events)?.let { return it }
+        val t: Map<String, Any?>
+        try {
+            t = req.post("relay_attach", mapOf("sid" to sid, "pid" to peer.pid))
+        } catch (e: RemoteFailure) {
+            // 共享没有了和会话没有了，服务器回的一样：再列一次分得出来（会话那头正在重连的，共享还在）
+            if (peer.share != null && (e.code == "no_session" || e.code == "unknown_device") && ended(peer)) throw RemoteFailure("unshared")
+            throw e
+        }
         val tid = (t["tid"] as? String)?.takeIf { it.length == 32 && unhex(it) != null } ?: throw RemoteFailure("error")
         val tkey = (t["tkey"] as? String)?.let { unb64(it) }?.takeIf { it.size == 32 } ?: throw RemoteFailure("error")
         val port = jsonInt(t["port"])?.takeIf { it in 1..65535 } ?: throw RemoteFailure("error")
@@ -590,11 +688,19 @@ class RemoteClient(
         // 服务器有入口时照记着的先后一个个试（Link），试完记一笔
         val server = peer.server
         val link = Link(
-            targets(server, port.toInt()), Link.Route.Relay(tid, tkey), channel, cols, rows, readOnly, first, queue, events,
+            targets(server, port.toInt()), Link.Route.Relay(tid, tkey), channel, cols, rows, watch, first, queue, events,
             routed = { good, failed -> routeSettle(server, RouteLane.Relay, good, failed) },
         )
         link.start()
         return link
+    }
+
+    /** 别人共享来的会话：是不是没有了（对方停了、到点了、会话结束了）。没有了就从配对表里去掉；没问到的不算 */
+    private fun ended(peer: Peer): Boolean {
+        if (list(peer.server, listOf(peer)).firstOrNull()?.gone != true) return false
+        forget(setOf(peer.pid))
+        bestEffort { forgetNet(peer.server) }
+        return true
     }
 
     /**
@@ -693,6 +799,22 @@ class RemoteClient(
         val ask = op.frame ?: return SwarmReply.Failed(RemoteFailure("bad_ask"))
         return awaitReply(ManageWait.timeout(op), SwarmReply::parse, { SwarmReply.Failed(it) }) { events ->
             link(peer, launcher, 80, 24, readOnly = false, queue = SerialQueue("cca.remote.swarm"), events = events, first = ask)
+        }
+    }
+
+    /**
+     * 把那台机器上的一个会话共享出去、看它共享给了谁、停止一个共享（op 是 ShareList、Share、ShareLink、Unshare，Share.kt）：和 manage 一样进启动器
+     * （票据、开场白、握手），头一帧是 MANAGE，等它回话（MANAGED）。看的那一样启动器自己答，别的运行 cca 的同一条命令；从要票据算起最多等多久见
+     * ManageWait
+     */
+    fun sharing(peer: Peer, launcher: String, op: ManageOp): ShareReply {
+        when (op) {
+            is ManageOp.ShareList, is ManageOp.Share, is ManageOp.ShareLink, is ManageOp.Unshare -> {}
+            else -> return ShareReply.Failed(RemoteFailure("bad_ask"))
+        }
+        val ask = op.frame ?: return ShareReply.Failed(RemoteFailure("bad_ask"))
+        return awaitReply(ManageWait.timeout(op), ShareReply::parse, { ShareReply.Failed(it) }) { events ->
+            link(peer, launcher, 80, 24, readOnly = false, queue = SerialQueue("cca.remote.share"), events = events, first = ask)
         }
     }
 

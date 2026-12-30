@@ -56,6 +56,9 @@ import com.cca.remote.kit.Review
 import com.cca.remote.kit.ReviewerKnob
 import com.cca.remote.kit.ReviewerKnobs
 import com.cca.remote.kit.SerialQueue
+import com.cca.remote.kit.SessionShare
+import com.cca.remote.kit.ShareLife
+import com.cca.remote.kit.ShareReply
 import com.cca.remote.kit.SwarmReply
 import com.cca.remote.kit.SwarmRouteChange
 import com.cca.remote.kit.SwarmTag
@@ -479,6 +482,12 @@ fun boardEntryJSON(e: BoardEntry): Map<String, Any?> {
     return j
 }
 
+/** 一个共享（SessionShare）读成模型以后的样子 */
+fun shareJSON(s: SessionShare): Map<String, Any?> = mapOf(
+    "id" to s.id, "outside" to s.outside, "name" to s.name, "control" to s.control, "waiting" to s.waiting, "until" to s.until,
+    "watching" to s.watching, "member" to s.member,
+)
+
 fun turnJSON(t: SwarmTurn?): Map<String, Any?>? = t?.let { mapOf("state" to it.state.raw, "at" to it.at, "limit" to it.limit, "code" to it.code) }
 
 /** --size 列x行（没有、不对是 80x24） */
@@ -586,7 +595,7 @@ fun main(argv: Array<String>) {
     }
     val cmd = args.firstOrNull()
     if (store.isEmpty() || cmd == null) {
-        say("用法：ccaguest --store 目录 [--name 名字] pair|list|attach|launch|manage|unpair|push-set|push-open|listen …（或者 ccaguest kit-tests 输入 输出）")
+        say("用法：ccaguest --store 目录 [--name 名字] pair|list|attach|launch|manage|share|unpair|push-set|push-open|listen …（或者 ccaguest kit-tests 输入 输出）")
         exitProcess(64)
     }
     // 回调都在这条线上（同 DispatchQueue.main）
@@ -597,6 +606,8 @@ fun main(argv: Array<String>) {
         put("fail no_peer")
         finish(1)
     }
+    // 配对的机器，或者别人共享来的那个会话（attach、unpair 两种都收）
+    fun peerOrShare(pid: String): Peer = client.shares().firstOrNull { it.pid == pid } ?: peerOf(pid)
     when (cmd) {
         "pair" -> {
             val inv = if (args.size == 2) PairInvite.parse(args[1]) else null
@@ -606,7 +617,7 @@ fun main(argv: Array<String>) {
             }
             try {
                 val peer = client.pair(inv)
-                put("peer ${peer.pid} ${peer.name}")
+                put(peer.share?.let { "share ${peer.pid} ${it.sid} ${peer.name}" } ?: "peer ${peer.pid} ${peer.name}")
                 finish(0)
             } catch (e: Exception) {
                 put("fail " + ((e as? RemoteFailure)?.code ?: "error"))
@@ -616,7 +627,10 @@ fun main(argv: Array<String>) {
         "list" -> {
             val now = nowEpoch()
             for (row in client.list()) {
-                val base = mapOf("pid" to row.peer.pid, "peer" to row.peer.name, "gone" to row.gone, "failure" to row.failure?.code)
+                val share = row.peer.share?.let { mapOf("sid" to it.sid, "left" to Math.round(it.until - now)) }
+                val base = mapOf(
+                    "pid" to row.peer.pid, "peer" to row.peer.name, "gone" to row.gone, "failure" to row.failure?.code, "share" to share,
+                )
                 val head = base + mapOf(
                     "served" to row.statusServed, "status" to row.status?.let { statusJSON(it, now) }, "launcher" to row.launcher?.let { launcherJSON(it) },
                 )
@@ -627,7 +641,7 @@ fun main(argv: Array<String>) {
                         "online" to s.online, "busy" to s.busy, "view" to s.info.viewOnly, "viewers" to s.viewers, "aid" to s.info.aid,
                         "end" to s.info.canEnd, "topic" to s.info.topic, "alias" to s.info.alias, "rename" to s.info.canRename,
                         "image" to s.info.canImage, "lan" to s.info.lan, "swarm" to swarmTagJSON(s.info.swarm), "turn" to turnJSON(s.info.turn),
-                        "review" to waitingJSON(s.info.review),
+                        "review" to waitingJSON(s.info.review), "can_share" to s.info.canShare, "shared" to s.info.shared,
                     )
                     put(jsonLine(j))
                 }
@@ -639,7 +653,7 @@ fun main(argv: Array<String>) {
                 put("fail no_peer")
                 finish(1)
             }
-            val peer = peerOf(args[1])
+            val peer = peerOrShare(args[1])
             put(if (client.unpair(peer)) "unpaired" else "told-no")
             finish(0)
         }
@@ -700,7 +714,7 @@ fun main(argv: Array<String>) {
                 put("fail no_peer")
                 finish(1)
             }
-            val peer = peerOf(args[1])
+            val peer = peerOrShare(args[1])
             // --review 只认 pass、decline、new
             args.indexOf("--review").takeIf { it >= 0 }?.let { i ->
                 if (args.getOrNull(i + 1) !in listOf("pass", "decline", "new")) {
@@ -844,6 +858,7 @@ fun main(argv: Array<String>) {
         }
         "manage" -> manage(client, args, ::peerOf)
         "swarm" -> swarm(client, args, ::peerOf)
+        "share" -> share(client, args, ::peerOf)
         else -> {
             say("不认识的命令 ${cmd}")
             exitProcess(64)
@@ -929,6 +944,79 @@ fun swarm(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): N
             finish(1)
         }
         is SwarmReply.Failed -> {
+            put("fail ${r.failure.code}")
+            finish(1)
+        }
+    }
+}
+
+/**
+ * share 配对编号 list 会话编号 | to 会话编号 设备编号,… 多久 [--control] [--granted] | link 会话编号 多久 [--granted] | stop 共享编号
+ * 把那台机器上的会话共享出去（Share.kt，RemoteClient.sharing）：经那台机器的启动器。说（一行）：
+ * list {team, members: [{id, name, seen_age}]（没问到服务器是 null）, more, shares: [共享], error}、
+ * done {text, shares: [共享]（会话已经不在了是 null）, link: {id, url, until}（只有 link 有，别的是 null）}
+ * （共享：id, outside, name, control, waiting, until, watching, member）、pending、consent 标题<TAB>问题<TAB>说明（退出码 2）、
+ * refused 原因码 原因、fail 原因（退出码 1）
+ */
+fun share(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): Nothing {
+    if (args.size < 4) {
+        put("fail no_peer")
+        finish(1)
+    }
+    val peer = peerOf(args[1])
+    val granted = "--granted" in args
+    val rest = args.drop(3).filter { !it.startsWith("--") }
+    val sid = rest.firstOrNull() ?: ""
+    val life = ShareLife.of(rest.lastOrNull())
+    val op: ManageOp? = when (args[2]) {
+        "list" -> ManageOp.ShareList(sid)
+        "to" ->
+            if (rest.size == 3 && life != null) {
+                ManageOp.Share(sid, rest[1].split(",").filter { it.isNotEmpty() }, "--control" in args, life, granted)
+            } else {
+                null
+            }
+        "link" -> if (rest.size == 2 && life != null) ManageOp.ShareLink(sid, life, granted) else null
+        "stop" -> ManageOp.Unshare(sid)
+        else -> null
+    }
+    if (op == null) {
+        say("用法：ccaguest share 配对编号 list 会话编号 | to 会话编号 设备编号,… 多久 [--control] [--granted] | link 会话编号 多久 [--granted] | stop 共享编号")
+        exitProcess(64)
+    }
+    val l = client.list().firstOrNull { it.peer.pid == peer.pid }?.launcher ?: run {
+        put("fail no_launcher")
+        finish(1)
+    }
+    when (val r = client.sharing(peer, l.sid, op)) {
+        is ShareReply.Listed -> {
+            val s = r.sharing
+            val members = s.members?.map { mapOf("id" to it.id, "name" to it.name, "seen_age" to it.seenAge) }
+            put(
+                "list " + jsonLine(
+                    mapOf("team" to s.team, "members" to members, "more" to s.more, "shares" to s.shares.map(::shareJSON), "error" to s.error),
+                ),
+            )
+            finish(0)
+        }
+        is ShareReply.Done -> {
+            val link = r.link?.let { mapOf("id" to it.id, "url" to it.url, "until" to it.until) }
+            put("done " + jsonLine(mapOf("text" to r.text, "shares" to r.shares?.map(::shareJSON), "link" to link)))
+            finish(0)
+        }
+        ShareReply.Pending -> {
+            put("pending")
+            finish(0)
+        }
+        is ShareReply.Consent -> {
+            put("consent ${r.title}\t${r.question}\t${r.detail}")
+            finish(2)
+        }
+        is ShareReply.Refused -> {
+            put("refused ${r.code} ${r.text}")
+            finish(1)
+        }
+        is ShareReply.Failed -> {
             put("fail ${r.failure.code}")
             finish(1)
         }

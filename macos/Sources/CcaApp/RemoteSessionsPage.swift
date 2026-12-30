@@ -33,7 +33,8 @@ extension AppModel {
     func remotePlace(_ terminal: RemoteTerminal) -> String {
         let s = terminal.session
         let team = s.team.map { t in teams.first { $0.id == t }.map { "「\($0.name)」" } ?? "Team" }
-        return [s.isLocal ? "这台 Mac" : nonEmpty(s.machine) ?? "另一台机器", team, nonEmpty(s.cwd), nonEmpty(remoteSessionNow(terminal).topic)]
+        return [s.isLocal ? "这台 Mac" : nonEmpty(s.machine) ?? "另一台机器", s.shared == nil ? nil : Texts.shareGroup, team, nonEmpty(s.cwd),
+                nonEmpty(remoteSessionNow(terminal).topic)]
             .compactMap { $0 }.joined(separator: " · ")
     }
 }
@@ -577,11 +578,11 @@ private struct RemoteSessionList: View {
         var launcher: RemotePeerLauncher? = nil
     }
 
-    /// 这台 Mac 上的在前，别的机器按 cca 给的先后，一台一组；允许这台 Mac 远程启动的机器没有会话也有一组。一组里的会话能拖着排
-    /// （`MovableSessionLine`），先后记在这台 Mac 上
+    /// 这台 Mac 上的在前，别的机器按 cca 给的先后，一台一组；允许这台 Mac 远程启动的机器没有会话也有一组。别人共享给这台 Mac 的不管在哪台机器上
+    /// 都在最后一组。一组里的会话能拖着排（`MovableSessionLine`），先后记在这台 Mac 上
     private func groups(_ doc: RemoteDoc) -> [SessionGroup] {
         var out: [SessionGroup] = []
-        for s in doc.sessions {
+        for s in doc.sessions where s.shared == nil {
             let id = s.isLocal ? "" : (s.peer ?? s.machine ?? "?")
             if let i = out.firstIndex(where: { $0.id == id }) {
                 out[i].sessions.append(s)
@@ -598,9 +599,12 @@ private struct RemoteSessionList: View {
                 out.append(SessionGroup(id: l.peer, title: name, sessions: [], launcher: l))
             }
         }
+        out = out.filter { $0.id.isEmpty } + out.filter { !$0.id.isEmpty }
+        let shared = doc.sessions.filter { $0.shared != nil }
+        if !shared.isEmpty { out.append(SessionGroup(id: "shared", title: Texts.shareGroup, sessions: shared)) }
         // 一台机器的会话照拖出来的先后（没拖过的照 cca 给的）
         for i in out.indices { out[i].sessions = model.orderedRemoteSessions(out[i].sessions) }
-        return out.filter { $0.id.isEmpty } + out.filter { !$0.id.isEmpty }
+        return out
     }
 
     /// 右键的「重命名…」：弹出起别名的框
@@ -666,15 +670,18 @@ private struct RemoteSessionList: View {
     private func peers(_ snap: RemoteSnapshot, now: Double) -> some View {
         let doc = snap.doc
         let usable = doc?.relayAvailable == true
+        // 打开别人给的共享链接不用加入 Team：配对码那一项在用不了中转时也留给它
+        let shares = model.remoteShareAvailable
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader("已配对的机器") {
                 PairAction(title: "显示配对码…", systemImage: "number.square", hubs: doc?.relayHubs ?? []) { model.pairRemote(show: true, hub: $0) }
                     .disabled(!usable)
                     .help(usable ? "让另一台机器接入这台 Mac 上的会话：这里显示配对码，在那台机器上输入。每个 Team 的账号的会话走这个 Team 自己的服务器：在哪台上配对，对方看得到的就是走那台的会话"
                           : nonEmpty(doc?.relayMessage) ?? "这台 Mac 无法使用中转")
-                SectionAction("输入配对码…", systemImage: "keyboard") { model.pairRemote(show: false) }
-                    .disabled(!usable)
-                    .help(usable ? "接入另一台机器上的会话：在那台机器上显示配对码（cca remote pair），在这里输入" : nonEmpty(doc?.relayMessage) ?? "这台 Mac 无法使用中转")
+                SectionAction(shares ? "输入配对码或共享链接…" : "输入配对码…", systemImage: "keyboard") { model.pairRemote(show: false) }
+                    .disabled(!usable && !shares)
+                    .help(shares ? "接入另一台机器上的会话：在那台机器上显示配对码（cca remote pair），在这里输入。别人把一个会话共享给你时给的链接也粘贴在这里"
+                          : usable ? "接入另一台机器上的会话：在那台机器上显示配对码（cca remote pair），在这里输入" : nonEmpty(doc?.relayMessage) ?? "这台 Mac 无法使用中转")
                 if model.remoteWebAvailable {
                     PairAction(title: "和手机配对…", systemImage: "iphone", hubs: doc?.relayHubs ?? []) { model.pairRemotePhone(hub: $0) }
                         .disabled(!usable)
@@ -690,7 +697,8 @@ private struct RemoteSessionList: View {
                 } else if doc != nil {
                     Text("暂无已配对的机器。").font(.callout).foregroundStyle(.secondary)
                 }
-                Text("配对是有方向的：显示配对码的那台机器上的会话，可以被输入配对码的那台接入。两台机器经 Team 的服务器中转，内容端到端加密，服务器看不到。")
+                Text("配对是有方向的：显示配对码的那台机器上的会话，可以被输入配对码的那台接入。两台机器经 Team 的服务器中转，内容端到端加密，服务器看不到。"
+                     + (shares ? "只想给别人看一个会话时不用配对：用那个会话的「共享…」。" : ""))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 4)
@@ -824,7 +832,8 @@ private struct RemoteTeamTag: View {
 
 /// 一个会话：状态点、名字，内容简介（会话的标题，有才有），在哪个文件夹、开了多久、这次花了多少（这台 Mac 上的，记下了才有）；右边是「接入」
 /// （那台机器只让看时是「只看」），接不上时说原因。结束得了的会话还有「结束…」（等于关掉它的终端；cca 先问一句）：这台 Mac 上的，
-/// 别的机器上能操作、那边说结束得了的（`AppModel.canEndRemote`）。评审有意见等着定交不交的（Codex、Antigravity 的会话）底下多一行（RemoteReviewStrip）
+/// 别的机器上能操作、那边说结束得了的（`AppModel.canEndRemote`）。评审有意见等着定交不交的（Codex、Antigravity 的会话）底下多一行（RemoteReviewStrip）。
+/// 能共享的（这台 Mac 上的）有「共享…」，正共享着的底下多一行给了谁（RemoteShareStrip）；别人共享给这台 Mac 的说是哪台机器的、到什么时候，有「不再显示」
 private struct RemoteSessionLine: View {
     @Environment(AppModel.self) private var model
     let session: RemoteSession
@@ -837,13 +846,15 @@ private struct RemoteSessionLine: View {
                 // 和名字那一列对齐（状态点 8 + 间距 10）
                 RemoteReviewStrip(session: session, review: review).padding(.leading, 18).padding(.bottom, 4)
             }
+            if !session.shares.isEmpty { RemoteShareStrip(session: session).padding(.leading, 18).padding(.bottom, 4) }
         }
         .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder
     private var line: some View {
-        let detail = Texts.remoteDetail(session, now: now, usd: model.remoteUSD(session))
+        let detail = [session.shared.map { Texts.sharedDetail(session, $0, now: now) }, nonEmpty(Texts.remoteDetail(session, now: now, usd: model.remoteUSD(session)))]
+            .compactMap { $0 }.joined(separator: " · ")
         let canEnd = model.canEndRemote(session)
         // 这个会话在这里已经接着（开着它的终端、还没断开）：右边是「切换」，不再接一次
         let open = model.remoteTerminal(for: session).flatMap { $0.hasEnded ? nil : $0 }
@@ -877,7 +888,17 @@ private struct RemoteSessionLine: View {
             .help([session.topic, nonEmpty(detail)].compactMap { $0 }.joined(separator: "\n"))
             Spacer(minLength: 8)
             GlassRow(spacing: 10) {
-                // 「结束…」放在左边：各行最右边那一列都是「接入」/「只看」，上下对得齐
+                // 「共享…」「结束…」放在左边：各行最右边那一列都是「接入」/「只看」，上下对得齐
+                // 最左边的一个只占它自己的宽度（SectionAction 和 RowAction 一个样子）：一行有三个按钮时名字还写得下
+                if model.canShareRemote(session) {
+                    SectionAction(Texts.shareMenu, systemImage: "person.2") { model.openRemoteShare(session) }
+                        .help("把这个会话共享给 Team 里的设备，或者给 Team 外面的人一个只能看的链接")
+                }
+                if session.shared != nil {
+                    RowAction(Texts.shareHide, systemImage: "eye.slash") { model.hideSharedSession(session) }
+                        .disabled(model.remoteBusy)
+                        .help("从这台 Mac 上去掉这个会话：对方那边不再共享给你，要再看得请对方重新共享")
+                }
                 if canEnd {
                     RowAction("结束…", systemImage: "stop.circle") { model.endRemote(session) }
                         .disabled(model.remoteBusy)
@@ -909,6 +930,8 @@ private struct RemoteSessionLine: View {
                         }
                 }
             }
+            // 窄了截左边的名字，不压右边的按钮：各行的按钮照样上下对齐
+            .fixedSize(horizontal: true, vertical: false)
         }
         .font(.callout)
         .frame(minHeight: 34)
@@ -1485,6 +1508,7 @@ private struct RemoteTerminalPane: View {
                     header
                     ended
                     if let s = liveSession, let r = model.remoteReview(s) { RemoteReviewStrip(session: s, review: r) }
+                    if let s = liveSession, !s.shares.isEmpty { RemoteShareStrip(session: s) }
                 }
                 .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 12)
             }
@@ -1549,6 +1573,10 @@ private struct RemoteTerminalPane: View {
                     SectionAction("关闭", systemImage: "xmark.circle") { model.closeRemoteTerminal(terminal) }
                         .help("关闭这个终端（不保留最后的输出）。在终端里按 ⌃C 也是关闭")
                 } else {
+                    if let s = liveSession, model.canShareRemote(s) {
+                        SectionAction(Texts.shareMenu, systemImage: "person.2") { model.openRemoteShare(s) }
+                            .help("把这个会话共享给 Team 里的设备，或者给 Team 外面的人一个只能看的链接")
+                    }
                     SectionAction("全屏", systemImage: "arrow.up.left.and.arrow.down.right") { model.setRemoteFullScreen(true) }
                         .help("全屏显示这个终端，侧栏和工具栏都收起来（⌘⏎）。再按 ⌘⏎ 退出全屏")
                     SectionAction("断开", systemImage: "xmark.circle") { model.closeRemoteTerminal(terminal) }

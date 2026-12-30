@@ -156,12 +156,12 @@ fun CostSessionsPage(model: AppModel, state: AppState, back: () -> Unit) {
 /** 「用量」「评审导图」（Mac App 的 SessionsViewPicker；AppState.sessionsMode） */
 @Composable
 private fun SessionsModePicker(mode: SessionsMode, onChange: (SessionsMode) -> Unit) =
-    SegmentedChoice(listOf(SessionsMode.Usage to Texts.sessionsViewUsage, SessionsMode.Map to Texts.sessionsViewMap), mode, "看哪一样", onChange)
+    SegmentedChoice(listOf(SessionsMode.Usage to Texts.sessionsViewUsage, SessionsMode.Map to Texts.sessionsViewMap), mode, "看哪一样", onChange = onChange)
 
 /** 会话用量的「按时间」「按金额」（Mac App 的 CostSessionOrderPicker；AppState.costSessionOrder）：样子同折合金额页的「周」「日」 */
 @Composable
 private fun CostSessionOrderPicker(order: CostSessionOrder, onChange: (CostSessionOrder) -> Unit) =
-    SegmentedChoice(listOf(CostSessionOrder.Time to "按时间", CostSessionOrder.Usd to "按金额"), order, "会话的排序", onChange)
+    SegmentedChoice(listOf(CostSessionOrder.Time to "按时间", CostSessionOrder.Usd to "按金额"), order, "会话的排序", onChange = onChange)
 
 object CostSessions {
     /** 每组先列几个（Mac 是 8 个；手机窄，同 iPhone 一样先列 5 个） */

@@ -605,7 +605,7 @@ class Attachment(
     val sid: String,
     private var cols: Int,
     private var rows: Int,
-    val readOnly: Boolean,
+    readOnly: Boolean,
     /**
      * 刚远程启动的会话（Launch.kt）：它那头的转接进程可能还没在服务器上登记，头 45 秒里服务器说没有这个会话时隔 1.5 秒再问，
      * 状态照旧是正在接入。接上过一次以后和别的会话一样
@@ -619,6 +619,9 @@ class Attachment(
             client.link(peer, sid, c, r, readOnly, SerialQueue("cca.remote.link"), events)
         })
 
+    /** 只看。别人只共享给这台手机看的会话（Peer.share）总是只看 */
+    val readOnly: Boolean = readOnly || peer.share != null
+
     sealed class State {
         data object Connecting : State()
 
@@ -626,7 +629,10 @@ class Attachment(
 
         data object Retrying : State()
 
-        /** 不再接了。原因是 Link 的那几个词，再加 gone（会话不在了）、unpaired（配对没了）、gave_up（一直没接上） */
+        /**
+         * 不再接了。原因是 Link 的那几个词，再加 gone（会话不在了）、unpaired（配对没了）、unshared（别人共享来的会话，对方不再共享了）、
+         * gave_up（一直没接上）
+         */
         data class Closed(val why: String) : State()
     }
 
@@ -797,6 +803,7 @@ class Attachment(
             if (monotonic() - m > missingFor) return stop("gone")
             return later()
         }
+        if (code == "unshared") return stop(code)
         if (code == "denied" || code == "unknown_device") return stop("unpaired")
         if (!retrying && code !in listOf("unreachable", "rate", "busy")) return stop(code)
         missing = null

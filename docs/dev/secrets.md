@@ -6,6 +6,9 @@
   同样经 `ks_read` / `ks_write` / `ks_del`（没有钥匙串的系统是 `~/.cca/secrets/cca-remote-<配对编号>`）。只有辅助程序用（握手、给会话的说明加密），
   不交给任何客户端、不进命令行和环境变量；配对码也一样（`cca remote join` 从 stdin 交给辅助程序）。取消配对、`cca restore`（`py remote-forget`）时删掉。
   配对表 `~/.cca/remote/peers.json` 里没有密钥
+- 会话共享的（remote.md「会话共享」）：给 Team 外面的链接换来的密钥和配对的一样存（同样的服务名，编号是它在服务器上的那个），收回、到期、会话结束、`cca restore` 时删掉；给 Team 里的设备的不存，每次从 Team 的盐、
+  记下的随机数、两台的指纹算。共享表 `~/.cca/remote/share/shares.json` 里没有密钥。链接里有一次性的配对码（10 分钟内、一台设备用一次）：经 stdout 只给要它的人（终端、App 经内存里的管道、手机经加密的远程管理），等对方打开的进程从 stdin 拿它，
+  不进命令行、日志、事件。打开别人的链接用的身份 `~/.cca/remote/share/guest_ed25519`（600，头一次打开时做）：`CCA_DIR_PRIVATE` 挡着，`cca restore` 的备份不带
 - 私有仓库的 GitHub 令牌（release.md「私有版」）：服务名 `cca-update-token`、账户名 `github.com`，同样经 `ks_read` / `ks_write` / `ks_del`（没有钥匙串的系统是
   `~/.cca/secrets/cca-update-token`）。只有辅助程序用（`cli/src/cmd/edition.rs`）：`cca update private` 问到的经管道交给 `private-token set`，GitHub 认了才存；
   访问 GitHub 时写进 curl 从 stdin 读的配置（`-K -`），不进命令行和环境变量，只发给 `api.github.com`。掩码和存的时间记在 `~/.cca/update/private.json`

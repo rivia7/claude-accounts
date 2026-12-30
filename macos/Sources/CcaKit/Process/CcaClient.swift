@@ -225,6 +225,17 @@ enum CcaCommand: Sendable, Hashable {
     /// 让一个会话的并行评审从头开始（`cca remote review <会话的 id> new`，PROTOCOL 9.2，4.1.6 起）：它的对话不接着了，下一轮起一个新的。这台 Mac 上的、
     /// 别的机器上能操作的会话，三种工具的都行；要 `hello.remote_review` 和会话的 `review.by`（开着评审）。不用同意
     case remoteReviewNew(session: String)
+    /// 一个会话的共享（`cca remote share <会话的 id> --json`，PROTOCOL 9.7）：能共享给 Team 里的哪几台设备（要问 Team 的服务器）、现在共享给了谁。只读。
+    /// 要 `hello.remote_share` 和会话的 `can_share`（下面三条也是）。
+    case remoteShares(session: String)
+    /// 共享给 Team 里的几台设备（`cca remote share <会话的 id> <设备的编号…> --for <多久> [--control]`）：只能看的不问；能操作的 cca 先发
+    /// `consent.remote_share`，同意了重跑。已经共享给它的换成这次说的。
+    case remoteShare(session: String, to: [String], life: RemoteShareLife, control: Bool)
+    /// 给 Team 外面的人一个链接（`cca remote share <会话的 id> --link --for <多久> --json`）：只能看。cca 先发 `consent.remote_share`。stdout 是
+    /// `RemoteShareLinkDoc`，里面有一次性的配对码：**输出只经内存里的管道**（不能是 runsToCompletion）
+    case remoteShareLink(session: String, life: RemoteShareLife)
+    /// 停止共享（`cca remote unshare <共享的编号 | 会话的 id>`）：写会话的 id 是它的全部共享；写别人共享给这台 Mac 的那个编号是不再显示它。不用同意
+    case remoteUnshare(id: String)
     /// 远程启动用的模板（`cca remote template list --json`，PROTOCOL 9.4）：只读、不联网。要 `hello.remote_launch`。
     case remoteTemplates
     /// 存一个模板（`cca remote template add --name … --tool … --dir … [--replace <编号>] [--model …] [--effort …] [--fast on|off] --args-line …`）：
@@ -333,7 +344,7 @@ enum CcaCommand: Sendable, Hashable {
         case .riskUnmute(let t, _): return t
         case .riskMark: return .claude
         case .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode, .clientAutoInstall, .clientInstall, .browserSyncAll, .browserBackupAll, .browserSyncNow,
-             .costSync, .costHook, .costLine, .costReview, .sessionLimit, .riskIntercept, .riskWatch, .riskSafeguard, .riskKnob, .riskDefault, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteReview, .remoteReviewNew,
+             .costSync, .costHook, .costLine, .costReview, .sessionLimit, .riskIntercept, .riskWatch, .riskSafeguard, .riskKnob, .riskDefault, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteReview, .remoteReviewNew, .remoteShares, .remoteShare, .remoteShareLink, .remoteUnshare,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
              .teamForwarders, .teamMailOff, .teamMailDefault, .teamPasswordOff, .teamIOS, .teamExport, .teamImport, .teamDropped, .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet,
@@ -348,7 +359,7 @@ enum CcaCommand: Sendable, Hashable {
         case .mailForget(_, let k, _), .iosAuto(_, let k, _), .iosForget(_, let k, _): return k
         case .iosTest(_, let k), .riskBan(_, let k): return k
         case .usagePoll, .checkPoll, .reorder, .devicesAll, .iosImport, .iosScreen, .iosHelper, .fpThreshold, .browserSyncAll, .browserBackupAll, .browserSyncNow, .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode,
-             .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .riskIntercept, .riskWatch, .riskSafeguard, .riskKnob, .riskDefault, .riskUnmute, .riskUnban, .riskMark, .reviewer, .reviewerKnob, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteReview, .remoteReviewNew,
+             .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .riskIntercept, .riskWatch, .riskSafeguard, .riskKnob, .riskDefault, .riskUnmute, .riskUnban, .riskMark, .reviewer, .reviewerKnob, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteReview, .remoteReviewNew, .remoteShares, .remoteShare, .remoteShareLink, .remoteUnshare,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
              .teamForwarders, .teamMailOff, .teamMailDefault, .teamPasswordOff, .teamIOS, .teamExport, .teamImport, .teamDropped, .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet,
@@ -464,6 +475,11 @@ enum CcaCommand: Sendable, Hashable {
         case .remoteRename(let session, let alias): return ["remote", "rename", session, alias]
         case .remoteReview(let session, let send, let ids): return ["remote", "review", session, send ? "pass" : "decline"] + ids.map(String.init)
         case .remoteReviewNew(let session): return ["remote", "review", session, "new"]
+        case .remoteShares(let session): return ["remote", "share", session, "--json"]
+        case .remoteShare(let session, let to, let life, let control):
+            return ["remote", "share", session] + to + ["--for", life.rawValue] + (control ? ["--control"] : [])
+        case .remoteShareLink(let session, let life): return ["remote", "share", session, "--link", "--for", life.rawValue, "--json"]
+        case .remoteUnshare(let id): return ["remote", "unshare", id]
         case .remoteTemplates: return ["remote", "template", "list", "--json"]
         case .remoteTemplateSave(let name, let tool, let dir, let argsLine, let replace, let model, let effort, let fast, let swarmAllow, let swarmMax):
             // 参数是弹层里的那一行字，原样交给 cca 拆（照 shell 的写法；拆不开的 cca 说原因）：放在最后，没有参数也写。模板不分 Team：不给 --team
@@ -547,6 +563,8 @@ enum CcaCommand: Sendable, Hashable {
         case .remoteEnd: return 60   // 里面的程序不理会时 cca 等宿主强行结束它（5 秒），再等它收场；别的机器上的会话还要问服务器、经服务器接上
         case .remoteRename: return 40   // 别的机器上的会话：问一次服务器、等宿主回话
         case .remoteReview, .remoteReviewNew: return 40   // 同上：经服务器接上那台机器的宿主，等它回话（最多 15 秒）
+        case .remoteShares, .remoteShareLink: return 40   // 问一次 Team 的服务器
+        case .remoteShare, .remoteUnshare: return 90   // 一台设备（一个共享）告诉服务器一次，最多 8 个
         case .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove: return 30   // 只读写这台 Mac 上的文件
         case .remoteLaunch, .remoteManage: return 40   // 改配对表，再照它装上 / 卸掉启动器（launchctl）
         case .remoteStart: return 100   // 问服务器、进启动器、等它回话（最多 25 秒），再等新会话登记好（最多 45 秒）
@@ -572,7 +590,7 @@ enum CcaCommand: Sendable, Hashable {
         case .clientCheck(_, let install): return install   // 允许自动更新、有账号跟着更新内核时检查完可能马上装上：半路杀掉要等下次检查才回滚、接着下
         case .usage, .usagePoll, .check, .checkPoll, .guiUpdate, .rename, .renameTeam, .reorder, .update, .updatePublic, .updateCheck, .clientMode,
              .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .riskIntercept, .riskWatch, .riskSafeguard, .riskKnob, .riskDefault, .riskUnmute, .riskBan, .riskUnban, .riskMark, .reviewer, .reviewerKnob, .relayTest, .mailForget, .mailTrustForwarderOff, .iosAuto, .iosForget, .iosScreen, .iosHelper, .exitTz, .fingerprint, .fpThreshold, .browserConfig, .browserKernelAuto, .browserSync, .browserSyncAll,
-             .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteReview, .remoteReviewNew, .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage,
+             .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteReview, .remoteReviewNew, .remoteShares, .remoteShare, .remoteShareLink, .remoteUnshare, .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage,
              .remoteStart, .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport, .swarmList, .swarmStop,
              .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset: return false
         case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamMailDefault, .teamPasswordOff, .teamIOS, .teamImport, .teamDropped,
@@ -609,12 +627,13 @@ enum CcaCommand: Sendable, Hashable {
         case .relayUse, .relayPrefer, .relaySpeed, .relayIPs: return "router-sync"   // 可能同步路由器：和同步路由器排队
         case .fpThreshold: return "fp-threshold"
         case .remoteList, .remoteTemplates, .swarmList: return nil   // AppModel 保证一次一个
+        case .remoteShares: return nil   // 只读：AppModel 保证同一个弹层一次一个
         case .swarmBoard, .swarmBoardEntry, .swarmRoute: return nil   // 只读：AppModel 保证同一份一次一个
         case .swarmRouteSet, .swarmRouteReset: return "swarm-route"   // 改偏好表：一个接一个，最后改的写在最后
         case .remoteReview, .remoteReviewNew: return "remote-review"   // 定评审的意见、评审从头开始：一个接一个，不在改配对表、结束会话的后面排队（按了要马上有回话）
         case .remoteStart: return "remote-start"   // 在别的机器上起会话：一个接一个（那台机器的启动器 3 秒内只认同一台的一次），不和改配对表的排队
-        case .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteLaunch, .remoteManage, .remoteTemplateSave, .remoteTemplateRemove, .swarmStop, .swarmClean:
-            return "remote"   // 改配对表、开关、模板、结束会话、改名、结束和清理协作：一个接一个
+        case .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteShare, .remoteShareLink, .remoteUnshare, .remoteLaunch, .remoteManage, .remoteTemplateSave, .remoteTemplateRemove, .swarmStop, .swarmClean:
+            return "remote"   // 改配对表、共享表、开关、模板、结束会话、改名、结束和清理协作：一个接一个
         case .teamDevices: return nil   // AppModel 保证一次一个
         case .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport: return "team"   // 改管理员这边记着的设备、读它的配置：一个接一个
         case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamMailDefault, .teamPasswordOff, .teamIOS, .teamImport, .teamDropped,

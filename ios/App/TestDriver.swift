@@ -129,7 +129,7 @@ enum TestDriver {
             var target: (Peer, RemoteSession)?
             for _ in 0..<60 where target == nil {
                 await model.fetch()
-                for p in model.peers {
+                for p in model.peers + model.shares {
                     if let s = model.listing(p)?.sessions.first(where: \.attachable) {
                         target = (p, s)
                         break

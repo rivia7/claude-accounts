@@ -624,7 +624,8 @@ class Pusher(
         const val NOTE_HOLD_MS = 10_000L
         const val NET_HOLD_MS = 10_000L
 
-        /** 开着的终端（平板分栏里是那几格）：服务器（url）→ 会话编号（排好的：平板分栏里只换了位置的不算变了） */
-        fun openOf(s: AppState): Map<String, List<String>> = s.terminals.groupBy({ it.peer.server.url }, { it.session.sid }).mapValues { it.value.sorted() }
+        /** 开着的终端（平板分栏里是那几格）：服务器（url）→ 会话编号（排好的：平板分栏里只换了位置的不算变了）。别人共享来的会话没有通知，不登记 */
+        fun openOf(s: AppState): Map<String, List<String>> =
+            s.terminals.filter { it.peer.share == null }.groupBy({ it.peer.server.url }, { it.session.sid }).mapValues { it.value.sorted() }
     }
 }

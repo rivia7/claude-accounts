@@ -33,6 +33,9 @@ pub const CMDS: &[Cmd] = &[Cmd::all("hub-installer", deploy::cmd_hub_installer)]
 pub struct TeamTag([u8; 16]);
 
 impl TeamTag {
+    /// 不是这台机器的哪个 Team：拿着别人的共享链接去的那台服务器（remote/share.rs）。账号、会话都不走它
+    pub const NONE: TeamTag = TeamTag([0; 16]);
+
     pub fn new(tid: &str) -> Option<TeamTag> {
         from_hex(tid).and_then(|b| <[u8; 16]>::try_from(b).ok()).map(TeamTag)
     }

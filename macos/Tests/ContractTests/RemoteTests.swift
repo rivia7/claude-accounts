@@ -123,13 +123,14 @@ func remoteProtocolTests() {
         check("夹具 remote_list.json", false)
         return
     }
-    check("列表：开关、中转、会话、配对过的机器", doc.enabled && doc.relayAvailable && doc.sessions.count == 6 && doc.peers.count == 4 && doc.errors.isEmpty)
-    let local = doc.sessions.first { $0.isLocal }, far = doc.sessions.filter { !$0.isLocal }
+    check("列表：开关、中转、会话、配对过的机器", doc.enabled && doc.relayAvailable && doc.sessions.count == 8 && doc.peers.count == 4 && doc.errors.isEmpty)
+    let local = doc.sessions.first { $0.isLocal }, far = doc.sessions.filter { !$0.isLocal && $0.shared == nil }
     check("这台 Mac 上的会话：知道启动它的终端还开着", local?.localTerminal == true && local?.peer == nil && local?.access == .control && local?.attachable == true)
-    check("别的机器上的：哪个配对的、机器名、只让看的、不在线的",
+    check("配对过的机器上的：哪个配对的、机器名、只让看的、不在线的",
           far.count == 3 && far.allSatisfy { $0.peer != nil && $0.machine != nil && $0.localTerminal == nil }
           && far.contains { $0.access == .view && $0.tool == .codex } && far.contains { $0.state == .offline && !$0.attachable })
-    check("会话的 peer 都是配对过的机器", far.allSatisfy { s in doc.peers.contains { $0.id == s.peer } })
+    check("会话的 peer 都是配对过的机器；别人共享过来的是共享的编号，不在配对里", far.allSatisfy { s in doc.peers.contains { $0.id == s.peer } }
+          && doc.sessions.filter { $0.shared != nil }.allSatisfy { s in s.peer == s.shared?.id && !doc.peers.contains { $0.id == s.peer } })
     check("配对过的机器：它能做什么、谁显示的配对码、对方取消了的", doc.peers.map(\.incoming) == [.none, .control, .control, .view]
           && doc.peers.map(\.shown) == [false, true, true, true] && doc.peers.last?.state == .gone)
     check("配对过的机器里有一台是手机上的网页端", doc.peers.map(\.web) == [false, false, true, false] && doc.peers[2].name == "我的 iPhone")
@@ -375,12 +376,12 @@ func remoteProtocolTests() {
     m.setMainVisible(true)
     m.selection = .remoteSessions
     check("打开这一页：马上查一次，之后定时查", m.scheduler.remotePollingRunning)
-    check("查到了", await waitUntil { m.remote.doc?.sessions.count == 6 }, "\(asked())")
+    check("查到了", await waitUntil { m.remote.doc?.sessions.count == 8 }, "\(asked())")
     check("问的是 cca remote list --json", asked().first == ["remote", "list", "--json"] && m.remote.error == nil && m.remote.fetchedEpoch == 1794042000)
 
     sw.failing = true
     m.refreshRemote(manual: true)
-    check("查不成：上次查到的照样显示，旁边说原因", await waitUntil { m.remote.error != nil && !m.remoteLoading } && m.remote.doc?.sessions.count == 6,
+    check("查不成：上次查到的照样显示，旁边说原因", await waitUntil { m.remote.error != nil && !m.remoteLoading } && m.remote.doc?.sessions.count == 8,
           m.remote.error ?? "nil")
     sw.failing = false
     m.refreshRemote(manual: true)

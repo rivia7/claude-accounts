@@ -2,7 +2,8 @@
 //!
 //! 各个 op 回什么（状态码、error 的那个词）照 Python 一个不差；先查什么后查什么也照它（同一个请求两处都不对时回的是先查的那一处）。
 
-use super::{sids_of, Edge, Guest, Later, PushReg, Remote, Role, Route, Shared, Slot, Status, Val, DIRECT};
+use super::share::{self, Share};
+use super::{sids_of, Edge, Guest, Later, PushReg, Remote, Role, Roster, Route, Shared, Slot, Status, Val, DIRECT};
 use crate::py::obj::{Dict, V};
 use crate::py::time::monotonic;
 use crate::py::{num, R};
@@ -18,31 +19,23 @@ use std::sync::{MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// 状态码和回的内容
-type Reply = (u16, V);
+pub(super) type Reply = (u16, V);
 
-fn fail(code: u16, why: &str) -> Reply {
+pub(super) fn fail(code: u16, why: &str) -> Reply {
     (code, V::Dict(crate::dict! { "error" => why }))
 }
 
-fn done() -> Reply {
+pub(super) fn done() -> Reply {
     (200, V::Dict(crate::dict! { "v" => API, "ok" => true }))
 }
 
 /// `hex32(x)`：是 32 个十六进制字符的字符串才给（Py:1092）
-fn hex32(x: Option<V>) -> Option<Rc<str>> {
+pub(super) fn hex32(x: Option<V>) -> Option<Rc<str>> {
     x.and_then(|x| x.rc_str()).filter(|s| wire::aid_re().matches(s))
 }
 
 /// `Remote.op`：见 `super::handle_op`
-pub(super) fn handle(
-    sh: &Shared,
-    op: &str,
-    fp: &str,
-    j: &V,
-    now: f64,
-    gkey: Option<&str>,
-    name_of: &dyn Fn(&str) -> Option<String>,
-) -> R<(u16, V)> {
+pub(super) fn handle(sh: &Shared, op: &str, fp: &str, j: &V, now: f64, gkey: Option<&str>, who: &dyn Roster) -> R<(u16, V)> {
     let gkey = gkey.filter(|k| !k.is_empty());
     if gkey.is_some() && !GUEST_OPS.contains(&op) {
         return Ok(fail(403, "denied"));
@@ -74,7 +67,7 @@ pub(super) fn handle(
                 }
                 return Ok(reply);
             }
-            "pair_get" => return Ok(pair_get(sh, guard, &rid, fp, &j, name_of)),
+            "pair_get" => return Ok(pair_get(sh, guard, &rid, fp, &j, who)),
             "pair_commit" => {
                 let (reply, wake) = r.pair_commit(&rid, fp, &j, now)?;
                 if wake {
@@ -90,25 +83,20 @@ pub(super) fn handle(
         "pair_drop" => r.pair_drop(fp, &j),
         "relay_host" => r.relay_host(fp, &j, now),
         "relay_attach" => r.relay_attach(fp, &j, now),
-        "relay_list" => Ok(r.relay_list(fp, &j, now, name_of)),
+        "relay_list" => Ok(r.relay_list(fp, &j, now, who)),
         "push_set" => r.push_set(fp, gkey.is_some(), &j, now),
         "status_put" => Ok(r.status_put(fp, &j, now)),
         "push_note" => Ok(r.push_note(fp, &j, now)),
         "push_listen" => r.push_listen(fp, gkey.is_some(), now),
+        "share_members" => Ok(r.share_members(fp, now, who)),
+        "share_put" => r.share_put(fp, &j, now, who),
         _ => Ok(fail(404, "not_found")),
     }
 }
 
 /// pair_get（Py:1133-1152）：等对方放密文进来（until 是 "done" 时等两边都报了配对编号），最多 wait 秒；等不到照现在的回。
 /// 等的时候这次配对被拿掉了（对方不做了、配不上、过期了）也马上回：照它被拿掉时的样子
-fn pair_get<'a>(
-    sh: &'a Shared,
-    mut r: MutexGuard<'a, Remote>,
-    rid: &str,
-    fp: &str,
-    j: &Dict,
-    name_of: &dyn Fn(&str) -> Option<String>,
-) -> Reply {
+fn pair_get<'a>(sh: &'a Shared, mut r: MutexGuard<'a, Remote>, rid: &str, fp: &str, j: &Dict, who: &dyn Roster) -> Reply {
     let wait = match j.get("wait") {
         Some(w) if wire::num_ok(&w) => w.as_num().unwrap_or(0.0).min(PAIR_WAIT as f64),
         _ => 0.0,
@@ -144,7 +132,7 @@ fn pair_get<'a>(
             let (peer, m) = s.theirs(fp);
             let peer = m.and(peer);
             let reply = crate::dict! {
-                "v" => API, "ok" => true, "m" => m.map(Blob::to_v), "fp" => peer, "name" => peer.and_then(name_of), "done" => s.done,
+                "v" => API, "ok" => true, "m" => m.map(Blob::to_v), "fp" => peer, "name" => peer.and_then(|p| who.name(p)), "done" => s.done,
             };
             (200, V::Dict(reply))
         }
@@ -166,9 +154,9 @@ impl Remote {
     /// sids（可以不带）：只推这几个会话（`PUSH_SIDS` 个以内的会话编号；手机上
     /// 「已关闭的会话也推送」关着时是 App 里正开着的那个），不带、null 是都推；带了的回的里面多一项 `"sids": true`——旧的服务器不认
     /// 它、照旧都推，手机看这一项知道。usage（可以不带）：true 是也推额度的通知（push_note、到点的 later），不带、别的是不推；
-    /// 带了的回的里面多一项 `"usage": true`（旧的服务器不认，手机看这一项知道这台服务器推不了）
+    /// 带了的回的里面多一项 `"usage": true`（旧的服务器不认，手机看这一项知道这台服务器推不了）。只打开过共享链接、没配过对的不能登记
     fn push_set(&mut self, fp: &str, guest: bool, j: &Dict, now: f64) -> R<Reply> {
-        if !guest || !self.guests.contains(fp) {
+        if !guest || !self.paired_guest(fp) {
             return Ok(fail(403, "denied"));
         }
         // 直推的不带 token；别的 token 要是字符串（空的是拿掉），不是空的时 env 要是那两种之一
@@ -288,7 +276,7 @@ impl Remote {
     /// 它，server/README.md「直推」）。回的和 relay_attach 的票据一样，多两项：手机多久说一声（`ping`，秒）、多久一个字节都没有就断开
     /// （`idle`，秒）。只有配了对的访客能发（403 denied）；没登记直推是 409 no_direct
     fn push_listen(&mut self, fp: &str, guest: bool, now: f64) -> R<Reply> {
-        if !guest || !self.guests.contains(fp) {
+        if !guest || !self.paired_guest(fp) {
             return Ok(fail(403, "denied"));
         }
         if !self.direct(fp) {
@@ -302,7 +290,9 @@ impl Remote {
         Ok((code, reply))
     }
 
-    /// pair_open（Py:1102-1112）：显示配对码的设备开一次配对
+    /// pair_open（Py:1102-1112）：显示配对码的设备开一次配对。带了 share（`{"sid", "ttl"}`，级别 6 起）的是共享链接：要一起带 guest，
+    /// 配成了只给那一个会话看、ttl 秒以后到期（share.rs），回的里面多一项 `"share": true`（旧的服务器不认它、照普通的配对开：宿主看
+    /// 没有这一项就作罢）
     fn pair_open(&mut self, rid: &str, fp: &str, j: &Dict, now: f64) -> Reply {
         if self.slots.contains_key(rid) {
             return fail(409, "taken");
@@ -321,6 +311,16 @@ impl Remote {
         if guest && !self.guests_on {
             return fail(404, "no_guest");
         }
+        let share = match j.get("share") {
+            None | Some(V::None) => None,
+            Some(v) => match share::asked(&v).filter(|_| asked) {
+                Some(s) => Some(s),
+                None => return fail(400, "bad"),
+            },
+        };
+        if let Some(full) = share.as_ref().and_then(|(sid, _)| self.share_full(fp, None, sid)) {
+            return full;
+        }
         let reply = crate::dict! { "v" => API, "ok" => true, "ttl" => PAIR_TTL };
         // 带了 guest 的才回 guest（旧版 cca 只带 web：回的和以前一样）
         if asked {
@@ -328,6 +328,9 @@ impl Remote {
         }
         if let (true, Some(url)) = (web, web_url) {
             reply.set("web", url);
+        }
+        if share.is_some() {
+            reply.set("share", true);
         }
         self.serial += 1;
         let slot = Slot {
@@ -340,6 +343,7 @@ impl Remote {
             exp: now + PAIR_TTL as f64,
             guest,
             gkey: None,
+            share,
         };
         self.slots.insert(rid.to_string(), slot);
         (200, V::Dict(reply))
@@ -371,7 +375,8 @@ impl Remote {
         }
     }
 
-    /// pair_commit（Py:1153-1181）：报配对编号；两边报的一样，配对才记下。回的内容，和要不要叫醒等着的 pair_get
+    /// pair_commit（Py:1153-1181）：报配对编号；两边报的一样，配对才记下（共享链接的记成一个共享，两台设备原来的配对不动）。回的内容，
+    /// 和要不要叫醒等着的 pair_get
     fn pair_commit(&mut self, rid: &str, fp: &str, j: &Dict, now: f64) -> R<(Reply, bool)> {
         let pid = hex32(j.get("pid"));
         let Some(s) = self.slots.get_mut(rid) else { return Ok((fail(404, "no_pairing"), false)) };
@@ -379,31 +384,43 @@ impl Remote {
         s.commit.insert(fp.to_string(), pid.to_string());
         let owner = s.owner.clone();
         let both = (s.commit.get(&owner).cloned(), s.commit.get(&joiner).cloned());
-        let (already, gkey) = (s.done, s.gkey.clone());
+        let (already, gkey, share) = (s.done, s.gkey.clone(), s.share.clone());
         let (Some(first), Some(second), false) = (both.0, both.1, already) else {
             return Ok(((200, V::Dict(crate::dict! { "v" => API, "ok" => true, "done" => already })), false));
         };
-        if first != second || self.edges.contains(&pid) {
+        if first != second || self.has_edge(&pid) {
             self.slot_pop(rid);
             return Ok((fail(409, "mismatch"), true));
         }
-        for who in [&owner, &joiner] {
-            if self.edges.values().filter(|e| e.has(who)).count() >= self.lim.edges_dev {
+        let shared = share.is_some();
+        if let Some((sid, ttl)) = share {
+            if let Some(full) = self.share_full(&owner, Some(&joiner), &sid) {
                 self.slot_pop(rid);
-                return Ok((fail(429, "edges"), true));
+                return Ok((full, true));
             }
+            let s = Share { a: owner, b: joiner.clone(), sid, seed: None, at: now, exp: now + ttl as f64 };
+            self.share_add(&pid, s);
+        } else {
+            for who in [&owner, &joiner] {
+                if self.edges.values().filter(|e| e.has(who)).count() >= self.lim.edges_dev {
+                    self.slot_pop(rid);
+                    return Ok((fail(429, "edges"), true));
+                }
+            }
+            if self.edges.len() >= self.lim.edges_max {
+                return Ok((fail(507, "full"), false));
+            }
+            // 同两台设备以前配过的换掉（重新配对）
+            let old: Vec<String> =
+                self.edges.iter().filter(|(_, e)| e.joins(&owner, &joiner)).map(|(p, _)| p.to_string()).collect();
+            for p in &old {
+                self.drop_edge(p);
+            }
+            self.edges.insert(pid.to_string(), Edge::new(&owner, &joiner, now));
         }
-        if self.edges.len() >= self.lim.edges_max {
-            return Ok((fail(507, "full"), false));
-        }
-        // 同两台设备以前配过的换掉（重新配对）
-        let old: Vec<String> = self.edges.iter().filter(|(_, e)| e.joins(&owner, &joiner)).map(|(p, _)| p.to_string()).collect();
-        for p in &old {
-            self.drop_edge(p);
-        }
-        self.edges.insert(pid.to_string(), Edge::new(&owner, &joiner, now));
-        // 输入配对码的是访客：两边算出了同一把密钥（它确实知道配对码），这才记下它
-        if let Some(key) = gkey.filter(|k| !k.is_empty()) {
+        // 输入配对码的是访客：两边算出了同一把密钥（它确实知道配对码），这才记下它。打开共享链接的原来就配过对（记着了）：它登记的
+        // 推送不动
+        if let Some(key) = gkey.filter(|k| !k.is_empty() && !(shared && self.guests.contains(&joiner))) {
             self.guests.insert(joiner, Guest { key, at: Val::Num(Num::Float(now)), push: None });
         }
         if let Some(s) = self.slots.get_mut(rid) {
@@ -414,20 +431,23 @@ impl Remote {
         Ok(((200, V::Dict(crate::dict! { "v" => API, "ok" => true, "done" => true })), true))
     }
 
-    /// pair_drop（Py:1182-1189）：取消一个配对（哪一边都可以）；不是自己的、没有这个配对也回成功
+    /// pair_drop（Py:1182-1189）：取消一个配对、一个共享（哪一边都可以）；不是自己的、没有这个配对也回成功
     fn pair_drop(&mut self, fp: &str, j: &Dict) -> R<Reply> {
         let Some(pid) = hex32(j.get("pid")) else { return Ok(fail(400, "bad")) };
         if self.member(&pid, fp) {
             self.drop_edge(&pid);
             self.save()?;
+        } else if self.share_of(&pid, fp).is_some() {
+            self.drop_share(&pid);
+            self.save()?;
         }
         Ok(done())
     }
 
-    /// 请求里的一串配对编号（Py:1192、1218）：是列表、不比一台设备能有的配对多、个个是 32 个十六进制字符；重复的只留头一个
-    fn pid_list(&self, pids: Option<V>) -> Option<Vec<Rc<str>>> {
+    /// 请求里的一串配对编号（Py:1192、1218）：是列表、不比 max 多、个个是 32 个十六进制字符；重复的只留头一个
+    fn pid_list(&self, pids: Option<V>, max: usize) -> Option<Vec<Rc<str>>> {
         let pids = pids?.as_list()?;
-        if pids.len() > self.lim.edges_dev {
+        if pids.len() > max {
             return None;
         }
         let mut out: Vec<Rc<str>> = Vec::new();
@@ -440,12 +460,15 @@ impl Remote {
         Some(out)
     }
 
-    /// relay_host（Py:1190-1202）：宿主要一张票据，拿它在数据端口上开（或者接回）这个会话的控制连接
+    /// relay_host（Py:1190-1202）：宿主要一张票据，拿它在数据端口上开（或者接回）这个会话的控制连接。给谁看：自己的配对，和共享出去的
+    /// 是这一个会话的那几个共享（别的会话的不算：宿主写错了也给不出去）
     fn relay_host(&mut self, fp: &str, j: &Dict, now: f64) -> R<Reply> {
-        let (Some(sid), Some(pids)) = (hex32(j.get("sid")), self.pid_list(j.get("pids")).filter(|p| !p.is_empty())) else {
+        let max = self.lim.edges_dev + self.lim.shares_sid;
+        let (Some(sid), Some(pids)) = (hex32(j.get("sid")), self.pid_list(j.get("pids"), max).filter(|p| !p.is_empty())) else {
             return Ok(fail(400, "bad"));
         };
-        let pids: Vec<String> = pids.iter().filter(|p| self.member(p, fp)).map(|p| p.to_string()).collect();
+        let given = |p: &str| self.member(p, fp) || self.shares.get(p).is_some_and(|s| s.a == fp && *s.sid == *sid);
+        let pids: Vec<String> = pids.iter().filter(|p| given(p)).map(|p| p.to_string()).collect();
         if pids.is_empty() {
             return Ok(fail(404, "no_pairing"));
         }
@@ -459,15 +482,21 @@ impl Remote {
         self.ticket(now, Role::Host, fp, sid.to_string(), pids, None)
     }
 
-    /// relay_attach（Py:1203-1215）：接入方要一张票据。这个会话得是配对的另一头开的、给这个配对看的
+    /// relay_attach（Py:1203-1215）：接入方要一张票据。这个会话得是配对的另一头开的、给这个配对看的；是共享的话，得是共享给它的那一个会话
     fn relay_attach(&mut self, fp: &str, j: &Dict, now: f64) -> R<Reply> {
         let (Some(sid), Some(pid)) = (hex32(j.get("sid")), hex32(j.get("pid"))) else { return Ok(fail(400, "bad")) };
-        let host = if self.member(&pid, fp) { self.other(&pid, fp) } else { None };
-        let viewers = match (self.sessions.get(&sid), host) {
-            (Some(x), Some(host)) if x.pids.iter().any(|p| **p == *pid) && x.fp == host => x.viewers,
+        let host = match self.shares.get(&pid) {
+            Some(s) => (s.b == fp && *s.sid == *sid).then_some(s.a.as_str()),
+            None if self.member(&pid, fp) => self.other(&pid, fp),
+            None => None,
+        };
+        let full = match (self.sessions.get(&sid), host) {
+            (Some(x), Some(host)) if x.pids.iter().any(|p| **p == *pid) && x.fp == host => {
+                x.full(&pid, self.shares.contains(&pid), &self.lim)
+            }
             _ => return Ok(fail(404, "no_session")),
         };
-        if viewers >= self.lim.viewers {
+        if full {
             return Ok(fail(429, "busy"));
         }
         // 最近用过：一天最多记一次、写一次盘（180 天没用过的配对会删掉）
@@ -482,19 +511,45 @@ impl Remote {
 
     /// relay_list（Py:1216-1229）：这几个配对的另一头是谁、它开着哪些给这个配对看的会话。带了 have（`{配对编号: 手里那一份的 n}`，
     /// 可以是空的）的（3.7.5 起的手机）回的里面多一项 status：另一头放上来的账号的状态（`{配对编号: {"blob", "age"}}`，和手里那一份
-    /// 一样的是 `{"same": true, "age"}`；没放过的不在里面）。不带 have 的回的和以前一样
-    fn relay_list(&self, fp: &str, j: &Dict, now: f64, name_of: &dyn Fn(&str) -> Option<String>) -> Reply {
-        let Some(pids) = self.pid_list(j.get("pids")) else { return fail(400, "bad") };
+    /// 一样的是 `{"same": true, "age"}`；没放过的不在里面）。不带 have 的回的和以前一样。
+    ///
+    /// 共享（级别 6 起）：pids 里也可以有共享的编号；带了 `"shares": true` 的不用一个个说，自己是一头的（共享给我的、我共享出去的）都回，
+    /// 回的里面多一项 `"shares": true`（旧的服务器没有这一项）。peers 里共享的那一行多一项 share（`share_row`），sessions 里只有共享的
+    /// 那一个会话；没有账号的状态
+    fn relay_list(&self, fp: &str, j: &Dict, now: f64, who: &dyn Roster) -> Reply {
+        let Some(mut pids) = self.pid_list(j.get("pids"), self.lim.edges_dev + self.lim.shares_dev) else {
+            return fail(400, "bad");
+        };
+        let all = match j.get("shares") {
+            None | Some(V::None) => false,
+            Some(V::Bool(b)) => b,
+            Some(_) => return fail(400, "bad"),
+        };
         let have = match j.get("have") {
             None => None,
             Some(V::Dict(d)) => Some(d),
             Some(_) => return fail(400, "bad"),
         };
+        if all {
+            let more = self.shares.iter().filter(|(p, s)| s.has(fp) && !pids.iter().any(|x| **x == **p));
+            let more: Vec<Rc<str>> = more.map(|(p, _)| Rc::from(p)).collect();
+            pids.extend(more);
+        }
         let (out, peers, status) = (Dict::new(), Dict::new(), Dict::new());
         for pid in &pids {
-            // 对方取消了配对（或者从来没有）：不在回的里面
-            let Some(peer) = self.other(pid, fp).filter(|_| self.member(pid, fp)) else { continue };
-            peers.set(pid.clone(), crate::dict! { "fp" => peer, "name" => name_of(peer) });
+            // 对方取消了配对、共享（或者从来没有）：不在回的里面
+            let share = self.share_of(pid, fp);
+            let peer = match share {
+                Some(s) => s.other(fp),
+                None => match self.other(pid, fp).filter(|_| self.member(pid, fp)) {
+                    Some(peer) => peer,
+                    None => continue,
+                },
+            };
+            match share {
+                Some(s) => peers.set(pid.clone(), self.share_row(s, fp, now, who)),
+                None => peers.set(pid.clone(), crate::dict! { "fp" => peer, "name" => who.name(peer) }),
+            }
             if let (Some(have), Some(s)) = (&have, self.status.get(&(pid.to_string(), peer.to_string()))) {
                 let age = num::round((now - s.at).max(0.0));
                 let row = match have.str(pid).is_some_and(|n| *n == *s.blob.n) {
@@ -506,7 +561,7 @@ impl Remote {
             let rows: Vec<V> = self
                 .sessions
                 .iter()
-                .filter(|(_, x)| x.fp == peer)
+                .filter(|(sid, x)| x.fp == peer && share.is_none_or(|s| s.sid == *sid))
                 .filter_map(|(sid, x)| {
                     let row = crate::dict! {
                         "sid" => sid,
@@ -527,6 +582,9 @@ impl Remote {
         let reply = crate::dict! { "v" => API, "ok" => true, "peers" => peers, "sessions" => out };
         if have.is_some() {
             reply.set("status", status);
+        }
+        if all {
+            reply.set("shares", true);
         }
         (200, V::Dict(reply))
     }

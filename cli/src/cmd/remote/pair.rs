@@ -11,7 +11,8 @@
 use super::crypto::{self, PairKeys};
 use super::far::{self, clean};
 use super::peers::{self, Incoming, Peer};
-use super::relay::{self, Server};
+use super::relay::{self, Fault, Server};
+use super::share;
 use crate::cmd::arity;
 use crate::cmd::hub::{HubKind, TeamTag};
 use crate::cmd::secrets::keystore_name;
@@ -79,7 +80,7 @@ fn hub_arg(args: &[String]) -> R<(Option<String>, Vec<String>)> {
     Ok((hub, rest))
 }
 
-fn ask(srv: &Server, op: &str, payload: &Dict, timeout: i64) -> R<Dict> {
+pub(super) fn ask(srv: &Server, op: &str, payload: &Dict, timeout: i64) -> R<Dict> {
     match srv.post(op, payload, timeout)? {
         Ok(j) => Ok(j),
         Err(f) => die(f.text),
@@ -87,18 +88,23 @@ fn ask(srv: &Server, op: &str, payload: &Dict, timeout: i64) -> R<Dict> {
 }
 
 /// 对方放上来的那一份，和服务器说的：它验过签名的对方的指纹、服务器的设备清单（Team 的）里对方的名字（没有是空的）
-struct Theirs {
-    m: V,
-    fp: String,
+pub(super) struct Theirs {
+    pub(super) m: V,
+    pub(super) fp: String,
     listed: String,
 }
 
-/// 等对方放上来的那一份；到 until 还没等到是 None。服务器一次最多等 10 秒
-fn wait_theirs(srv: &Server, rid: &str, until: f64) -> R<Option<Theirs>> {
+/// 没问成的照原因退出
+fn or_die<T>(got: Result<T, Fault>) -> R<T> {
+    got.or_else(|f| die(f.text))
+}
+
+/// 等对方放上来的那一份；到 until 还没等到是 None，Err：服务器说这次配对没有了、别的不用再等的。服务器一次最多等 10 秒
+pub(super) fn wait_theirs(srv: &Server, rid: &str, until: f64) -> R<Result<Option<Theirs>, Fault>> {
     loop {
         let left = until - monotonic();
         if left <= 0.0 {
-            return Ok(None);
+            return Ok(Ok(None));
         }
         let asked = monotonic();
         let mut pause = 2.0;
@@ -106,18 +112,43 @@ fn wait_theirs(srv: &Server, rid: &str, until: f64) -> R<Option<Theirs>> {
             Ok(j) => {
                 if let (Some(m), Some(fp)) = (j.get("m").filter(|m| !m.is_none()), j.str("fp")) {
                     let listed = j.str("name").map(|n| n.to_string()).unwrap_or_default();
-                    return Ok(Some(Theirs { m, fp: fp.to_string(), listed }));
+                    return Ok(Ok(Some(Theirs { m, fp: fp.to_string(), listed })));
                 }
             }
             // 网络断了一下、问得太勤：歇一会儿接着等
             Err(f) if f.code == 0 && f.error == "unreachable" => {}
             Err(f) if f.code == 429 => pause = 5.0,
-            Err(f) => return die(f.text),
+            Err(f) => return Ok(Err(f)),
         }
         if monotonic() - asked < pause {
             signal::sleep(pause)?; // 服务器没替我们等（等着的太多了）：自己等，别一个接一个地问
         }
     }
+}
+
+/// 把算出来的编号（pid）报给服务器，等对方也报了、对上了才算成；false：等了一分钟对方没有确认，Err：服务器说不成
+pub(super) fn commit(srv: &Server, rid: &str, pid: &str) -> R<Result<bool, Fault>> {
+    let mut j = match srv.post("pair_commit", &dict! { "rid" => rid, "pid" => pid }, 10)? {
+        Ok(j) => j,
+        Err(f) => return Ok(Err(f)),
+    };
+    let end = monotonic() + 60.0;
+    while j.at("done").as_bool() != Some(true) {
+        if monotonic() > end {
+            return Ok(Ok(false));
+        }
+        let asked = monotonic();
+        match srv.post("pair_get", &dict! { "rid" => rid, "wait" => 10, "until" => "done" }, 15)? {
+            Ok(got) => j = got,
+            // 网络断了一下、问得太勤：歇一会儿接着等（和等对方输入时一样）
+            Err(f) if (f.code == 0 && f.error == "unreachable") || f.code == 429 => {}
+            Err(f) => return Ok(Err(f)),
+        }
+        if j.at("done").as_bool() != Some(true) && monotonic() - asked < 2.0 {
+            signal::sleep(2.0)?;
+        }
+    }
+    Ok(Ok(true))
 }
 
 /// 两边的密文都有了：算出密钥、存好、报给服务器、等它记下，再写进配对表。shown：配对码是这台机器显示的；
@@ -131,35 +162,23 @@ fn conclude(srv: &Server, k: &PairKeys, shown: bool, web: bool, mine: &[u8], the
     if fp != server_fp || fp == srv.fp {
         return die("服务器说的那台设备和对方自己说的不一样：没有配对");
     }
+    // 对方开的是共享链接（只给看一个会话），有人把里面的码拿来当配对码输：不配，也告诉对方不用等了
+    if !shown && crypto::pair_is_share(&k.keys, &k.rid, &m) {
+        let _ = srv.post("pair_close", &dict! { "rid" => k.rid.as_str() }, 5);
+        return die(
+            "这是共享链接里的码，不是配对码，拿出来输过就作废了：让对方再给一个链接，整个粘贴过来（cca-remote://share? 开头的）",
+        );
+    }
     let p =
         if shown { crypto::pair_secret(&k.kc, mine, &n, &srv.fp, &fp) } else { crypto::pair_secret(&k.kc, &n, mine, &fp, &srv.fp) };
     let pid = crypto::pid_of(&p);
     if !peers::put_secret(&pid, &p)? {
         return die(format!("配对的密钥存不进{}：没有配对", keystore_name()));
     }
-    let committed = (|| -> R<bool> {
-        let mut j = ask(srv, "pair_commit", &dict! { "rid" => k.rid.as_str(), "pid" => pid.as_str() }, 10)?;
-        let end = monotonic() + 60.0;
-        while j.at("done").as_bool() != Some(true) {
-            if monotonic() > end {
-                return Ok(false);
-            }
-            let asked = monotonic();
-            match srv.post("pair_get", &dict! { "rid" => k.rid.as_str(), "wait" => 10, "until" => "done" }, 15)? {
-                Ok(got) => j = got,
-                // 网络断了一下、问得太勤：歇一会儿接着等（和等对方输入时一样）
-                Err(f) if (f.code == 0 && f.error == "unreachable") || f.code == 429 => {}
-                Err(f) => return die(f.text),
-            }
-            if j.at("done").as_bool() != Some(true) && monotonic() - asked < 2.0 {
-                signal::sleep(2.0)?;
-            }
-        }
-        Ok(true)
-    })();
-    if !matches!(committed, Ok(true)) {
+    let committed = commit(srv, &k.rid, &pid);
+    if !matches!(committed, Ok(Ok(true))) {
         peers::del_secret(&pid)?; // 没配成：密钥不留
-        committed?;
+        or_die(committed?)?;
         return die("对方没有确认（它那边可能取消了）：没有配对，重新来一次");
     }
     // 写进配对表。先写表、再删以前那一把：表没写成的话把新的这一把删掉，不留下表里没有的密钥，也不让表指着删掉了的
@@ -250,7 +269,7 @@ pub fn cmd_remote_pair_show(args: &[String]) -> R<()> {
     let opened = ask(&srv, "pair_open", &open, 10)?;
     // 旧版的服务器不认 guest 这一项、照普通的配对开了：手机输入配对码会被拒，所以这里就停下
     let link = if web {
-        match (opened.at("guest").as_bool(), app_link(&srv, &crypto::code_text(&code))) {
+        match (opened.at("guest").as_bool(), app_link("pair", &srv, &crypto::code_text(&code))) {
             (Some(true), Some(link)) => Some(link),
             (Some(true), None) => {
                 let _ = srv.post("pair_close", &dict! { "rid" => k.rid.as_str() }, 5);
@@ -277,7 +296,7 @@ pub fn cmd_remote_pair_show(args: &[String]) -> R<()> {
         signal::raise_on(sig, "Stop");
     }
     let paired = (|| -> R<Peer> {
-        let Some(theirs) = wait_theirs(&srv, &k.rid, monotonic() + CODE_TTL)? else {
+        let Some(theirs) = or_die(wait_theirs(&srv, &k.rid, monotonic() + CODE_TTL)?)? else {
             return die("配对码过期了，没有配对：要配对的话重新运行 cca remote pair");
         };
         conclude(&srv, &k, true, web, &na, theirs)
@@ -299,12 +318,17 @@ pub fn cmd_remote_pair_show(args: &[String]) -> R<()> {
     }
 }
 
-/// `remote-pair-join [--hub 服务器]`：stdin 一行是另一台机器显示的配对码。配好以后 stdout 一行：对方的名字。
+/// `remote-pair-join [--hub 服务器]`：stdin 一行是另一台机器显示的配对码。配好以后 stdout 一行：对方的名字。粘过来的是别人共享会话的链接
+/// （`cca-remote://share?…`）的话打开它（share.rs 的 `open_link`，stdout 是它那一行）。
 /// 没说在哪台服务器上：这台机器用得了的几台挨个试——配对码是在哪台上开的，哪台才认它（别的回“没有这个配对”，马上就回）
 pub fn cmd_remote_pair_join(args: &[String]) -> R<()> {
     let (hub, rest) = hub_arg(args)?;
     arity("cmd_remote_pair_join", &rest, 0, 0)?;
-    let Some(code) = crypto::code_bytes(&read_stdin_line()) else {
+    let said = read_stdin_line();
+    if said.trim().starts_with("cca-remote://") {
+        return share::open_link(&said);
+    }
+    let Some(code) = crypto::code_bytes(&said) else {
         return die("配对码不对：是 16 个字母和数字，照另一台机器上显示的输入（大小写、横线随意）");
     };
     let candidates = match hub.as_deref() {
@@ -343,7 +367,7 @@ pub fn cmd_remote_pair_join(args: &[String]) -> R<()> {
             None => "没有这个配对码：输错了，或者过期了（10 分钟内有效）".into(),
         });
     };
-    let Some(theirs) = wait_theirs(&srv, &k.rid, monotonic() + 30.0)? else {
+    let Some(theirs) = or_die(wait_theirs(&srv, &k.rid, monotonic() + 30.0)?)? else {
         return die("没等到对方那一份：显示配对码的那台机器还开着 cca remote pair 吗？");
     };
     let peer = conclude(&srv, &k, false, false, &nb, theirs)?;
@@ -401,11 +425,13 @@ pub fn cmd_remote_hubs(args: &[String]) -> R<()> {
 /// 没有 p 时（托管平台：证书是证书机构签的）App 照系统的证书机构验。a 是这台服务器的入口（team/route.rs：手机连不上服务器自己的
 /// 地址时经它们走），`主机:端口` 用逗号隔开写成一项（同一项写两次的链接 App 不认），只在钉着证书的服务器上有；旧版的 App 不认
 /// 这一项、照旧只连服务器自己的地址。地址、指纹不像样（要画进二维码）时是 None
-fn app_link(srv: &Server, code: &str) -> Option<String> {
+///
+/// what：`pair` 是配对；`share` 是把一个会话共享给打开它的那台（share.rs；旧版的 App、cca 不认它，不会当成配对）
+pub(super) fn app_link(what: &str, srv: &Server, code: &str) -> Option<String> {
     let cfg = srv.cfg();
     let pins: Vec<String> = cfg.list("pins").map(|p| p.items().iter().map(|x| x.py_str()).collect()).unwrap_or_default();
     let alt: Vec<String> = cfg.list("alt").map(|l| l.items().iter().map(|x| x.py_str()).collect()).unwrap_or_default();
-    link_of(&cfg.at("url").py_str(), &pins, &alt, code, &peers::machine_name(), &relay::team_name(srv.kind))
+    link_of(what, &cfg.at("url").py_str(), &pins, &alt, code, &peers::machine_name(), &relay::team_name(srv.kind))
 }
 
 /// 链接里的入口最多写这么长（转义以前）：二维码太密了不好扫，App 认的链接也有上限（2048 个字符）。放不下的不写——手机配好以后
@@ -414,7 +440,7 @@ const LINK_ALT: usize = 400;
 
 /// `app_link` 的那一行：地址、指纹、入口（`https://主机:端口`，样子不对的、和服务器自己的地址一样的、重复的不写）、配对码、
 /// 这台机器的名字、Team 的名字
-fn link_of(url: &str, pins: &[String], alt: &[String], code: &str, machine: &str, team: &str) -> Option<String> {
+fn link_of(what: &str, url: &str, pins: &[String], alt: &[String], code: &str, machine: &str, team: &str) -> Option<String> {
     let url = url.trim_end_matches('/');
     if !web_url_ok(&format!("{url}/")) || url.starts_with("http://") {
         return None;
@@ -441,7 +467,75 @@ fn link_of(url: &str, pins: &[String], alt: &[String], code: &str, machine: &str
     if !entries.is_empty() {
         q += &format!("&a={}", pct(&entries.join(",")));
     }
-    Some(format!("cca-remote://pair?{q}"))
+    Some(format!("cca-remote://{what}?{q}"))
+}
+
+/// 共享链接里写着的（`link_read`）
+#[derive(Debug, PartialEq)]
+pub(super) struct Invite {
+    pub(super) url: String,
+    pub(super) pins: Vec<String>,
+    /// 入口：`https://主机:端口`
+    pub(super) alt: Vec<String>,
+    pub(super) code: [u8; crypto::CODE_LEN],
+    pub(super) machine: String,
+    pub(super) team: String,
+}
+
+/// 读一个共享链接（`cca-remote://share?…`，`link_of` 写的那种，规矩和手机上的 cca App 一样）：地址、指纹、入口、配对码都要像样，
+/// 除了 p 每一项只能写一次；不认识的项不管，v 不是 1 的不认
+pub(super) fn link_read(text: &str) -> Option<Invite> {
+    let q = text.trim().strip_prefix("cca-remote://share?").filter(|_| text.len() <= 2048)?;
+    let mut one: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
+    let mut pins = Vec::new();
+    for item in q.split('&') {
+        let (k, v) = item.split_once('=')?;
+        let v = unpct(v)?;
+        if k == "p" {
+            pins.push(v);
+        } else if one.insert(k, v).is_some() {
+            return None;
+        }
+    }
+    let mut take = |k: &str| one.remove(k);
+    if take("v")? != "1" || pins.len() > 4 || !pins.iter().all(|p| pin_ok(p)) {
+        return None;
+    }
+    let url = take("u").filter(|u| u.starts_with("https://") && web_url_ok(&format!("{u}/")))?;
+    let mut alt = Vec::new();
+    for e in take("a").iter().flat_map(|a| a.split(',')).filter(|_| !pins.is_empty()) {
+        let e = format!("https://{e}");
+        host_port(&e)?;
+        alt.push(e);
+    }
+    alt.truncate(ALT_MAX);
+    let name = |v: Option<String>, max: usize| clean(&v.unwrap_or_default(), max).trim().to_string();
+    let code = crypto::code_bytes(&take("c")?)?;
+    Some(Invite {
+        url: crate::cmd::hub::with_https_port(&url),
+        pins,
+        alt,
+        code,
+        machine: name(take("n"), 48),
+        team: name(take("t"), 64),
+    })
+}
+
+/// `pct` 反过来；不是 UTF-8、% 后面不是两个十六进制字符是 None
+fn unpct(s: &str) -> Option<String> {
+    let (b, mut out) = (s.as_bytes(), Vec::new());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = b.get(i + 1..i + 3).filter(|h| h.iter().all(u8::is_ascii_hexdigit))?;
+            out.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// curl 的 `--pinnedpubkey` 那种写法：`sha256//` 加 44 个字符的 base64（32 个字节）
@@ -493,7 +587,7 @@ pub fn cmd_remote_peers(args: &[String]) -> R<()> {
     let mut gone = std::collections::HashSet::new();
     if check && !all.is_empty() {
         // 配对记在哪台服务器上就问哪台；没问到的那一台上的配对，这次不知道对方取消了没有
-        let seen = far::fetch_all(&all, 8)?;
+        let seen = far::fetch_all(&all, false, 8)?;
         gone = all.iter().filter(|p| seen.asked.contains(&p.pid) && !seen.known.contains(&p.pid)).map(|p| p.pid.clone()).collect();
         for (_, why, asked) in &seen.errors {
             match asked {
@@ -617,9 +711,10 @@ pub fn cmd_remote_unpair(args: &[String]) -> R<()> {
     Ok(())
 }
 
-/// `remote-forget`：`cca restore` 用。所有配对都取消、密钥都删掉；什么都不说
+/// `remote-forget`：`cca restore` 用。所有配对、会话的共享都取消，密钥都删掉；什么都不说
 pub fn cmd_remote_forget(args: &[String]) -> R<()> {
     arity("cmd_remote_forget", args, 0, 0)?;
+    share::forget_all()?;
     for p in peers::load() {
         drop_peer(&p.pid)?;
     }
@@ -652,6 +747,39 @@ mod tests {
         }
     }
 
+    /// 共享的链接写了读得回来；是配对的、少了哪样、写了两次的、样子不对的都不认
+    #[test]
+    fn share_links_round_trip() {
+        let pin = "sha256//47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=".to_string();
+        let (url, code) = ("https://team.example.com:18443", "ABCD-EFGH-JKMN-PQRS");
+        let pins = vec![pin.clone()];
+        let alt = vec!["https://entry.example.com:443".to_string()];
+        let text = link_of("share", url, &pins, &alt, code, "我的 Mac", "书房组").unwrap();
+        let got = link_read(&format!(" {text}\n")).expect("读得回来");
+        assert_eq!((got.url.as_str(), &got.pins, &got.alt), (url, &pins, &alt));
+        assert_eq!((crypto::code_text(&got.code).as_str(), got.machine.as_str(), got.team.as_str()), (code, "我的 Mac", "书房组"));
+        assert!(link_read(&link_of("pair", url, &pins, &alt, code, "x", "y").unwrap()).is_none(), "配对的二维码不是共享的链接");
+        for (from, to) in [
+            ("v=1", "v=2"),
+            ("v=1&", ""),
+            ("https%3A", "http%3A"),
+            ("&c=ABCDEFGHJKMNPQRS", ""),
+            ("&c=", "&c=ABCD&c="),
+            ("sha256", "sha1"),
+            ("%2F", "%2"),
+            ("%2F", "%zz"),
+            ("entry.example.com%3A443", "entry.example.com"),
+        ] {
+            let bad = text.replacen(from, to, 1);
+            assert_ne!(bad, text, "{from}");
+            assert!(link_read(&bad).is_none(), "{from} → {to}：{bad}");
+        }
+        assert!(link_read(&format!("{text}&x=1")).is_some(), "以后加的项不管");
+        assert!(link_read(&format!("{text}&x={}", "a".repeat(3000))).is_none(), "太长的不看");
+        assert_eq!(unpct("a%20b%E6%88%91").as_deref(), Some("a b我"));
+        assert_eq!((unpct("%"), unpct("%4"), unpct("%FF"), unpct("%+1")), (None, None, None, None));
+    }
+
     /// 给手机的链接：没有入口的和以前一个样；有入口的多一项 a（主机:端口，逗号隔开，一项）
     #[test]
     fn the_link_for_phones() {
@@ -661,7 +789,7 @@ mod tests {
                     &c=ABCDEFGHJKMNPQRS&n=studio&t=%E4%B9%A6%E6%88%BF%E7%BB%84";
         let link = |pins: &[String], alt: &[&str]| {
             let alt: Vec<String> = alt.iter().map(|a| a.to_string()).collect();
-            link_of(&format!("{url}/"), pins, &alt, "ABCD-EFGH-JKMN-PQRS", "studio", "书房组")
+            link_of("pair", &format!("{url}/"), pins, &alt, "ABCD-EFGH-JKMN-PQRS", "studio", "书房组")
         };
         assert_eq!(link(std::slice::from_ref(&pin), &[]).as_deref(), Some(head));
         let alt = [
@@ -692,7 +820,7 @@ mod tests {
         assert!(got.len() < 2048, "{}", got.len());
         assert!(
             link(&[pin.clone(), "sha256//x".into()], &[]).is_none()
-                && link_of("http://team.example.com/", &[], &[], "A", "m", "t").is_none()
+                && link_of("pair", "http://team.example.com/", &[], &[], "A", "m", "t").is_none()
         );
     }
 

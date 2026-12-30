@@ -150,6 +150,10 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.RelayTest -> "测延迟"
         is ManageOp.SwarmBoard -> "看看板"
         is ManageOp.SwarmRoute -> if (op.change == SwarmRouteChange.Show) "看判别器的偏好表" else "改判别器的偏好表"
+        is ManageOp.ShareList -> "查看共享"
+        is ManageOp.Share -> "共享会话"
+        is ManageOp.ShareLink -> "生成共享链接"
+        is ManageOp.Unshare -> shareStop
         is ManageOp.RiskWatch -> (if (op.on) "打开" else "关闭") + " " + toolName(op.tool) + " 账号的风控检测"
         is ManageOp.RiskIntercept -> if (op.on) "打开启动前检查" else "关闭启动前检查"
         is ManageOp.RiskSafeguard -> if (op.on) "打开触发 SafeGuard 后的提醒" else "关闭触发 SafeGuard 后的提醒"
@@ -246,8 +250,9 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
         // cca 说的那句（换成了哪个、要等路由器下次同步才生效）；没说的照这里
         is ManageOp.RelayUse, is ManageOp.RelayPrefer, is ManageOp.RelaySpeed, is ManageOp.RelayIPs -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
         is ManageOp.RelayTest -> host + "的中转测好了延迟"
-        // 看板、偏好表回的是数据（RemoteClient.swarm），不经这里
-        is ManageOp.SwarmBoard, is ManageOp.SwarmRoute -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
+        // 看板、偏好表、会话共享回的是数据（RemoteClient.swarm、sharing），不经这里
+        is ManageOp.SwarmBoard, is ManageOp.SwarmRoute, is ManageOp.ShareList, is ManageOp.Share, is ManageOp.ShareLink, is ManageOp.Unshare ->
+            host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
         is ManageOp.RiskIntercept ->
             host + "：" + (nonEmpty(text) ?: (if (op.on) "启动前会检查风险，发现问题先问你" else "启动前不再检查风险（已封号的账号和它用过的出口仍然不能用）"))
         is ManageOp.RiskSafeguard ->
@@ -321,13 +326,25 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
         "no_swarm" -> "电脑上没有这次协作了（结束后清理掉了），或者这台手机看不到它的领队"
         "no_entry" -> "看板上没有这一条了"
         "bad_route" -> nonEmpty(text) ?: "电脑上的 cca 认不出这个模型，请把本 App 和电脑上的 cca 都更新到最新版"
+        // 会话共享（启动器查过，或者电脑上的 cca 说的：ops.rs 的 share_reply、answer）
+        "no_session" -> shareEnded
+        "no_share" -> "这个共享已经没有了"
         else -> {
-            // 模型检测没检测（没登录、端口连不上……）：电脑上的 cca 说的那句（Mac App 的「模型检测没做成」）
             val t = nonEmpty(text)
-            if (op is ManageOp.Fingerprint && t != null) "这次没有检测：" + t else t?.let { what + "失败：" + it } ?: (what + "失败（" + code + "）")
+            when {
+                // 共享没成的：电脑上的 cca 说的原因本身就说全了（「没有共享给「X」：…；「Y」的共享好了」）
+                code == "failed" && shareOp(op) -> t ?: (what + "失败，请稍后再试")
+                // 模型检测没检测（没登录、端口连不上……）：电脑上的 cca 说的那句（Mac App 的「模型检测没做成」）
+                op is ManageOp.Fingerprint && t != null -> "这次没有检测：" + t
+                t != null -> what + "失败：" + t
+                else -> what + "失败（" + code + "）"
+            }
         }
     }
 }
+
+/** 会话共享的几样 */
+private fun shareOp(op: ManageOp): Boolean = op is ManageOp.ShareList || op is ManageOp.Share || op is ManageOp.ShareLink || op is ManageOp.Unshare
 
 /** 没等到电脑回话：原因码（RemoteFailure 的、连接关掉的那几个词，另有 timeout、bad_ask）→ 一句话。请求发出去以后没等到回话的，电脑可能已经做了 */
 fun Texts.manageUnreached(code: String): String =

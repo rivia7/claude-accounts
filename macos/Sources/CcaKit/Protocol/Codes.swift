@@ -685,6 +685,9 @@ struct ConsentItem: KnownValues {
     /// `cca remote allow <配对的 id> manage on`：让这台手机能在手机上管理这台机器（查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、
     /// 换代理中转；范围是配对的 id，默认不同意；PROTOCOL 9.2）。
     static let remoteManage = ConsentItem(rawValue: "remote_manage")
+    /// `cca remote share … --control`：让 Team 里的设备操作一个会话（范围是会话的 id、设备的编号和 `control`）；`cca remote share … --link`：给 Team 外面的人
+    /// 一个只能看的链接（范围是会话的 id 和 `link`）。都默认不同意；给 Team 里的设备只看的不问（PROTOCOL 9.7）。
+    static let remoteShare = ConsentItem(rawValue: "remote_share")
     /// `cca team leave`（这台设备是成员）：退出一个 Team（范围是 Team 的编号，默认不同意；PROTOCOL 4.14）。
     static let teamLeave = ConsentItem(rawValue: "team_leave")
     /// `cca team leave`（这台设备是管理员）：这台设备上就没有这个 Team 的根密钥了（范围是 Team 的编号，默认不同意）。
@@ -732,7 +735,7 @@ struct ConsentItem: KnownValues {
     static let riskConflict = ConsentItem(rawValue: "risk_conflict")
     static let allKnown: [ConsentItem] = [.routerReload, .routerRestart, .lowPurity, .exitMismatch, .codexFallbackOff, .builtinCore,
                                           .resetCredit, .aliasReset, .keyForget, .installProxy, .settingsFix, .remotePair, .remoteEnd, .remoteLaunch,
-                                          .remoteManage, .teamLeave, .teamDelete, .teamRevoke, .teamEntryRm, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .iosImport, .teamIOSKey, .costHook,
+                                          .remoteManage, .remoteShare, .teamLeave, .teamDelete, .teamRevoke, .teamEntryRm, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .iosImport, .teamIOSKey, .costHook,
                                           .droppedDelete, .swarm, .swarmStop, .swarmClean, .browserRestore, .browserPull, .browserConfig, .riskConflict]
 }
 

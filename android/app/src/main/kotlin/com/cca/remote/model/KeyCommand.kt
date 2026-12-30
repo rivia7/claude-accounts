@@ -40,7 +40,7 @@ enum class KeyCommand(val keyCode: Int, val shift: Boolean = false, val tab: App
      */
     fun enabled(s: AppState, home: Boolean): Boolean = when (this) {
         Settings, Tutorial -> !s.covered
-        Refresh -> s.peers.isNotEmpty()
+        Refresh -> s.started
         NextTerminal, PreviousTerminal -> home && s.canCycleTerminals
         FullScreen -> (home || !s.wide) && s.viewingTerminal
         else -> s.peers.isNotEmpty()

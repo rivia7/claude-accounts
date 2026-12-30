@@ -278,7 +278,8 @@ pub fn claude_hooks(key: &str) -> Option<Dict> {
 /// 内置代理里的节点密钥、去掉了的自己的同步服务器留下的加入信息、这台设备在它上面的私钥和部署到托管平台时
 /// 还没用上的口令（hub/hub.json、hub/id_ed25519、hub-hosted.json：3.5.3 以前加入过的设备上可能还有，升级时删掉）、Team 的整个目录（根密钥、管理员的主密钥、这台设备的密钥和拿到的配置：里面有节点凭证）、Codex 的登录 token、各账号的
 /// Chrome 和桌面 App 资料目录里的 cookie，包括这个账号自己的；没有钥匙串的系统上 Claude Code 的登录凭证、cca 存的 API key；多账号协作的记录：
-/// 起队员用的环境在里面，模型改了它就能让队员带着别的环境起来，封条 `seal` 只管圈定的账号和上限——领队的 MCP 服务不归这些规则管，照样读写）。
+/// 起队员用的环境在里面，模型改了它就能让队员带着别的环境起来，封条 `seal` 只管圈定的账号和上限——领队的 MCP 服务不归这些规则管，照样读写；
+/// 会话共享的记录：模型改了它就能让只能看的变成能操作的）。
 /// ~/.cca 里新加了凭证类的文件要补进来
 pub const CCA_DIR_PRIVATE: &[&str] = &[
     "policy/id_ed25519",
@@ -304,6 +305,8 @@ pub const CCA_DIR_PRIVATE: &[&str] = &[
     "review/**",
     // 在 iPhone 上登录、脚本没走完时请 Gemini 接着做（login/ios_agent.rs）：点手机用的 socket，给它的 Antigravity 数据目录（同上）
     "ios/**",
+    // 会话共享（remote/share.rs）：哪个会话共享给了谁、能不能操作，打开别人的共享链接用的密钥
+    "remote/share/**",
     // agy 的登录和拷给 Antigravity App 的那一份；unified 的另是一份（tool.rs 的 `agy_token`）
     "agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token",
     "agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token-unified",

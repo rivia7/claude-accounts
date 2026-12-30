@@ -1,5 +1,6 @@
 // 配对、会话的说明用到的密码学。格式照 server/README.md「远程会话的中转」，和 cca 的辅助程序（cli/src/cmd/remote/crypto.rs）、
-// tests/kit/spec.rs 是同一套：几份实现要能互相配对、握手、收发。只用 HMAC-SHA256（CryptoKit）和 PBKDF2（CommonCrypto）。
+// tests/kit/spec.rs 是同一套：几份实现要能互相配对、握手、收发。只用 HMAC-SHA256（CryptoKit）和 PBKDF2（CommonCrypto）；打开共享的链接时
+// 另掺一把只用一次的 X25519（CryptoKit，LinkKey）。
 import CommonCrypto
 import CryptoKit
 import Foundation
@@ -187,27 +188,75 @@ func pairKeys(_ code: Bytes) -> PairKeys {
     return PairKeys(kc: kc, keys: SealKeys(from: kc), rid: String(kc.mac(Bytes(utf8: "rid")).hex.prefix(32)))
 }
 
-/// 配对时放到服务器上的那一份。role："a" 显示配对码的 / "b" 输入的
-func pairMsg(_ keys: SealKeys, rid: String, role: String, fp: String, nonce: Bytes, name: String) -> [String: String] {
-    seal("cca-remote-pair", keys, [rid, role], padded(["v": 1, "fp": fp, "n": nonce.hex, "name": name]))
+/// 配对时放到服务器上的那一份。role："a" 显示配对码的 / "b" 输入的。x：打开共享的链接时多放的那一把一次性公钥（LinkKey.pub）
+func pairMsg(_ keys: SealKeys, rid: String, role: String, fp: String, nonce: Bytes, name: String, x: Bytes? = nil) -> [String: String] {
+    var doc: [String: Any] = ["v": 1, "fp": fp, "n": nonce.hex, "name": name]
+    if let x { doc["x"] = x.hex }
+    return seal("cca-remote-pair", keys, [rid, role], padded(doc))
 }
 
 struct PairOpened {
     let fp: String
     let n: Bytes
     let name: String
+    /// 是共享一个会话的（宿主在里面多写一项 share）：给看哪一个会话、看多少秒。普通的配对没有
+    var share: ShareOffer?
+}
+
+/// 共享的链接里宿主说的：给看哪一个会话、从配成时算起看多少秒，和它那一把一次性公钥（LinkKey 拿它算密钥）
+struct ShareOffer: Equatable {
+    let sid: String
+    let ttl: Double
+    let x: Bytes
+
+    init?(json s: Any?, x: Any?) {
+        guard let d = s as? [String: Any], let sid = d["sid"] as? String, lowerHex(sid, 32), let ttl = jsonInt(d["ttl"]), ttl > 0,
+              let x = (x as? String).flatMap(Bytes.unhex), x.count == 32
+        else { return nil }
+        self.sid = sid
+        self.ttl = Double(ttl)
+        self.x = x
+    }
+}
+
+/// 打开共享的链接时这台手机出的一把只用这一次的 X25519 密钥：和宿主的那一把算出来的掺进密钥里。链接是经聊天软件发来的，原文日后给别人看到了，
+/// 光凭它（连同服务器上的密文）也算不出这一次的密钥
+struct LinkKey {
+    private let key = Curve25519.KeyAgreement.PrivateKey()
+
+    var pub: Bytes { Bytes(key.publicKey.rawRepresentation) }
+
+    /// p0：照配对算出来的（pairSecret）；host：宿主的那一把公钥，不像样（长短不对、算出来全是零）是 nil。回这一次的密钥 P 和它的编号
+    func secret(_ p0: Bytes, host: Bytes) -> (p: Bytes, pid: String)? {
+        guard let theirs = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: host),
+              let z = (try? key.sharedSecretFromKeyAgreement(with: theirs))?.withUnsafeBytes({ Bytes($0) }), z.contains(where: { $0 != 0 })
+        else { return nil }
+        let p = Mac(key: p0).mac(Bytes(utf8: "cca-remote/v1/share-dh\0"), z, host, pub)
+        return (p, pairID(p))
+    }
 }
 
 func pairOpen(_ keys: SealKeys, rid: String, role: String, _ blob: Any?) -> PairOpened? {
     guard let pt = unseal("cca-remote-pair", keys, [rid, role], blob), let j = parsed(pt), jsonInt(j["v"]) == 1, let fp = j["fp"] as? String, let ns = j["n"] as? String, let n = Bytes.unhex(ns), n.count == 32
     else { return nil }
-    return PairOpened(fp: fp, n: n, name: j["name"] as? String ?? "")
+    var share: ShareOffer?
+    if let s = j["share"] {
+        // 写着 share、样子又不对的（没带那一把一次性公钥的也是）：不猜它是配对还是共享，当解不开
+        guard let offer = ShareOffer(json: s, x: j["x"]) else { return nil }
+        share = offer
+    }
+    return PairOpened(fp: fp, n: n, name: j["name"] as? String ?? "", share: share)
 }
 
 /// 两台设备之间的密钥 P 和它的编号（服务器只知道编号）。a 是显示配对码的那台
 func pairSecret(_ kc: Mac, na: Bytes, nb: Bytes, fpa: String, fpb: String) -> (p: Bytes, pid: String) {
     let p = kc.mac(Bytes(utf8: "secret\0"), na, nb, Bytes(utf8: fpa + "\0" + fpb + "\0"))
-    return (p, String(hmac(p, Bytes(utf8: "cca-remote/v1/pid")).hex.prefix(32)))
+    return (p, pairID(p))
+}
+
+/// 一把密钥 P 的编号
+private func pairID(_ p: Bytes) -> String {
+    String(hmac(p, Bytes(utf8: "cca-remote/v1/pid")).hex.prefix(32))
 }
 
 /// 对方写的、服务器转交的文字，显示之前：去掉控制字符、双向控制字符，限制长度（按 Unicode 码位数），去掉两头的空白
@@ -253,6 +302,11 @@ public struct SessionInfo: Sendable, Equatable {
     public let canRename: Bool
     /// 这台手机贴得了图片（宿主说的 image：能操作的配对、会话里的程序收图片——Claude Code、Codex、Antigravity 都收，cca 3.9.5 起的宿主）
     public let canImage: Bool
+    /// 这个会话共享得了（宿主说的 share：能操作的配对、能共享会话的那一版 cca 起的宿主）：给 Team 里的设备，或者给 Team 外面的人一个只能看的链接。共享经远程管理
+    /// 请那台电脑做（ManageOp.share……），要它让这台手机管理
+    public let canShare: Bool
+    /// 现在共享着几个（宿主说的 shared：给了 Team 里的几台、开着几个链接）
+    public let shared: Int
     /// 别名最多几个字（辅助程序的 ALIAS_MAX）
     public static let aliasMax = 40
     /// 宿主在局域网里的地址（`a.b.c.d:端口`，照说明里的先后，最多 lanMax 个）：这台手机和它在同一个网段里时，接入先直接连过去（局域网直连，
@@ -270,7 +324,7 @@ public struct SessionInfo: Sendable, Equatable {
 
     public init(machine: String, tool: String, name: String, cwd: String, since: Double, viewOnly: Bool, aid: String = "", canEnd: Bool = false,
                 topic: String = "", alias: String = "", canRename: Bool = false, canImage: Bool = false, lan: [String] = [],
-                swarm: SwarmTag? = nil, turn: SwarmTurn? = nil, review: Review? = nil) {
+                swarm: SwarmTag? = nil, turn: SwarmTurn? = nil, review: Review? = nil, canShare: Bool = false, shared: Int = 0) {
         self.machine = machine
         self.tool = tool
         self.name = name
@@ -283,10 +337,17 @@ public struct SessionInfo: Sendable, Equatable {
         self.alias = alias
         self.canRename = canRename && !viewOnly
         self.canImage = canImage && !viewOnly
+        self.canShare = canShare && !viewOnly
+        self.shared = viewOnly ? 0 : max(shared, 0)
         self.lan = Array(lan.filter { Lan.parse($0) != nil }.prefix(Self.lanMax))
         self.swarm = swarm
         self.turn = turn
         self.review = viewOnly ? nil : review
+    }
+
+    /// 别人只共享给这台手机看的那个会话的说明：是哪个程序、哪台机器、别名、什么时候起的，别的都不要（宿主本来就不写，也不认）
+    var watched: SessionInfo {
+        SessionInfo(machine: machine, tool: tool, name: "", cwd: "", since: since, viewOnly: true, alias: alias)
     }
 }
 
@@ -383,5 +444,6 @@ func dirInfo(_ j: [String: Any]) -> SessionInfo? {
                        topic: clean(topic, SessionInfo.topicMax), alias: clean(line(j["alias"]), SessionInfo.aliasMax),
                        canRename: jsonBool(j["rename"]) == true, canImage: jsonBool(j["image"]) == true,
                        lan: (j["lan"] as? [Any] ?? []).compactMap { $0 as? String },
-                       swarm: SwarmTag(json: j["swarm"]), turn: SwarmTurn(json: j["turn"]), review: Review(json: j["review"]))
+                       swarm: SwarmTag(json: j["swarm"]), turn: SwarmTurn(json: j["turn"]), review: Review(json: j["review"]),
+                       canShare: jsonBool(j["share"]) == true, shared: jsonInt(j["shared"]) ?? 0)
 }

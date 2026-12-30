@@ -3,7 +3,7 @@ import SwiftUI
 
 /// iOS 上的 cca：接入电脑上开着的远程会话（docs/dev/ios.md）。
 /// 启动参数（截图、界面测试用，ios/test.sh）：`-demo` 进演示模式；
-/// `-screen list|accounts|account|stats|cost|cost-sessions|cost-sessions-usd|review-map|account-cost|sharing|terminal|terminal-full|terminal-keys|pair|settings|launch|launch-pick|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|deck-full|deck-keys|widgets|widgets-more|account-fp|account-actual|swarm-board|swarm-route` 直接打开那一页
+/// `-screen list|accounts|account|stats|cost|cost-sessions|cost-sessions-usd|review-map|account-cost|sharing|terminal|terminal-full|terminal-keys|pair|settings|launch|launch-pick|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|deck-full|deck-keys|widgets|widgets-more|account-fp|account-actual|swarm-board|swarm-route|share|share-control|share-link|shared-only|shared-ask` 直接打开那一页
 /// （演示模式里；list 是远程会话，accounts 是总览，account 是总览里第一个账号的那一页，account-cost 是从折合金额页点进去的那一页，
 /// account-fp 是同一页滚到「模型检测」，account-actual 是滚到「实际模型」（Gemini 的账号才有这一节），
 /// cost-sessions 是折合金额页上点进去的「会话与评审」、展开一个，cost-sessions-usd 是同一页按金额排，review-map 是同一页的「评审导图」、展开一个评审；
@@ -11,6 +11,8 @@ import SwiftUI
 /// tutorial 是新手教程（`-step 第几步`，从 0 数），whatsnew 是更新说明，toast 是会话列表底下浮着一句提示；`-tips off` 把提示卡片都关掉；
 /// 远程管理的 reorder（调整顺序，看 `-tool`）、manage-ask（重置额度前问的）、list-manage（关掉了「远程会话」以后的会话列表）；
 /// 多账号协作的 swarm-board（演示的那次协作的看板，展开另存了全文的那一条）、swarm-route（判别器的偏好表，在改「只读代码」那一类）；
+/// 会话共享的 share（「共享会话」那一页，挑了 Team 里的一台）、share-control（让它操作：电脑上的 cca 先问的那一句）、share-link（给 Team 外面的人
+/// 开好了链接）、shared-only（没配对过电脑，只有别人共享来的会话）、shared-ask（点了别人给的链接，先问一句）；
 /// deck 是接入两个会话（iPad 上是「远程会话」右边的两格；正在用的是后接入的只看的那一格，不弹键盘；iPhone 上只留后接入的那一个）；
 /// terminal-full、deck-full 是 terminal、deck 再全屏显示；terminal-keys 是 terminal 再收起键盘（按键条留在终端下面、多一个回车），
 /// deck-keys 是 deck 换到能打字的那一格（按键条在几格下面）；带 `-keysPinned NO` 是「一直显示按键条」关着的样子（那一排贴在键盘上）；
@@ -75,7 +77,7 @@ struct CcaApp: App {
             CommandGroup(after: .toolbar) {
                 Button("刷新") { model.refresh() }
                     .keyboardShortcut("r", modifiers: .command)
-                    .disabled(model.peers.isEmpty)
+                    .disabled(!model.started)
                 Picker("外观", selection: Binding(get: { model.appearance }, set: { model.appearance = $0 })) {
                     ForEach(AppearanceMode.allCases) { m in
                         Text(m.title).tag(m)
@@ -292,6 +294,34 @@ struct CcaApp: App {
                     if let c = page.route?.choices.first(where: { $0.spec == "codex:gpt-6.2-sol" }) { page.add(c) }
                 }
             }
+        case "share", "share-control", "share-link":
+            // 演示的头一个能共享的会话（「部署排查」）：等设备要到了挑第一台；share-control 再请电脑让它操作（停在问的那一句），share-link 是开好了链接
+            if let p = model.peers.first(where: { model.manageable($0) }),
+               let s = model.listing(p)?.sessions.first(where: { model.canOpenShare($0, on: p) }) {
+                model.openShare(s, on: p)
+                for _ in 0..<30 where model.shareFor?.members == nil { try? await Task.sleep(for: .milliseconds(100)) }
+                guard let page = model.shareFor, let m = page.members?.first else { break }
+                if screen == "share-link" {
+                    page.outside = true
+                    model.makeShareLink(page)
+                    for _ in 0..<60 where page.ask == nil { try? await Task.sleep(for: .milliseconds(100)) }
+                    if let ask = page.ask { model.answerShare(page, ask, yes: true) }
+                } else {
+                    page.choose(m, true)
+                    if screen == "share-control" {
+                        page.control = true
+                        model.share(page)
+                    }
+                }
+            }
+        case "shared-only":
+            // 没配对过电脑的手机，别人共享来一个会话：演示的两台电脑取消配对
+            for p in model.peers { model.unpair(p) }
+            try? await Task.sleep(for: .milliseconds(300))
+            model.dismissToast()
+        case "shared-ask":
+            // 点了别人给的共享链接（系统相机扫的、聊天里点的）：先问一句再打开
+            if let p = model.shares.first, let u = URL(string: DemoShares.url(p)) { model.open(u) }
         case "list-manage":
             // 远程管理：请头一台能管理的电脑关掉「远程会话」：底下说做好了，那台电脑一组里多一行「打开远程会话」
             if let p = model.peers.first(where: { model.manageable($0) }) {

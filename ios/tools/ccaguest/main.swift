@@ -1,11 +1,14 @@
 // 测试用的手机那一头（macOS 上的命令行程序，和 App 编进同一份 CcaRemoteKit）：tests/ios_kit.rs 拿它和真的服务器、真的 cca 对着测。
 // 用法：ccaguest --store 目录 --name 名字 <命令>
-//   pair <链接>             配对；stdout：peer 配对编号 名字，没成是 fail 原因（退出码 1）
+//   pair <链接>             配对；stdout：peer 配对编号 名字，没成是 fail 原因（退出码 1）。共享一个会话的链接（cca-remote://share）也是它：
+//                           stdout：share 编号 会话编号 名字
 //   list                    一行一个 JSON：配对过的机器（没有 sid；served：服务器转不转账号的状态，status：那台机器放上来的账号的状态，
 //                           没有是 null；launcher：那台机器的启动器 {sid, online, machine, more, t: [模板 {i, h, n, k, a, aid, d, x, l}],
 //                           accounts: [能挑的账号 {i, k, n, aid}]（旧版的 cca 没有：null）}，没有是 null）、它上面的会话（有 sid；
 //                           end：这台手机结束得了它；alias：别名；rename、image：这台手机改得了名、贴得了图片；lan：宿主在局域网里的地址；
-//                           review：并行评审等着定的意见、谁在评，同 attach 说的那个 JSON，没有是 null）
+//                           review：并行评审等着定的意见、谁在评，同 attach 说的那个 JSON，没有是 null；can_share、shared：这台手机共享得了它、现在
+//                           共享着几个）。别人只共享给这台手机看的会话（RemoteClient.shares）也列在后面，各是一台「机器」：每一行都有
+//                           share（{sid, left：还剩多少秒}，配对的机器是 null）
 //   attach 配对编号 会话编号 [--view] [--size 列x行] [--fill] [--fresh] [--end] [--lan]   接入（窗口大小默认 80x24）：stdin 是敲的键（读到头就断开），stdout 是终端的
 //                           字节；stderr：state open|retrying（接上时直接连着宿主的，后面一行 direct）、size 会话的列 行（宿主说的）、exit 退出码、
 //                           note 通知的 JSON、closed 原因。--lan：先列一遍所有配对的会话（像 App 那样；不带时接入只列这一台，RemoteClient.link）。
@@ -24,7 +27,13 @@
 //                           那台机器的启动器；--account、--review（这个会话打开并行评审）原样放进 LAUNCH（不查是不是能挑的、打不打得开）。
 //                           stdout：launched 新会话的编号，没起是 refused 原因码
 //                           原因、没问到是 fail 原因（退出码 1）
-//   unpair 配对编号          取消配对；stdout：unpaired（服务器没问到也删本地的：told-no）
+//   share 配对编号 list 会话编号 | to 会话编号 设备编号,… 多久 [--control] [--granted] | link 会话编号 多久 [--granted] | stop 共享编号
+//                           把那台机器上的会话共享出去（Share.swift，RemoteClient.sharing）：经那台机器的启动器。stdout 一行：
+//                           list {team, members: [{id, name, seen_age}]（没问到服务器是 null）, more, shares: [共享], error}、
+//                           done {text, shares: [共享]（会话已经不在了是 null）, link: {id, url, until}（只有 link 有，别的是 null）}
+//                           （共享：id, outside, name, control, waiting, until, watching, member）、pending、
+//                           consent 标题<TAB>问题<TAB>说明（退出码 2）、refused 原因码 原因、fail 原因（退出码 1）
+//   unpair 配对编号          取消配对，或者不再要别人共享来的那个会话；stdout：unpaired（服务器没问到也删本地的：told-no）
 //   paths                   这台手机到配对的机器所在的每台服务器现在怎么走（RemoteClient.paths），一台一行 JSON：{"server": 服务器的地址,
 //                           "entries": [入口 主机:端口…], "api": 请求经哪个入口发（直接连服务器的是 null）, "relay": 远程会话的连接经哪个入口}
 //   push-set 令牌 环境 [--only 会话编号,…] [--usage]   在配对的机器所在的每台服务器上登记推送（令牌空的是拿掉；--only：只推这几个
@@ -412,6 +421,12 @@ func boardEntryJSON(_ e: BoardEntry) -> [String: Any] {
     return j
 }
 
+/// 一个共享（SessionShare）读成模型以后的样子
+func shareJSON(_ s: SessionShare) -> [String: Any] {
+    ["id": s.id, "outside": s.outside, "name": s.name, "control": s.control, "waiting": s.waiting, "until": s.until ?? NSNull(),
+     "watching": s.watching, "member": s.member ?? NSNull()]
+}
+
 func turnJSON(_ t: SwarmTurn?) -> Any {
     guard let t else { return NSNull() }
     return ["state": t.state.rawValue, "at": t.at, "limit": t.limit, "code": t.code.map { $0 as Any } ?? NSNull()]
@@ -438,7 +453,7 @@ case "pair":
     Task {
         do {
             let peer = try await client.pair(inv)
-            print("peer \(peer.pid) \(peer.name)")
+            print(peer.share.map { "share \(peer.pid) \($0.sid) \(peer.name)" } ?? "peer \(peer.pid) \(peer.name)")
             finish(0)
         } catch {
             print("fail \((error as? RemoteFailure)?.code ?? "error")")
@@ -449,7 +464,9 @@ case "list":
     Task {
         let now = Date().timeIntervalSince1970
         for row in await client.list() {
-            let base: [String: Any] = ["pid": row.peer.pid, "peer": row.peer.name, "gone": row.gone, "failure": row.failure?.code ?? NSNull()]
+            let share: Any = row.peer.share.map { ["sid": $0.sid, "left": Int(($0.until - now).rounded())] as [String: Any] } ?? NSNull()
+            let base: [String: Any] = ["pid": row.peer.pid, "peer": row.peer.name, "gone": row.gone, "failure": row.failure?.code ?? NSNull(),
+                                       "share": share]
             let head = base.merging(["served": row.statusServed, "status": row.status.map { statusJSON($0, now: now) } ?? NSNull(),
                                      "launcher": row.launcher.map(launcherJSON) ?? NSNull()]) { $1 }
             print(String(decoding: try! JSONSerialization.data(withJSONObject: head, options: [.sortedKeys]), as: UTF8.self))
@@ -458,14 +475,14 @@ case "list":
                                       "online": s.online, "busy": s.busy, "view": s.info.viewOnly, "viewers": s.viewers, "aid": s.info.aid,
                                       "end": s.info.canEnd, "topic": s.info.topic, "alias": s.info.alias, "rename": s.info.canRename,
                                       "image": s.info.canImage, "lan": s.info.lan, "swarm": swarmTagJSON(s.info.swarm), "turn": turnJSON(s.info.turn),
-                                      "review": waitingJSON(s.info.review)]) { $1 }
+                                      "review": waitingJSON(s.info.review), "can_share": s.info.canShare, "shared": s.info.shared]) { $1 }
                 print(String(decoding: try! JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]), as: UTF8.self))
             }
         }
         finish(0)
     }
 case "unpair":
-    guard args.count == 2, let peer = client.peers().first(where: { $0.pid == args[1] }) else {
+    guard args.count == 2, let peer = (client.peers() + client.shares()).first(where: { $0.pid == args[1] }) else {
         print("fail no_peer")
         finish(1)
     }
@@ -524,7 +541,7 @@ case "push-open":
     print(String(decoding: try! JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]), as: UTF8.self))
     finish(0)
 case "attach":
-    guard args.count >= 3, let peer = client.peers().first(where: { $0.pid == args[1] }) else {
+    guard args.count >= 3, let peer = (client.peers() + client.shares()).first(where: { $0.pid == args[1] }) else {
         print("fail no_peer")
         finish(1)
     }
@@ -834,6 +851,59 @@ case "swarm":
                            "kinds": r.kinds.map { ["kind": $0.kind, "text": $0.text, "models": $0.models.map(\.spec)] },
                            "choices": r.choices.map { ["tool": $0.tool, "model": $0.model, "label": $0.label] }])
             finish(0)
+        case .refused(let code, let text):
+            print("refused \(code) \(text)")
+            finish(1)
+        case .failed(let f):
+            print("fail \(f.code)")
+            finish(1)
+        }
+    }
+case "share":
+    guard args.count >= 4, let peer = client.peers().first(where: { $0.pid == args[1] }) else {
+        print("fail no_peer")
+        finish(1)
+    }
+    let ok = args.contains("--granted")
+    let rest = Array(args[3...]).filter { !$0.hasPrefix("--") }
+    var op: ManageOp?
+    switch args[2] {
+    case "list": op = .shareList(session: rest[0])
+    case "to":
+        op = rest.count == 3 ? ShareLife(rawValue: rest[2]).map {
+            .share(session: rest[0], to: rest[1].split(separator: ",").map(String.init), control: args.contains("--control"), life: $0, granted: ok)
+        } : nil
+    case "link": op = rest.count == 2 ? ShareLife(rawValue: rest[1]).map { .shareLink(session: rest[0], life: $0, granted: ok) } : nil
+    case "stop": op = .unshare(id: rest[0])
+    default: op = nil
+    }
+    guard let op else {
+        say("用法：ccaguest share 配对编号 list 会话编号 | to 会话编号 设备编号,… 多久 [--control] [--granted] | link 会话编号 多久 [--granted] | stop 共享编号")
+        exit(64)
+    }
+    Task {
+        guard let l = await client.list().first(where: { $0.peer.pid == peer.pid })?.launcher else {
+            print("fail no_launcher")
+            finish(1)
+        }
+        let line = { (head: String, j: [String: Any]) in
+            print(head + " " + String(decoding: try! JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]), as: UTF8.self))
+        }
+        switch await client.sharing(peer, launcher: l.sid, op: op) {
+        case .list(let s):
+            let members: Any = s.members.map { $0.map { ["id": $0.id, "name": $0.name, "seen_age": $0.seenAge ?? NSNull()] as [String: Any] } } ?? NSNull()
+            line("list", ["team": s.team ?? NSNull(), "members": members, "more": s.more, "shares": s.shares.map(shareJSON), "error": s.error ?? NSNull()])
+            finish(0)
+        case .done(let text, let shares, let link):
+            line("done", ["text": text, "shares": shares.map { $0.map(shareJSON) } ?? NSNull(),
+                          "link": link.map { ["id": $0.id, "url": $0.url, "until": $0.until ?? NSNull()] as [String: Any] } ?? NSNull()])
+            finish(0)
+        case .pending:
+            print("pending")
+            finish(0)
+        case .consent(let title, let question, let detail):
+            print("consent \(title)\t\(question)\t\(detail)")
+            finish(2)
         case .refused(let code, let text):
             print("refused \(code) \(text)")
             finish(1)

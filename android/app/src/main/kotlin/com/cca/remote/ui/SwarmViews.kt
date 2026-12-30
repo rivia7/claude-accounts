@@ -342,9 +342,9 @@ private fun RouteKindRows(model: AppModel, page: SwarmRoutePage, kind: SwarmRout
     }
 }
 
-/** 弹出的那一页的标题：大字一行，下面小字一行（iPhone 的 principal 那两行） */
+/** 弹出的那一页的标题：大字一行，下面小字一行（iPhone 的 principal 那两行）。它和下面几个「共享会话」那一页（ShareViews.kt）也用 */
 @Composable
-private fun SheetTitle(title: String, sub: String) {
+internal fun SheetTitle(title: String, sub: String) {
     Column(Modifier.semantics(mergeDescendants = true) {}, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(title, style = Type.headline, maxLines = 1)
         Text(sub, style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -353,13 +353,13 @@ private fun SheetTitle(title: String, sub: String) {
 
 /** 一组里灰着的一句说明 */
 @Composable
-private fun Note(text: String) {
+internal fun Note(text: String) {
     Text(text, style = Type.footnote, color = palette.secondary, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp))
 }
 
 /** 正在向电脑要的那一行：转圈和一句话 */
 @Composable
-private fun Loading(text: String) {
+internal fun Loading(text: String) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -372,7 +372,7 @@ private fun Loading(text: String) {
 
 /** 没要到的原因（iPhone 的 Label 带 exclamationmark.triangle，橙色）；small：一条里全文没要到的那一句 */
 @Composable
-private fun Warning(text: String, small: Boolean = false) {
+internal fun Warning(text: String, small: Boolean = false) {
     Row(
         if (small) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.Top,

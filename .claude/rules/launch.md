@@ -60,7 +60,7 @@ paths:
 - 会话的上限：`launch.rs` 的 `sessions_max`（服务器的级别到 3 是 100 个，不到是 7 个）↔ 服务端 `limits.rs` 的 `sessions_dev`（101）↔ `server::LEVEL`、
   `team::SERVER_NEED`；Mac App 的 `remoteTerminalLimit`（100）
 - 远程管理（docs/dev/launch.md「远程管理」）：MANAGE `0x0a` / MANAGED `0x19`（`op`、字段、`code`）、说明的 `m`、`launch`：server/README.md「启动器」↔ `ops.rs`（`Op::parse`、`answer`）、
-  `template.rs` 的 `for_peer` ↔ `kit/relay.rs` ↔ CcaRemoteKit 的 `Manage.swift`（`ios/Tests/KitTests`、`ccaguest manage`、`kit/phone.rs`）、iOS 的 `Texts`；
+  `template.rs` 的 `for_peer` ↔ `kit/relay.rs` ↔ CcaRemoteKit 的 `Manage.swift`（`ios/Tests/KitTests`、`ccaguest manage`、`kit/phone.rs`）、iOS 的 `Texts`；共享会话的四样在 `share-phones.md`；
   一起恢复默认别名的 `alias_reset`（范围是 `aliases.rs` 的 `bulk` 算的编号）：`team_reset_aliases` ↔ `answer` ↔ PROTOCOL 4.2 ↔ `ConsentItem` ↔ `ManageResult.consent` 的 `scope`；
   `ops.rs` 的 `WAIT` 比 `ManageWait` 短，`launch.rs` 的 `JOIN_GAP` 比 iOS 的 `AppModel.joinGap` 短；开关 `manage`、`--show` 第 7 列、
   同意项 `remote_manage`、hello 的 `remote_manage`：`cca` ↔ PROTOCOL 2.1、4.2、9.1 ↔ Swift 的 `HelloDoc`、`RemotePeer`、`ConsentItem` ↔ `macos/Tests/Fixtures`

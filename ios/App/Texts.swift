@@ -410,8 +410,9 @@ enum Texts {
 
     // MARK: 出了什么事
 
-    /// 配对没成：RemoteFailure 的 code → 一句话
-    static func pairFailure(_ code: String) -> String {
+    /// 配对没成：RemoteFailure 的 code → 一句话。share：打开的是别人共享会话的链接
+    static func pairFailure(_ code: String, share: Bool = false) -> String {
+        if share { return openShareFailure(code) }
         switch code {
         case "pin": return "服务器证书与二维码不符，可能连到了其他服务器。请换个网络重新扫码；如果仍然不行，请联系服务器的管理员。"
         case "unreachable": return "无法连接服务器。请检查网络后重新扫码。"
@@ -427,6 +428,22 @@ enum Texts {
         }
     }
 
+    /// 共享的链接没能打开：一个链接只能用一次，失败了大多要请对方再给一个
+    private static func openShareFailure(_ code: String) -> String {
+        switch code {
+        case "pin": return "服务器证书与链接里的不符，可能连到了其他服务器。请换个网络再试；如果仍然不行，请让对方联系服务器的管理员。"
+        case "unreachable": return "无法连接服务器。请检查网络后重新扫码。"
+        case "no_pairing": return "链接已使用或已过期（10 分钟内有效，只能一台设备打开）。请让对方再给一个。"
+        case "no_answer": return "对方的电脑无响应。请让对方再给一个链接。"
+        case "bad_peer", "mismatch": return "验证失败，没有打开。请让对方再给一个链接。"
+        case "shares": return "对方共享的已达上限。请让对方先停止几个，再给一个链接。"
+        case "their_shares": return "共享给这台手机的会话已达上限。请先去掉几个不看的，再让对方给一个链接。"
+        case "full": return "服务器存储已满，请让对方联系服务器的管理员。"
+        case "rate", "busy", "clock": return pairFailure(code)
+        default: return "没能打开（\(code)）。请让对方再给一个链接。"
+        }
+    }
+
     /// 没列出会话：一台电脑所在的服务器没问到
     static func listFailure(_ code: String) -> String {
         switch code {
@@ -436,6 +453,7 @@ enum Texts {
         case "no_key": return "手机上缺少这个配对的密钥，请重新配对"
         case "rate", "busy": return "服务器繁忙"
         case "clock": return "手机时间与服务器相差太多"
+        case "old_server": return "对方的服务器版本太旧，看不了共享的会话"
         default: return "查询失败（\(code)）"
         }
     }
@@ -598,6 +616,7 @@ enum Texts {
         case "ended": return "会话已结束"
         case "gone": return "找不到这个会话（可能已结束）"
         case "unpaired": return "对方已取消配对，无法接入"
+        case "unshared": return "对方不再共享这个会话了（停止了、到时间了，或者会话结束了）"
         case "gave_up": return "连接已断开，重新连接失败"
         case "refused": return "电脑不允许这台手机接入这个会话"
         case "version": return "两边的 cca 版本不兼容，请都更新到最新版"
@@ -732,6 +751,10 @@ enum Texts {
         case .relayTest: return "测延迟"
         case .swarmBoard: return "看看板"
         case .swarmRoute(let c): return c == .show ? "看判别器的偏好表" : "改判别器的偏好表"
+        case .shareList: return "查看共享"
+        case .share: return "共享会话"
+        case .shareLink: return "生成共享链接"
+        case .unshare: return shareStop
         case .riskWatch(let t, let on): return (on ? "打开" : "关闭") + " \(toolName(t)) 账号的风控检测"
         case .riskIntercept(let on): return on ? "打开启动前检查" : "关闭启动前检查"
         case .riskSafeguard(let on): return on ? "打开触发 SafeGuard 后的提醒" : "关闭触发 SafeGuard 后的提醒"
@@ -830,8 +853,8 @@ enum Texts {
             // cca 说的那句（换成了哪个、要等路由器下次同步才生效）；没说的照这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "已\(manageWhat(op))")
         case .relayTest: return "「\(machine)」的中转测好了延迟"
-        case .swarmBoard, .swarmRoute:
-            // 看板、偏好表回的是数据（RemoteClient.swarm），不经这里
+        case .swarmBoard, .swarmRoute, .shareList, .share, .shareLink, .unshare:
+            // 看板、偏好表、会话共享回的是数据（RemoteClient.swarm、sharing），不经这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "已\(manageWhat(op))")
         case .riskIntercept(let on):
             return "「\(machine)」：" + (nonEmpty(text) ?? (on ? "启动前会检查风险，发现问题先问你" : "启动前不再检查风险（已封号的账号和它用过的出口仍然不能用）"))
@@ -921,10 +944,22 @@ enum Texts {
         case "no_swarm": return "电脑上没有这次协作了（结束后清理掉了），或者这台手机看不到它的领队"
         case "no_entry": return "看板上没有这一条了"
         case "bad_route": return nonEmpty(text) ?? "电脑上的 cca 认不出这个模型，请把本 App 和电脑上的 cca 都更新到最新版"
+        // 会话共享（启动器查过，或者电脑上的 cca 说的：ops.rs 的 share_reply、answer）
+        case "no_session": return shareEnded
+        case "no_share": return "这个共享已经没有了"
+        case "failed" where shareOp(op): return nonEmpty(text) ?? "\(what)失败，请稍后再试"
         default:
             // 模型检测没检测（没登录、端口连不上……）：电脑上的 cca 说的那句（Mac App 的「模型检测没做成」）
             if case .fingerprint = op, let t = nonEmpty(text) { return "这次没有检测：\(t)" }
             return nonEmpty(text).map { "\(what)失败：\($0)" } ?? "\(what)失败（\(code)）"
+        }
+    }
+
+    /// 会话共享的几样：电脑上的 cca 说的原因本身就说全了（「没有共享给「X」：…；「Y」的共享好了」）
+    private static func shareOp(_ op: ManageOp) -> Bool {
+        switch op {
+        case .shareList, .share, .shareLink, .unshare: return true
+        default: return false
         }
     }
 

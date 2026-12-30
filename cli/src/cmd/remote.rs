@@ -7,6 +7,8 @@
 //! - `remote/template.rs`：远程启动用的模板（remote-template）；`remote/launch.rs`：远程启动的后台进程、起会话（remote-launcher）；
 //!   `remote/start.rs`：用配对过的另一台机器上的模板在那台机器上起会话、接进去（remote-launch）；`remote/ops.rs`：手机上的远程管理
 //!   （启动器替它在这台机器上运行 cca 的命令：remote-manage-run）
+//! - `remote/share.rs`：会话共享（remote-share-…）：把一个会话给 Team 里的设备看、操作，给 Team 外面的人只看；`remote/member.rs`：Team 里的
+//!   设备接进共享的会话时，握手前先互相证明的那一段
 //! - `remote/hook.rs`：cca 自己带给 Claude Code 的钩子（remote-hook：做完了、在等你），Codex、Antigravity 的这两种也从这里推
 //! - `remote/popup.rs`：这台 Mac 上弹的通知（Codex、Antigravity 的会话）
 //! - `remote/status.rs`：给配对的手机放账号的状态、推额度用完 / 恢复的通知（remote-status）
@@ -28,6 +30,7 @@ mod link;
 /// 会话目录、宿主的帧、会话的说明：多账号协作（cmd/swarm）也经它找队员、往队员里打字
 pub(crate) mod local;
 mod manage;
+mod member;
 mod ops;
 mod pair;
 mod peers;
@@ -35,6 +38,7 @@ mod popup;
 /// 伪终端：模型检测的采样（fingerprint/sample.rs）也在上面起工具的交互会话
 pub(crate) mod pty;
 mod relay;
+mod share;
 mod sig;
 /// 起无头的会话：远程启动、多账号协作的队员
 pub(crate) mod spawn;
@@ -81,6 +85,12 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("remote-allow", pair::cmd_remote_allow),
     Cmd::all("remote-unpair", pair::cmd_remote_unpair),
     Cmd::all("remote-forget", pair::cmd_remote_forget),
+    Cmd::all("remote-share-list", share::cmd_remote_share_list),
+    Cmd::all("remote-share-find", share::cmd_remote_share_find),
+    Cmd::all("remote-share-put", share::cmd_remote_share_put),
+    Cmd::all("remote-share-link", share::cmd_remote_share_link),
+    Cmd::all("remote-share-wait", share::cmd_remote_share_wait),
+    Cmd::all("remote-share-drop", share::cmd_remote_share_drop),
     Cmd::all("remote-hubs", pair::cmd_remote_hubs),
     Cmd::all("remote-status", status::cmd_remote_status),
     Cmd::all("remote-usage-poll", status::cmd_remote_usage_poll),

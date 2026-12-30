@@ -70,6 +70,8 @@ if fullMode {
     await remoteLaunchGuestTests()
     remoteManageProtocolTests()
     await remoteManageModelTests()
+    remoteShareProtocolTests()
+    await remoteShareModelTests()
     remoteOrderTests()
     await remoteOrderModelTests()
     swarmProtocolTests()

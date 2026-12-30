@@ -443,8 +443,12 @@ class TerminalSession(
         screen?.let { grid?.remember(it.first, it.second) }
     }
 
-    /** 会话推来一条通知（宿主转来的 NOTIFY，或者会话里的程序写的 OSC 777 / 9）：弹成这台手机的通知（Notifier） */
+    /**
+     * 会话推来一条通知（宿主转来的 NOTIFY，或者会话里的程序写的 OSC 777 / 9）：弹成这台手机的通知（Notifier）。别人共享来的不弹：
+     * 守规矩的宿主本来就不推给它们，这里是不靠那台陌生的机器守规矩
+     */
     fun noted(n: Note) {
+        if (peer.share != null) return
         notes?.post(n, this)
     }
 

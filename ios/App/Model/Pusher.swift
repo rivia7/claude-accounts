@@ -171,9 +171,9 @@ final class Pusher {
         return await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 
-    /// App 里开着终端的、在这台服务器上的会话（只推开着的会话时登记的就是它们）
+    /// App 里开着终端的、在这台服务器上的会话（只推开着的会话时登记的就是它们）；别人共享来的没有通知，不登记
     private func openSids(on s: ServerRef) -> [String] {
-        (model?.terminals ?? []).filter { $0.peer.server.url == s.url }.map(\.session.sid)
+        (model?.terminals ?? []).filter { $0.peer.server.url == s.url && $0.peer.share == nil }.map(\.session.sid)
     }
 
     private func syncNow(_ backend: Backend) async {

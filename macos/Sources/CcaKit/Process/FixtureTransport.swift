@@ -35,6 +35,9 @@ import Foundation
 /// | `remote list --json` | remote_list.json | — |
 /// | `remote template list --json` | remote_templates.json | — |
 /// | `remote on` / `off` / `allow` / `unpair` / `end`、`remote template add` / `rm` | 直接成功（没有真的改） | — |
+/// | `remote share <会话> --json` | remote_share.json（哪个会话都用它） | — |
+/// | `remote share <会话> --link …` | 演示用的共享链接（运行时拼出来） | — |
+/// | `remote share <会话> <设备…>` / `remote unshare …` | 直接成功（没有真的改） | — |
 /// | `swarm list --json` | swarm_list.json | — |
 /// | `swarm stop` / `clean` | 直接成功（没有真的改） | — |
 /// | `swarm board <编号> --json` | swarm_board.json（哪次协作都用它） | — |
@@ -265,7 +268,20 @@ struct FixtureTransport: Transport {
         case ("remote", "template"):   // add、rm
             let e = CcaEvent.result(ResultEvent(code: .remoteUpdated, route: nil, node: nil, port: nil, message: "演示数据：模板没有真的改", tool: .claude, key: nil))
             return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])
-        case ("remote", "on"), ("remote", "off"), ("remote", "allow"), ("remote", "unpair"), ("remote", "end"), ("remote", "review"):
+        case ("remote", "share") where args.contains("--link"):
+            await pause(2)
+            // 演示用的假链接：运行时拼出来（仓库里不放长得像真的配对码）；编号是夹具里那个还没人打开的链接的
+            let code = String(repeating: "0", count: 16)
+            let now = Date().timeIntervalSince1970
+            let doc: [String: Any] = ["version": 1, "kind": "remote_share_link", "session": args.dropFirst(2).first ?? "", "id": String(repeating: "f7", count: 16),
+                                      "url": RemoteShareLinkDoc.scheme + "v=1&u=https%3A%2F%2Fhub.example.com%3A8787&p=SHA256%3Ademo&c=\(code)&n=MacBook&t=Demo",
+                                      "expires_epoch": now + 600, "seconds": 3600]
+            return CcaResponse(exitCode: 0, stdout: (try? JSONSerialization.data(withJSONObject: doc)) ?? Data(), stderr: Data(), events: [])
+        case ("remote", "share") where args.contains("--json"):
+            await pause(1)
+            return json("remote_share.json")
+        case ("remote", "on"), ("remote", "off"), ("remote", "allow"), ("remote", "unpair"), ("remote", "end"), ("remote", "review"), ("remote", "share"),
+             ("remote", "unshare"):
             let e = CcaEvent.result(ResultEvent(code: .remoteUpdated, route: nil, node: nil, port: nil, message: "演示数据：没有真的改", tool: .claude, key: nil))
             return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])
         case ("swarm", "list"):

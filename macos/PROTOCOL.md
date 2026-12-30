@@ -30,14 +30,15 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   每周用量每组各记一份（2.2 的 `usage_weeks_groups`，`usage_weeks` 恒为 null）。3.6.10 及以前的 cca 给它的 `features.usage` 是 false（App 不显示、不调），更早的 `cca agy usage` 只回 `unsupported`。
 - 同一个账号（工具 + 键）的 `app` / `web` / `billing` / `limit-resets` / `mail open` / `rename` / `ios test` 一次只跑一个（同一个资料目录绝不能开两份），`devices`、`key --show` / `key --forget` 也是同一个账号一次一个；`usage` 每个工具一次一个；同一个账号的 `reset`
   一次一个；`router sync` 全局一次一个，`relay use|prefer|ip|speedtest`（2.5）和它排同一个队；`update 版本号`、`gui update` 全局一次一个（一个接着一个）。`_gui hello|state|live|mail-list`、`update --check --json`
-  随时可以跑。`clients check|mode|auto-install|install` 共用一个客户端更新闸门，不能重叠执行（见 8）。`remote on|off|inline|lan|allow|unpair|end|rename`、`remote template add|rm`、
-  `swarm stop|clean` 全局一次一个（都改配对表、开关、模板和会话）；`swarm list --json`、`swarm board --json`、`swarm route --show --json`（9.6）随时可以跑，App 自己保证一次一个；`swarm route --set|--reset` 一次一个；`remote list --json` 随时可以跑，App 自己保证一次一个（服务器给每台设备限了流，见 9.1）；
+  随时可以跑。`clients check|mode|auto-install|install` 共用一个客户端更新闸门，不能重叠执行（见 8）。`remote on|off|inline|lan|allow|unpair|end|rename|unshare`、写了给谁或者 `--link` 的 `remote share`（9.7）、
+  `remote template add|rm`、`swarm stop|clean` 全局一次一个（都改配对表、共享的表、开关、模板和会话）；`remote share <会话> --json`（9.7，只读）随时可以跑，App 自己保证同一个弹层一次一个；`swarm list --json`、`swarm board --json`、`swarm route --show --json`（9.6）随时可以跑，App 自己保证一次一个；`swarm route --set|--reset` 一次一个；`remote list --json` 随时可以跑，App 自己保证一次一个（服务器给每台设备限了流，见 9.1）；
   `remote template list --json` 也是 App 自己保证一次一个；`remote launch … --json`（9.5）一次一个，不和改配对表的那几条排队；`remote review`（9.2，4.1.6 起）一次一个，也不和改配对表的那几条排队。
 - 建议的超时：`hello` 5 秒、`state` 15 秒、`live` 30 秒、`_gui mail-list` 45 秒（连 Gmail）、`usage` 150 秒、`check` 180 秒（App 定时检测几个账号时 300 秒）、`app` / `web` / `billing` / `limit-resets` / `mail open` 120 秒、`router sync` 180 秒、`gui update` 300 秒、
   `rename`、`reorder` 60 秒、`update --check --json` 150 秒、`update 版本号` 300 秒、`devices --json` 30 秒、
   `key --show` / `key --forget` 40 秒（cca 读钥匙串最多等 30 秒）、`cost sync --json` 300 秒（第一次要把会话记录全读一遍）。
   `cost sync` 全局一次一个。`remote list --json`、`remote allow`、`remote unpair` 40 秒（要问一次中转的服务器；取消配对被限流时 cca 自己再试两次），
   `remote on|off`、`remote inline|lan on|off` 30 秒，`remote end` 60 秒（会话里的程序不理会时 cca 等宿主强行结束它，约 5 秒，再等它收场；别的机器上的会话还要问服务器、经服务器接上），
+  `remote share <会话> --json`、`remote share <会话> --link … --json` 40 秒（要问一次 Team 的服务器），`remote share <会话> <设备…>`、`remote unshare` 90 秒（一台设备、一个共享告诉服务器一次，最多 8 个），
   `remote rename` 40 秒（别的机器上的会话要问一次服务器、等那边的宿主回话），`remote review` 40 秒（要等会话宿主、评审回话：cca 自己最多等 15 秒，别的机器上的会话还要经服务器接上）。
   `remote template list --json`、`remote template add|rm` 30 秒（只读写这台 Mac 上的文件；`add` 要在模板的文件夹里做一遍启动前的检查），
   `remote allow … launch on|off` 和别的 `remote allow` 一样 40 秒（还要装上、卸掉启动器）。
@@ -67,7 +68,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `presence/team.<编号>.status.json`（设备统计报没报上去，
   见 2.2 的 `config.hubs`）、`presence/team.<编号>.usage.json`（Team 里别的设备查到、同步过来的额度，见 2.2 的 `usage`：收到的和上次一样时不改写），`risk/local.json`、`risk/team.<编号>.remote.json`（账号风控、「Claude 墓碑」：这台设备的记录和标记、别的设备经 Team 的服务器同步来的，见 2.2 的 `risk`、`cemetery`；
   收到的和上次一样时不改写。`risk/` 里别的文件不算：`sync.json` 每同步一次都改写，`state` 不读它），以及 `bin/cca`（换了就重新 `hello`）。另有多账号协作的看板 `swarm/<协作的编号>/board.jsonl`（9.6 的 `board_file`，
-  编号是 16 个小写十六进制字符；只认这个文件名）：它变了不读 `state`，只是开着的「看板」再要一次 `swarm board --json`。3.6.0 以前还有维护者的映射 `policy/policy.json` 和经维护者的服务器同步的
+  编号是 16 个小写十六进制字符；只认这个文件名）：它变了不读 `state`，只是开着的「看板」再要一次 `swarm board --json`。还有会话共享给了谁 `remote/share/shares.json`（9.7：对方打开了链接、到期了、
+  在终端里改了；一个都没有时没有这个文件）：它变了也不读 `state`，「远程会话」一页看得见时马上再查一次 `remote list --json`。3.6.0 以前还有维护者的映射 `policy/policy.json` 和经维护者的服务器同步的
   `cost/remote.json`、`cost/sync.json`、`presence/status.json`（不带 Team 编号的那几份）：3.6.0 的 cca 启动时删掉，不再写，App 也不看了；
   桌面 App 的 bundle id：Claude App `com.anthropic.claudefordesktop`、ChatGPT App `com.openai.codex`、Antigravity App `com.google.antigravity`（它们启动、退出时刷新 `app.running`）。
   Gemini App `com.google.GeminiMacOS` 只和客户端更新有关（退出时见 8 的 `auto_install_pending`、`running`），不刷新 `state`。
@@ -137,6 +139,9 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 - `remote_review`（4.1.6 起）：Codex、Antigravity 的会话里评审等着定的意见能在远程会话里定交不交：`remote list --json` 的会话有 `review`（9.1），
   有 `cca remote review <会话编号前缀> pass|decline [意见编号…]`（9.2）；开着评审的会话（三种工具的）能让评审从头开始：`review` 里有 `by`，
   有 `cca remote review <会话编号前缀> new`。没有这个字段时 App 不给终端上面、会话那一行底下的「交给 …」「不交」和右键的「评审从头开始」（会话里的 `review` 也不看）。
+- `remote_share`（新加的）：能共享会话（9.7）：把这台 Mac 上的一个会话给 Team 里的别的设备看、操作，或者经一个链接给 Team 外面的人看（只能看）。有 `cca remote share`、`cca remote unshare`，
+  `remote list --json` 的会话有 `can_share`、`shares`、`shared`（9.1），`cca remote join` 也认共享的链接。现在是 1。没有这个字段（旧版 cca）时 App 不给「共享…」，「输入配对码…」也只认配对码
+  （旧版 cca 没有 `remote share`）。
 - `reviewers`（4.1.6 起）：三种工具的会话各请谁评审：state 有 `config.reviewers`（2.2），有 `cca codex reviewer …`、`cca agy reviewer …`（和 `cca reviewer …`
   一样的参数，评的是 Codex、Antigravity 的会话）。没有这个字段时 App 只给 Claude Code 的会话那一份（`config.reviewer`、`cca reviewer …`）。
 - `review_launch`（4.1.28 起）：并行评审照会话打开。`config.reviewer`、`config.reviewers` 只是选好由谁评审，启动时带 `--review` 的会话才评审：
@@ -1502,7 +1507,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
 - `screen`（4.1.11 起，只在提问会话的 `login <账号> --ios` 里，4.15）：手机的实时画面。`label` 是哪台手机；带 `ws`（`ws://127.0.0.1:<端口>/ws/<一次性凭证>`，`swipt-remote.1`）和 `web`（同一个画面的本机网页）是开着了，
   另带 `hands`（true）是轮到人操作（停在 `ios.verify` 那一问上），没有它只能看；带 `why`（一句话）是这次看不了（登录照样进行）；都没有是现在没有画面：结束了（cca 接着就给手机锁屏），或者前面没看成、到 `ios.verify` 又去看一次（开没开好接着再发一条）。开始找手机时就可能发，什么时候开好什么时候发（可能在 `ios.verify` 问出来以后），轮到谁变了再发一次（地址不变）：
   App 只照最后一条，不从别处推断。画面自己断了 App 重新连（控机换了、手机换网络），连到 cca 说结束为止。
-- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接；3.8.1 起 ChatGPT、Gemini 的 `mail open` 也是它：验证码复制到了剪贴板）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）| `ios_ready` / `ios_forgotten` / `ios_tested` / `ios_logged_in`（4.15：iOS 远程设备登录配置好（4.1.13 起 `ios import` 也是它）、移除、连通测试通过、在 iOS 设备上完成登录，单账号操作带 `tool`、`key`）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4；4.1.6 起评审的意见定了交不交（`remote review`，9.2）也是它），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；多账号协作（9.6）是 `swarm_updated`（`swarm stop`、`swarm clean`、`swarm route --set|--reset` 做完了），`message` 是给人看的那句话，App 原样显示、再查一次 `swarm list --json` 和 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail）/ `team_password`（3.8.9 起，`cca team password`：给 ChatGPT、Gemini 账号设好 / 不再给登录密码）/ `team_ios`（4.1.11 起，`cca team ios`：指定、不再指定登录用的 iPhone，改怎么连它们）/ `team_entry_added` / `team_entry_removed` / `team_entry_used`（新加的，`cca team entry add` 和 `attach` / `rm` / `use`：加好了、去掉了入口，这台设备手动加上了入口的地址），`message` 是给人看的那句话；`alias_reset`（3.8.6 起，恢复默认别名：`rename KEY --team` 带着 `tool`、`key`（新的键），`team reset-aliases` 的 `key` 是 null，4.4、4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`team_dropped`（3.9.6 起，`team dropped delete|keep|park`：Team 不再给的账号删除了、保留了、移出账号列表了，4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5）、`exit_tz`（3.9.3 起，`tz 账号 on|off` 改好了，带 `tool`、`key`，4.4a）、`cost_line`（`cost line on|off` 改好了，3.5）、`cost_review`（`cost review` 改好了，3.5）、`fp_threshold`（3.9.20 起，`[codex|agy] fingerprint threshold` 改好了，带 `tool`，3.6）、`session_limits`（4.0.22 起，`session-limits` 改好了，本来就是这样也是它，2.2）、`risk_settings` / `risk_unmute` / `risk_banned` / `risk_unban` / `risk_mark`（新加的，`[codex|agy] risk set|unmute|banned|unban`、`risk mark` 做完了，App 原样显示 `message`、再读一次 `state`）、`reviewer`（新加的，`[codex|agy] reviewer 工具:账号|off`、`[codex|agy] reviewer --model|--effort|--fast …` 改好了，本来就是这样也是它，2.2）、`relay`（新加的，`relay use|ip|speedtest` 做好了，2.5），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`browser_backup` / `browser_restore` / `browser_export` / `browser_import`（4.0.27 起，`[codex|agy] browser backup|restore|export|import` 做完了，带 `tool`、`key`，4.4b）/ `browser_push` / `browser_pull`（`[codex|agy] browser push|pull` 云端零知识同步/恢复做完了，带 `tool`、`key`）/ `browser_kernel`（`[codex|agy] browser kernel install|update|rollback` 做完了；`browser kernel auto on|off` 改好了的另带 `tool`、`key`）/ `browser_setup`（新加的，`[codex|agy] browser setup` 走完了：专属的浏览器打得开了，带 `tool`、`key`）/ `browser_config`（新加的，`[codex|agy] browser config team|own|set` 换好了，本来就是这样也是它，带 `tool`、`key`）/ `browser_sync`（4.1.1 起，`[codex|agy] browser sync on|off` 改好了，带 `tool`、`key`；`--all` 的不带）/ `browser_backup_all`（4.1.1 起，`browser backup --all` 都做完了）/ `browser_sync_now`（4.1.2 起，`browser sync now` 都做完了）/ `team_activated` / `team_browser_profile` / `team_browser_config`（`cca team activate` / `cca team browser-profile` / `cca team browser-config`（新加的）做好了，4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`edition`（3.8.13 起，`update private|public`：换成私有版、
+- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接；3.8.1 起 ChatGPT、Gemini 的 `mail open` 也是它：验证码复制到了剪贴板）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）| `ios_ready` / `ios_forgotten` / `ios_tested` / `ios_logged_in`（4.15：iOS 远程设备登录配置好（4.1.13 起 `ios import` 也是它）、移除、连通测试通过、在 iOS 设备上完成登录，单账号操作带 `tool`、`key`）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`；`remote join` 打开了共享链接也是它，9.7）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4；4.1.6 起评审的意见定了交不交（`remote review`，9.2）也是它；会话共享好了、停止了，9.7，也是它），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；多账号协作（9.6）是 `swarm_updated`（`swarm stop`、`swarm clean`、`swarm route --set|--reset` 做完了），`message` 是给人看的那句话，App 原样显示、再查一次 `swarm list --json` 和 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail）/ `team_password`（3.8.9 起，`cca team password`：给 ChatGPT、Gemini 账号设好 / 不再给登录密码）/ `team_ios`（4.1.11 起，`cca team ios`：指定、不再指定登录用的 iPhone，改怎么连它们）/ `team_entry_added` / `team_entry_removed` / `team_entry_used`（新加的，`cca team entry add` 和 `attach` / `rm` / `use`：加好了、去掉了入口，这台设备手动加上了入口的地址），`message` 是给人看的那句话；`alias_reset`（3.8.6 起，恢复默认别名：`rename KEY --team` 带着 `tool`、`key`（新的键），`team reset-aliases` 的 `key` 是 null，4.4、4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`team_dropped`（3.9.6 起，`team dropped delete|keep|park`：Team 不再给的账号删除了、保留了、移出账号列表了，4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5）、`exit_tz`（3.9.3 起，`tz 账号 on|off` 改好了，带 `tool`、`key`，4.4a）、`cost_line`（`cost line on|off` 改好了，3.5）、`cost_review`（`cost review` 改好了，3.5）、`fp_threshold`（3.9.20 起，`[codex|agy] fingerprint threshold` 改好了，带 `tool`，3.6）、`session_limits`（4.0.22 起，`session-limits` 改好了，本来就是这样也是它，2.2）、`risk_settings` / `risk_unmute` / `risk_banned` / `risk_unban` / `risk_mark`（新加的，`[codex|agy] risk set|unmute|banned|unban`、`risk mark` 做完了，App 原样显示 `message`、再读一次 `state`）、`reviewer`（新加的，`[codex|agy] reviewer 工具:账号|off`、`[codex|agy] reviewer --model|--effort|--fast …` 改好了，本来就是这样也是它，2.2）、`relay`（新加的，`relay use|ip|speedtest` 做好了，2.5），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`browser_backup` / `browser_restore` / `browser_export` / `browser_import`（4.0.27 起，`[codex|agy] browser backup|restore|export|import` 做完了，带 `tool`、`key`，4.4b）/ `browser_push` / `browser_pull`（`[codex|agy] browser push|pull` 云端零知识同步/恢复做完了，带 `tool`、`key`）/ `browser_kernel`（`[codex|agy] browser kernel install|update|rollback` 做完了；`browser kernel auto on|off` 改好了的另带 `tool`、`key`）/ `browser_setup`（新加的，`[codex|agy] browser setup` 走完了：专属的浏览器打得开了，带 `tool`、`key`）/ `browser_config`（新加的，`[codex|agy] browser config team|own|set` 换好了，本来就是这样也是它，带 `tool`、`key`）/ `browser_sync`（4.1.1 起，`[codex|agy] browser sync on|off` 改好了，带 `tool`、`key`；`--all` 的不带）/ `browser_backup_all`（4.1.1 起，`browser backup --all` 都做完了）/ `browser_sync_now`（4.1.2 起，`browser sync now` 都做完了）/ `team_activated` / `team_browser_profile` / `team_browser_config`（`cca team activate` / `cca team browser-profile` / `cca team browser-config`（新加的）做好了，4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`edition`（3.8.13 起，`update private|public`：换成私有版、
   换回公开版、更新到最新的私有版、换好了令牌、删掉了令牌，`message` 是给人看的那句话：App 原样显示，重新 `hello`，`cca_version` 变了就照 5 换上同版本的 App）（3.5.2 的 cca 还有自己的同步服务器的 `hub_joined`、`hub_removed`、`hub_left`、`hub_deployed`、`hub_hosted`，3.5.3 去掉了；3.6.0 以前还有
   维护者的共享的 `policy_on`、`policy_off`，3.6.0 去掉了，4.12）。`result.route`：`router` | `local` | `direct` | null。
 - `fail.code`：`error`（其它）| `app_missing` | `api_account` | `tool_missing` | `table_invalid` | `sync_failed` | `no_router` | `port_closed` |
@@ -1567,6 +1572,7 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
 | `remote_end` | 会话的 id（`remote list --json` 的 `sessions[].id`，32 个十六进制字符） | `cca remote end`：结束一个会话（这台机器上的，或者别的机器上 `can_end` 的），等于关掉它的终端——里面的程序收到通知（SIGHUP）后自己退出，几秒钟还不退出就被强行结束；它正在做的那一步会中断，接着的各处都断开。`detail` 开头是列表里这个会话的那一行（编号、工具、账号、文件夹；别的机器上的还写着在哪台机器上）。同意只对这一个会话有效 | no |
 | `remote_launch` | 配对的 id（`remote list --json` 的 `peers[].id`，32 个十六进制字符） | `cca remote allow <配对的 id> launch on`（9.4）：让这台配对的设备（手机；有 `hello.remote_launch_machines` 时配对过的电脑也行）能用这台机器上的模板新建会话，不用人在这台机器前面。起的会话和在终端里启动的一样：用它挑的账号（这台机器上模板的那个工具、经同一台中转服务器的账号都能挑；3.7.9 及以前的 cca 是模板定的账号）、在模板的文件夹里运行、带着模板的参数（模板里有 `--dangerously-skip-permissions` 这类参数的话，它起的会话也不问就执行命令）；这台机器上会装一个登录以后自己起来的后台进程等它来。`detail` 说现在有几个模板、怎么关掉（终端里问之前先打出来）。只给能看和操作这台机器的（`incoming` 是 `control`；3.7.6 的 cca 还只给手机：`peers[].web`），不是的 cca 不问、直接 `fail`。同意只对这一台有效；关掉（`launch off`）不用同意 | no |
 | `remote_manage` | 配对的 id（`peers[].id`） | `cca remote allow <配对的 id> manage on`（9.2）：让这台手机能在手机上管理这台机器，不用人在这台机器前面：马上查一次用量、统计折合金额、开关远程会话和 Claude Code 状态栏里的本次金额、改账号的别名（也能改回 Team 给的）和顺序、用掉 ChatGPT 账号重置额度的机会（每次重置都先在手机上问）。能管的账号和它在手机上看得到的一样（会话经同一台中转服务器的）；这台机器上会装一个登录以后自己起来的后台进程等它来（和远程启动是同一个）。只给能看和操作这台机器的手机（`incoming` 是 `control`、`peers[].web`），不是的 cca 不问、直接 `fail`。同意只对这一台有效；关掉（`manage off`）不用同意 | no |
+| `remote_share` | 给 Team 外面的链接：`<会话的 id>:link`；让 Team 里的设备操作：`<会话的 id>:<设备的编号,…>:control`（编号照命令行的先后用 `,` 连起来） | `cca remote share`（新加的，9.7）：把这台机器上的一个会话共享给别人。给 Team 外面的人一个只能看的链接（`--link`）、让 Team 里的设备操作会话（`--control`：等于能在这台机器上用这个账号让会话里的工具执行命令）都问；给 Team 里的设备只能看的不问。`detail` 开头是这个会话的那一行，说对方看得到什么、做得了什么、多久、怎么停；让 Team 里的设备操作的最后写着各台的核对码（就是设备的编号：名单是 Team 的服务器说的，要紧的时候和对方对一下，对方运行 `cca remote share` 看得到自己的）。同意只对这一个会话、这几台、这一种有效。手机上的远程管理共享的也问它（经启动器交给手机） | no |
 | `team_leave` | Team 的编号（32 个十六进制字符） | `cca team leave`（这台设备是成员）：服务器上移除这台设备，这台设备上这个 Team 的配置都删掉；以后要再加入要管理员重新发邀请 | no |
 | `team_delete` | Team 的编号 | `cca team leave`（这台设备是管理员）：删除这个 Team——部署过同步服务器的先经 SSH 卸掉它（`detail` 说登录哪台（端口、部署时写的私钥：App 里删除照它登录）、删掉哪个目录；没记下部署到哪的照部署的默认猜，也说怎么写清楚），这台设备上就没有这个 Team 的根密钥了，这个 Team 再没有谁能邀请、移除设备、改配置（别的设备照旧用着手里的配置）。App 里是提问会话（「删掉这个 Team…」，4.14），当场问 | no |
 | `team_admin_add` | 设备在 Team 里的编号 | `cca team admin add`（3.6.15 起，只有建 Team 的设备能）：让这台设备也当管理员：它拿到这个 Team 的全部设置（各台设备的配置的密钥、节点的密码），能邀请、移除设备、改账号和节点；收回以后它已经看过的收不回来 | no |
@@ -1840,7 +1846,7 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
 | `ios.code` | `[codex\|agy] login --ios` | `text` | 手动贴入的授权码格式或 `state` 对不上时重问；留空取消 |
 | `remote.pair` | `remote pair` | `code` | 显示配对码的那一页（字段 id 是 `code`，`value` 是配对码 `XXXX-XXXX-XXXX-XXXX`，10 分钟内有效、只能用一次）。**没有要回答的**：另一台机器输入了，cca 自己发 `result` 的 `remote_paired` 退出；过期、服务器那边没成是 `fail`。App 取消（关掉答案管道）时 cca 把后台的配对停掉、告诉服务器作废这个配对码。前面先问 `consent.remote_pair`（4.2） |
 | `remote.pair_web` | `remote pair --web` | `qr`、`code` | 和手机配对的那一页：字段 `url`（`qr`：给 iPhone 上的 cca App 的链接 `cca-remote://pair?v=1&u=服务器的地址&p=证书公钥的指纹…&c=配对码&n=机器名[&t=Team 的名字]`，格式见 docs/dev/ios.md「二维码里的链接」；3.5.3 的 cca 给的是网页端的地址 `https://主机[:端口]/`。App 只管画，不解析）、`code`（配对码，和 `remote.pair` 的一样）。**没有要回答的**，收场、取消和 `remote.pair` 一样。前面先问 `consent.remote_pair`（范围是 `web`） |
-| `remote.code` | `remote join` | `text` | 另一台机器上显示的配对码（16 个字母和数字，大小写、横线随意；空着是取消）。不对、过期、服务器那边没成都是 `fail`（配对码错了不重问：那一头试错几次就作废，要重新显示一个） |
+| `remote.code` | `remote join` | `text` | 另一台机器上显示的配对码（16 个字母和数字，大小写、横线随意；空着是取消），或者别人给的共享链接（`cca-remote://share?…`，要 `hello.remote_share`，9.7）。不对、过期、服务器那边没成都是 `fail`（配对码错了不重问：那一头试错几次就作废，要重新显示一个；链接打开过、收回了、过了 10 分钟的一样） |
 | `update.token` | `update private [--token]` | `secret` | 私有版的 GitHub 令牌（3.8.13 起）：换成私有版时还没存、`--token`、GitHub 不认存着的了才问；页上的 `message` 说要什么样的令牌（细粒度、只选私有仓库、Contents 只读）、存在哪。cca 拿它要一次私有仓库的发布列表，GitHub 认了才存进钥匙串；不像令牌的、GitHub 不认的带着原因（`error`）重问，连不上 GitHub、存不进钥匙串是 `fail`（`error`、`update_token`）。只经答案管道 |
 | `browser.export` | `[codex\|agy] browser export KEY 文件 --force`（App 里） | `secret`、`secret` | 导出账号浏览器的资料（4.0.27 起，4.4b）：口令（`pw`）、再输一遍（`pw2`），都校验 `any`。不到 8 个字符、两遍不一样时带着原因重问；cca 不记下口令，经 stdin 交给辅助程序 |
 | `browser.pass_new` | `browser export`（终端） | `secret` | 终端流程：口令（空的是取消；不到 8 个字符重问）。只经答案管道 |
@@ -1913,7 +1919,11 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `[codex\|agy] mail trust-forwarder <账号>` | 「邮箱」一节的「信任转发中转（不安全）」开关（`mail.team_forwarders` 是 null 的账号才有） | 提问会话（`mail.forwarder` + `consent.mail_trust_forwarder`，4.11）；关闭是 `cca mail trust-forwarder <账号> off` |
 | `_gui mail-list [--tool]`、`[codex\|agy] mail open --msg`、`mail forget` | 「邮箱」一节的列表 / 刷新、每封的「在浏览器打开」（ChatGPT、Gemini 的是「复制验证码」）、「移除」 | 无交互命令（4.11、2.4；`mail open` 进 `launch:` 闸门） |
 | `remote list --json` | 「远程会话」页（看得见时每 15 秒一次、「刷新」；要 `hello.remote`，9.1） | 无交互命令 |
-| `remote pair`、`remote join` | 「远程会话」页「已配对的机器」的「显示配对码…」「输入配对码…」 | 提问会话（`consent.remote_pair` + `remote.pair` / `remote.code`，9.2） |
+| `remote pair`、`remote join` | 「远程会话」页「已配对的机器」的「显示配对码…」「输入配对码或共享链接…」（没有 `hello.remote_share` 时是「输入配对码…」） | 提问会话（`consent.remote_pair` + `remote.pair` / `remote.code`，9.2） |
+| `remote share <会话的 id> --json` | 「远程会话」页这台 Mac 上的会话那一行的「共享…」（要 `hello.remote_share` 和会话的 `can_share`，9.7）：打开弹层时 | 无交互命令（只读） |
+| `remote share <会话的 id> <设备的编号…> --for <多久> [--control]` | 那个弹层里给 Team 里的设备的「共享」 | 无交互命令，能操作的先 `consent.remote_share`（4.2、9.7）；`result` 的 `remote_updated` |
+| `remote share <会话的 id> --link --for <多久> --json` | 那个弹层里给 Team 外面的「生成链接…」 | 无交互命令，先 `consent.remote_share`；stdout 只经内存里的管道读（9.7） |
+| `remote unshare <共享的编号 \| 会话的 id>` | 弹层里每个共享、会话底下那一行的「停止共享」（后一个停的是这个会话的全部）；「共享给你的」那一组每个会话的「不再显示」 | 无交互命令，不用同意（9.7）；`result` 的 `remote_updated` |
 | `remote pair --web` | 「远程会话」页「已配对的机器」的「和手机配对…」（要 `hello.remote_web`） | 提问会话（`consent.remote_pair` 范围 `web` + `remote.pair_web`，9.2） |
 | `remote on\|off`、`remote allow`、`remote unpair` | 「远程会话」页的开关、每台机器那一行的菜单和「取消配对」 | 无交互命令（9.2） |
 | `remote attach [-r] <会话的 id>` | 「远程会话」页每个会话的「接入」「只看」 | 界面里的终端（App 开的伪终端，9.3） |
@@ -2415,10 +2425,10 @@ cca 下载后比对；下载地址只认 `dl.google.com` 上 `/release2/gemini/`
 Claude Code / Codex / Antigravity 的界面）。两台机器之间经服务器中转，内容端到端加密（细节、线上的格式见 docs/dev/remote.md、
 server/README.md）。App 的「远程会话」一页列出可以接入的会话和配对过的机器，接入时在页里开一块终端。都要 `hello.remote` 是 App 认识的
 版本（现在是 1）；和工具无关，命令没有 `codex` / `agy` 前缀；不经过自动更新和 Team 的配置同步。中转用的是各个 Team 的同步服务器（这台设备
-加入了、取到了配置、接上了服务器的；3.6.0 以前还有维护者的服务器）：一台都用不了时（比如还不在哪个 Team 里）`remote list` 只列这台机器的会话，
-配对、接入别的机器时 `fail` 说用不了的原因。
+加入了、取到了配置、接上了服务器的；3.6.0 以前还有维护者的服务器）：一台都用不了时（比如还不在哪个 Team 里）`remote list` 只列这台机器的会话
+（和经链接共享给它的，9.7：那是对方的服务器），配对、接入别的机器时 `fail` 说用不了的原因。
 
-### 9.1 `cca remote list [--local] --json`（只读；配对过别的机器时要联网：问中转的服务器）
+### 9.1 `cca remote list [--local] --json`（只读；要联网：问中转的服务器，加入了 Team、打开过共享链接的才问）
 
 ```json
 {
@@ -2430,7 +2440,10 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
      "tool": "claude", "name": "工作", "cwd": "~/projects/site", "since_epoch": 1794040500.0, "viewers": 0,
      "local_terminal": true, "state": "ok", "access": "control", "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "usd": 1.25, "topic": "修复登录超时",
      "alias": "登录", "can_rename": true, "can_image": true, "can_end": true,
-     "swarm": {"id": "0a1b2c3d4e5f6a7b", "role": "lead", "name": null}, "turn": null},
+     "swarm": {"id": "0a1b2c3d4e5f6a7b", "role": "lead", "name": null}, "turn": null,
+     "can_share": true, "shared": null,
+     "shares": [{"id": "d1d1…（32 个十六进制字符）", "kind": "team", "name": "MacBook", "access": "control", "state": "ok",
+                 "since_epoch": 1794041000.0, "until_epoch": null, "watching": true, "member": "0c0c0c0c0c0c0c0c"}]},
     {"id": "4b4b…", "short": "4b4b4b4b", "where": "local", "peer": null, "machine": null,
      "tool": "codex", "name": "备用", "cwd": "~/projects/site/.cca-swarm/0a1b2c3d-api", "since_epoch": 1794041100.0, "viewers": 0,
      "local_terminal": false, "state": "ok", "access": "control", "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "topic": null,
@@ -2440,7 +2453,11 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
      "review": {"to": "ChatGPT", "n": 3, "items": [{"id": 4, "text": "api/retry.rs:42 重试没有上限"}, {"id": 4, "text": "api/retry.rs:57 退避没加抖动"}]}},
     {"id": "5c5c…", "short": "5c5c5c5c", "where": "peer", "peer": "b1b1…（32 个十六进制字符）", "machine": "office-linux",
      "tool": "claude", "name": "工作", "host_name": "主力", "cwd": "~/srv/api", "since_epoch": 1794034020.0, "viewers": 1,
-     "local_terminal": null, "state": "ok", "access": "view", "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "topic": "看部署脚本为什么失败"}
+     "local_terminal": null, "state": "ok", "access": "view", "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "topic": "看部署脚本为什么失败"},
+    {"id": "7c7c…", "short": "7c7c7c7c", "where": "peer", "peer": "e2e2…（32 个十六进制字符）", "machine": "小王的 MacBook",
+     "tool": "claude", "name": "", "cwd": "", "since_epoch": 1794041000.0, "viewers": 1,
+     "local_terminal": null, "state": "ok", "access": "view", "team": null, "topic": null,
+     "can_share": false, "shares": [], "shared": {"id": "e2e2…", "kind": "link", "until_epoch": 1794045600.0}}
   ],
   "peers": [
     {"id": "b1b1…", "short": "b1b1b1b1", "name": "office-linux", "incoming": "none", "shown": false,
@@ -2472,7 +2489,7 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
   这台 Mac 上的会话，不经 Team 的服务器中转（两头之间照样加密），连不上时照旧经服务器；关着时会话不在局域网里开端口。
 - `relay.available`：这台 Mac 用不用得了中转（`relay.hubs` 不空：加入了 Team、接上了它的服务器）。为 false 时 `message` 说原因
   （还不在哪个 Team 里、Team 的服务器还没接上……），
-  不能配对、列不出别的机器上的会话（`sessions` 里只有 `where: "local"` 的）；以前配对过别的机器时 `errors` 里另有一条 `relay_off`。
+  不能配对、列不出别的机器上的会话（`sessions` 里只有 `where: "local"` 的，和经链接共享给这台 Mac 的：`shared.kind` 是 `link`）；以前配对过别的机器时 `errors` 里另有一条 `relay_off`。
 - `relay.hubs[]`（新加的，旧版 cca 没有）：用得了哪几台中转服务器，`{team, name}`——`team` 是 Team 的编号，`name` 是给人看的
   （「研发组」的服务器）；照加入的先后。每个 Team 给的账号的会话走这个 Team 自己的服务器中转，别的（这台设备自己的、第三方 API 的）走
   这台设备的「家」：加入的第一个 Team 的服务器（一个 Team 都没有时没有「家」：这些会话只能在这台机器上接入）。配对记在哪台服务器上，对方经它看得到的
@@ -2480,7 +2497,7 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
   只有一项、没有这个字段时不写（不写时 cca 在「家」上配）。输入配对码不用选（cca 自己找得到是哪台）。3.6.0 以前的 cca 还会给维护者的那一台
   （`team` 是 null，排在最后；在它上面配对写 `--maintainer`）：App 不列它、不在它上面配对。
 - `sessions[]`：一个可以接入的会话。`id` 是 `cca remote attach` 的参数，`short` 是给人看的前 8 位。
-  - `where`：`local`（这台 Mac 上的）| `peer`（配对过的机器上的：`peer` 是 `peers[].id`，`machine` 是那台机器的名字）。
+  - `where`：`local`（这台 Mac 上的）| `peer`（别的机器上的，`machine` 是那台机器的名字：配对过的，`peer` 是 `peers[].id`；共享给这台 Mac 的（`shared` 不是 null），`peer` 是共享的编号，`peers[]` 里没有它）。
   - `tool`：`claude` | `codex` | `agy`；`name`：账号的名字（这台 Mac 上的：别名，没起别名的是邮箱；别的机器上的只有短名字：别名，
     没起别名的是邮箱 @ 前面那一截；3.6.16 起，这台 Mac 上也有这个账号时是这台 Mac 上的别名：以接入的这一头为准）；`host_name`（3.6.16 起，只有别的机器上的有）：
     那台机器说的名字（它那里的别名）；`cwd`：启动时的文件夹（主目录写成 `~`）；`since_epoch`：什么时候启动的（那台机器没说、说的不像
@@ -2522,9 +2539,15 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
     却有一阵没说话了，被挂起了、睡着了，服务器的 `relay_list` 给的）| `offline`（那台机器暂时没连着服务器）。不是 `ok` 的 App 不给「接入」。
   - `access`：这台 Mac 接进去能做什么。`control`（看和操作）| `view`（那台机器只让看：App 只给「只看」，起 `attach` 时带 `-r`）。
     不让接入的机器上的会话不在列表里。
+  - `can_share`、`shares`、`shared`（新加的，要 `hello.remote_share`；旧版 cca 没有：当成 false、空的、null）：会话共享（9.7）。
+    `can_share`：能从这里共享出去——这台 Mac 上的、会话的宿主是有这个功能的 cca 起的、走得了中转；别的机器上的总是 false（要在它自己那台上共享）。
+    `shares`：现在共享给了谁（只有这台 Mac 上的有，一个都没有、别的机器上的是空的），一项的样子见 9.7。App 在会话那一行底下写一句给了谁、能做什么、谁正在看，给「停止共享」。
+    `shared`：它是别人共享给这台 Mac 的（自己的、配对过的机器上的是 null），`{id, kind, until_epoch}`：`id` 是共享的编号（`cca remote unshare` 用它是不再显示）；`kind` 是 `team`（Team 里的一台设备共享的）|
+    `link`（打开链接来的：只能看，`team` 是 null）；`until_epoch` 是到什么时候，到会话结束的是 null。App 把它们单独分成一组「共享给你的」。这样的会话 `can_rename`、`can_end`、`can_share` 都是 false，`review` 是 null，`cwd` 是空的；
+    `link` 的连账号的名字（`name`）、`topic` 也没有（那台机器不说）。
   - `team`（新加的，旧版 cca 没有）：这个会话属于哪个 Team（Team 的编号，名字照 `config.teams` 找）。这台 Mac 上的是它走哪个 Team 的服务器中转
     （账号是哪个 Team 给的就是那个 Team，别的是「家」：`relay.hubs` 的第一项）；别的机器上的是经哪个配对看到的，就是那个配对的 `peers[].team`。
-    没有中转（一个 Team 都用不了）时是 null。App 在会话那一行、终端的标题下面标出 Team 的名字。
+    没有中转（一个 Team 都用不了）时是 null；共享给这台 Mac 的是 Team 里的设备共享的那个 Team，打开链接来的是 null。App 在会话那一行、终端的标题下面标出 Team 的名字。
 - `peers[]`：配对过的机器。`id` 是 `cca remote allow|unpair` 的参数；`name` 是那台服务器上它的名字（Team 的管理员给它起的名字；
   没有时是它自己报的机器名）；
   `incoming`：它能对**这台 Mac** 的会话做什么，`control` | `view` | `none`（接不进来；这台 Mac 照样可以接入它的会话，看它那边怎么设）；
@@ -2560,8 +2583,8 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
     `{"claude": "codex"}`。那台机器上选好了由谁评审的才在里面，一个都没有是 `{}`；只说是哪种工具，不说是哪个账号。
 - `errors[]`：`{code, message}`，没问到别的机器上的会话的原因。`code`：`relay_off`（这台 Mac 用不了中转）| `relay_old`（服务器还不支持中转）|
   `relay_unreachable`（连不上）| `relay_denied`（服务器不认这台 Mac）| `relay_error`（别的）。`message` 是给人看的，App 原样显示。
-- 刷新：这一页看得见时马上查一次，之后每 15 秒一次（低优先级），用户 15 分钟没碰键盘鼠标时不查；点「刷新」、做完 9.2、9.4 的命令、
-  界面里的终端结束时各查一次。同一时间只跑一个：服务器给每台设备限了流（每 2 秒 1 次、最多攒 150 次；3.7.10 以前的服务器 30 次），查得太勤会让后面的配对、取消配对被拒。
+- 刷新：这一页看得见时马上查一次，之后每 15 秒一次（低优先级），用户 15 分钟没碰键盘鼠标时不查；点「刷新」、做完 9.2、9.4、9.7 的命令、
+  界面里的终端结束、共享的表变了（1 的 `remote/share/shares.json`）时各查一次。同一时间只跑一个：服务器给每台设备限了流（每 2 秒 1 次、最多攒 150 次；3.7.10 以前的服务器 30 次），查得太勤会让后面的配对、取消配对被拒。
 
 ### 9.2 配对、开关、对方能做什么
 
@@ -2569,7 +2592,7 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
 |---|---|---|
 | `cca remote pair` | 这台 Mac 显示一个配对码；另一台机器输入以后，那台机器可以接入这台 Mac 上的会话（`incoming` 默认 `control`） | 提问会话（4.6）：先 `consent.remote_pair`，再 `remote.pair`（只显示配对码的一页，没有要回答的，App 只给「取消」）；配好了 `result` 的 `remote_paired` |
 | `cca remote pair --web` | 和手机配对（要 `hello.remote_web`）：这台 Mac 显示一个二维码（里面有配对码）；手机上的 cca App（iPhone、Android）扫了以后，可以在手机上接入这台 Mac 上的会话（`incoming` 默认 `control`，`peers[].web` 是 true）。服务器不认手机（3.7.0 以前的、`--no-guests`）时 `fail`（`message` 说明要那个 Team 的管理员更新服务器） | 提问会话：先 `consent.remote_pair`（范围 `web`），再 `remote.pair_web`（链接画成二维码、配对码，没有要回答的）；配好了 `result` 的 `remote_paired` |
-| `cca remote join` | 输入另一台机器显示的配对码；之后这台 Mac 可以接入那台机器上的会话（那台机器接不进这台 Mac，除非再 `allow`） | 提问会话：`remote.code`；配好了 `result` 的 `remote_paired` |
+| `cca remote join` | 输入另一台机器显示的配对码；之后这台 Mac 可以接入那台机器上的会话（那台机器接不进这台 Mac，除非再 `allow`）。有 `hello.remote_share` 时也认别人给的共享链接（`cca-remote://share?…`，9.7）：打开以后只看得到那一个会话，不算配对、不进 `peers[]`，没加入 Team 的 Mac 也行 | 提问会话：`remote.code`；配好了、打开了都是 `result` 的 `remote_paired`（`message` 说是哪一种） |
 | `cca remote pair [--web] --team <编号>` | 同上面两条，说清楚在哪台中转服务器上配对（3.6.0 以前还有在维护者的服务器上配的 `--maintainer`，App 不用）。不写时在这台设备的「家」上配（9.1 的 `relay.hubs`）；用得了不止一台时，同意的说明里多一句“这次配对记在哪台服务器上”（不写时还说怎么换一台）。3.5.3-beta.2 及更早的 cca 有好几台时不写就不出配对码（`fail` 的 `message` 列出有哪几台），所以 App 照旧先让用户选 | 同上 |
 | `cca remote on` / `off` | 开关 | 无交互命令；`result` 的 `remote_updated` |
 | `cca remote inline on` / `off` | 在终端里启动的会话也用普通屏幕（9.1 的 `inline`；要它不是 null） | 无交互命令；`result` 的 `remote_updated` |
@@ -2888,3 +2911,51 @@ worktree、分支和对话都留着。一个账号同时只当一个队员，领
   `deprioritized`、`reasons[]`）、`excluded[]`（`tool`、`account`、`why`）、`judge`（`builtin` | `external`）、`advice_only`（总是 true），有时有 `note`；
   躲开 Claude 时（`--safeguard`：这件活可能被 Claude 的 safeguards 拦下，或者这次协作里同一类的活被拦过）有 `safeguard`（`by`：`lead` | `swarm`，`why` 是那一句），
   Claude 的模型都在 `excluded` 里、`claude_code` 是 `no`。`--swarm` 只看那次协作圈定的账号，不给是三种工具账号表里的全部。App 现在不用它。
+
+### 9.7 会话共享：`cca remote share`、`cca remote unshare`（要 `hello.remote_share`）
+
+把这台 Mac 上的**一个会话**给别人，不用配对：给 Team 里的别的设备（只能看，或者能操作），或者给 Team 外面的人一个一次性的链接（**只能看**，没有别的写法）。对方看得到的只有这一个会话，
+改不了名、结束不了它、定不了评审的意见；能做什么由会话的宿主守着（docs/dev/remote.md「会话共享」），App 只管挑、显示、停。会话结束、到时间、停止共享就断开。
+要会话的 `can_share`（9.1）；会话走哪个 Team 的服务器，就只能给那个 Team 里的设备。
+
+`cca remote share <会话的 id> --json`：能共享给哪几台、现在共享给了谁（只读；要问一次 Team 的服务器）：
+
+```json
+{"version": 1, "kind": "remote_share", "session": "3a3a…（32 个十六进制字符）", "team_name": "研发组",
+ "members": [{"id": "0c0c0c0c0c0c0c0c", "name": "MacBook", "seen_age": 12.0}, {"id": "1d1d1d1d1d1d1d1d", "name": "office-linux", "seen_age": null}],
+ "shares": [
+   {"id": "d1d1…（32 个十六进制字符）", "kind": "team", "name": "MacBook", "access": "control", "state": "ok",
+    "since_epoch": 1794041000.0, "until_epoch": null, "watching": true, "member": "0c0c0c0c0c0c0c0c"},
+   {"id": "e2e2…", "kind": "link", "name": "小王的 iPhone", "access": "view", "state": "ok",
+    "since_epoch": 1794041100.0, "until_epoch": 1794044700.0, "watching": false},
+   {"id": "f3f3…", "kind": "link", "name": "", "access": "view", "state": "waiting",
+    "since_epoch": 1794041800.0, "until_epoch": 1794042400.0, "watching": false}],
+ "error": null}
+```
+
+- `members`：这个 Team 里别的设备（没有这台 Mac 自己），最近连过服务器的在前。`id`：设备的编号（16 个十六进制字符，写给谁用它）；`name`：Team 里的名字，几台看着一样的后面带着编号的前 8 位（`MacBook（0c0c0c0c）`）；`seen_age`：多少秒以前连过服务器，还没来过是 null。
+  没问到时是 null，原因在 `error` 里（连不上服务器、服务器太旧要 Team 的管理员更新、会话是旧版的 cca 起的……），App 原样显示；`shares` 照给。
+- `shares[]`（9.1 的 `sessions[].shares` 也是它）：`id`：共享的编号（`remote unshare` 的参数）；`kind`：`team`（Team 里的一台设备，带着它的 `member`）| `link`（给 Team 外面的）；`name`：对方那台设备的名字（`link` 的是它自己说的，
+  还没人打开时是空的）；`access`：`view` | `control`（`link` 的总是 `view`：App 不管写了什么都当只能看）；`state`：`waiting`（链接还没人打开）| `ok`；`until_epoch`：到什么时候（`waiting` 的是链接什么时候作废，到会话结束的是 null）；
+  `watching`：现在正接着这个会话。不认识的 `kind` 当 Team 外面的、只能看。
+
+| 命令 | 做什么 | 方式 |
+|---|---|---|
+| `cca remote share <会话的 id> <设备的编号…> --for <多久> [--control]` | 共享给 Team 里的这几台（最多 8 台）。`<多久>`：`end`（到会话结束；服务器最多记 7 天）或者 `30m`、`8h`、`1d` 这样的（最长 7 天）。不写 `--control` 是只能看。已经共享给它的换成这次说的（改能不能操作、改时间都这样改）。对方不用做什么：它下一次列会话时就有（「共享给你的」那一组） | 无交互命令；带 `--control` 的第一次运行发 `consent.remote_share`（范围是会话、这几台和 `control`，4.2），App 弹框，同意后带 `CCA_GRANT` 重跑（4.3）；`result` 的 `remote_updated`。几台里有没成的是 `fail`（`message` 说哪台没成、哪几台好了） |
+| `cca remote share <会话的 id> --link --for <多久> --json` | 给 Team 外面的人一个链接：10 分钟内有效、只能一台设备打开一次，打开以后能看 `<多久>`（最长 `1d`）。stdout 是下面那一行 JSON | 无交互命令，第一次运行发 `consent.remote_share`（范围是会话和 `link`）；`result` 的 `remote_updated` |
+| `cca remote unshare <编号>` | 停止共享，对方正接着的几秒钟内断开。共享的编号（`shares[].id`）停一个；会话的 id 停它的全部；别人共享给这台 Mac 的（9.1 的 `shared.id`）是不再显示它（对方那边也就没有了） | 无交互命令，不用同意；`result` 的 `remote_updated` |
+
+```json
+{"version": 1, "kind": "remote_share_link", "session": "3a3a…", "id": "f3f3…", "url": "cca-remote://share?v=1&u=…&p=…&c=…&n=…&t=…",
+ "expires_epoch": 1794042400.0, "seconds": 3600}
+```
+
+- `url`：给对方的链接（手机上的 cca App 扫码、粘贴都行，电脑上粘贴进 `cca remote join`；格式见 docs/dev/ios.md「二维码里的链接」）；`id`：它在 `shares[]` 里的编号，对方打开以后也不变；`expires_epoch`：到这时候没人打开就作废；`seconds`：打开以后能看多少秒。
+  链接里有一次性的配对码，谁先打开就是谁的：这条命令的 stdout 只经内存里的管道读（和 4.10 的 `--show` 一样，不能按 `runsToCompletion` 接到文件），App 只放在内存里、只给复制和画成二维码，
+  复制的照密钥那样放（剪贴板标成机密，60 秒后清掉），弹层关掉就没有了。等对方打开的是 cca 另起的进程，App 退出也照等。
+- 打开别人给的链接：「输入配对码或共享链接…」（`remote join`，`remote.code` 那一题，9.2）。打开的会话在 9.1 的列表里，`shared.kind` 是 `link`。没加入 Team 的 Mac 也能打开。
+- 接入共享来的会话和别的一样是 `cca remote attach`（9.3），只能看的带 `-r`。对方停止共享、到期时接入端说一句、自己退出（68）；对方改了能不能操作、多久的，接入端自己照新的接回去。
+- 退出码：没有这个会话、没有这个共享 65，编号对上了好几个 64，别的没成 1（写了给谁的、`--link` 的、`unshare` 都带 `fail` 事件）。
+- App 里：这台 Mac 上的会话那一行、接着它的终端上面有「共享…」，点开一个弹层：上面选「Team 里的设备」还是「Team 外面的人」——前一种列出 `members`（能挑几台）、能做什么、多久，后一种只有多久；下面是「正在共享」，一行一个，各有「停止共享」。
+  做成了什么、没做成的原因都写在弹层里，弹层不关；会话结束了就不能再共享。弹层开着时 `shares` 跟着最近一次查到的列表换。
+- 终端里：`cca remote share`（不带会话：现在共享出去的都列出来；`--json` 是 `{"version": 1, "kind": "remote_shares", "shares": […]}`，一项多一个 `session`）、`cca remote share <会话>`（给人看的那一份）；不带 `--json` 时末尾都写着这台设备自己的核对码。App 不用。

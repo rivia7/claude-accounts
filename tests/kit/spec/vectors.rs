@@ -237,6 +237,62 @@ fn pairing_messages_and_the_shared_secret() {
     }
 }
 
+/// 共享的链接：照配对算出来的 P₀ 里再掺进两把一次性密钥（cli/src/cmd/remote/crypto.rs 的测试里是同样的数，两边各算各的）；两头的公钥换过来
+/// 就不是同一把。放到服务器上的那一份多带 `share`、`x`，还是补齐到 256 的整数倍
+#[test]
+fn a_links_secret() {
+    let p0 = fromhex("7adfdd29f6b23870c135b81e6494fb6c8d24e0af30f50632ca858c5129c3c58a");
+    let (p, pid) = link_secret(&p0, &[7; 32], &[8; 32], &[9; 32]);
+    assert_eq!(hex(&p), "e3257d83c2cbe1401e3c3968d2fac3d3d6c04b7a165e45bb874bee877a862ada");
+    assert_ne!(link_secret(&p0, &[7; 32], &[9; 32], &[8; 32]), (p, pid));
+    let (_, keys, rid) = pair_keys(&[7; 10]);
+    let more = obj! { "share" => obj! { "sid" => "ab".repeat(16), "ttl" => 60 }, "x" => hex(&[8; 32]) };
+    let blob = share_msg(&keys, &rid, "a", "SHA256:host", &[1; 32], "机器", &more);
+    let doc = pair_open(&keys, &rid, "a", &blob).expect("解得开");
+    assert_eq!((&doc["share"], &doc["x"], doc["name"].str()), (&more["share"], &more["x"], "机器"));
+    assert_eq!(unb64(blob["c"].str()).len() % 256, 0);
+}
+
+/// 会话共享给 Team 里的设备：密钥、编号、掺进临时密钥以后的（cli/src/cmd/remote/member.rs 的测试里是同样的数，两边各算各的）；
+/// 握手前那一段两头对得上，换了会话、换了签名的设备、换了宿主的公钥都对不上
+#[test]
+fn shared_with_a_member() {
+    let (p, pid) = share_secret("salt-for-tests", "0f0e0d0c0b0a09080706050403020100", "SHA256:host", "SHA256:member");
+    assert_eq!(hex(&p), "424e4e2b1f7e521911abaedbd4b587e64595640372df312497cb5e656b641748");
+    assert_eq!(pid, "d9af591c9246e2ecd139f773645f3054");
+    let mixed = member_mix(&p, &[7; 32], &[8; 32], &[9; 32]);
+    assert_eq!(hex(&mixed), "461755786df147551fdf327a84fbf032614b44fa7fccd9a6b6c09d66129b7fb6");
+    let dir = TempDir::new("cca-spec-share-");
+    let (host, viewer) = (keygen(&dir.join("h"), "h"), keygen(&dir.join("v"), "v"));
+    let (hk, vk) = (DeviceKey::read(dir.join("h")), DeviceKey::read(dir.join("v")));
+    let s = Shared { pid, sid: "ab".repeat(16), fph: fp_of_line(&host), fpm: fp_of_line(&viewer) };
+    let (a, b) = (Once::new(), Once::new());
+    let (xv, xh) = (a.public.clone(), b.public.clone());
+    assert_eq!(a.agree(&xh), b.agree(&xv));
+    let knock = s.knock(&vk, &xv);
+    assert_eq!((knock.len(), &knock[4..20], &knock[20..52]), (116, &fromhex(&s.pid)[..], &xv[..]));
+    let blob = pub_blob(&viewer);
+    let theirs = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &blob[blob.len() - 32..]);
+    assert!(theirs.verify(&s.signed("viewer", &[&xv]), &knock[52..]).is_ok());
+    let answer = [b"CR\x05\x01", &xh[..], &hk.sign(&s.signed("host", &[&xv, &xh]))].concat();
+    assert_eq!(s.answered(&answer, &host, &xv), Some(xh.clone()));
+    let other = Shared { sid: "cd".repeat(16), ..s.clone() };
+    assert_eq!((s.answered(&answer, &viewer, &xv), other.answered(&answer, &host, &xv)), (None, None));
+    assert_eq!((s.answered(&flip(&answer, 40), &host, &xv), s.answered(&answer, &host, &xh)), (None, None));
+}
+
+#[test]
+fn share_links() {
+    let l = share_link("cca-remote://share?v=1&u=https%3A%2F%2F192.0.2.10%3A18443&p=sha256%2F%2Fa&p=b&c=ABCD&n=%E6%88%91&t=x&a=e.example.com%3A443,f%3A1");
+    let l = l.expect("是共享的链接");
+    assert_eq!(
+        (l.url.as_str(), l.code.as_str(), l.machine.as_str(), l.team.as_str()),
+        ("https://192.0.2.10:18443", "ABCD", "我", "x")
+    );
+    assert_eq!((l.pins, l.alt), (vec!["sha256//a".to_string(), "b".into()], vec!["e.example.com:443".to_string(), "f:1".into()]));
+    assert!(share_link("cca-remote://pair?v=1&u=x&c=y").is_none() && share_link("cca-remote://share?v=2&u=x&c=y").is_none());
+}
+
 #[test]
 fn session_notes() {
     for case in vectors()["dir"].list() {

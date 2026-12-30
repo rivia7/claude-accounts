@@ -477,7 +477,8 @@ func monotonic() -> Double {
 public final class Attachment: @unchecked Sendable {
     public enum State: Equatable, Sendable {
         case connecting, open, retrying
-        /// 不再接了。原因是 Link 的那几个词，再加 gone（会话不在了）、unpaired（配对没了）、gave_up（一直没接上）
+        /// 不再接了。原因是 Link 的那几个词，再加 gone（会话不在了）、unpaired（配对没了）、unshared（别人共享来的会话，对方不再共享了）、
+        /// gave_up（一直没接上）
         case closed(String)
     }
 
@@ -562,7 +563,8 @@ public final class Attachment: @unchecked Sendable {
         self.sid = sid
         self.cols = cols
         self.rows = rows
-        self.readOnly = readOnly
+        // 别人只共享给这台手机看的会话：总是只看
+        self.readOnly = readOnly || peer.share != nil
         self.fresh = fresh
     }
 
@@ -699,6 +701,7 @@ public final class Attachment: @unchecked Sendable {
             if monotonic() - (missing ?? 0) > Self.missingFor { return stop("gone") }
             return later()
         }
+        if code == "unshared" { return stop(code) }
         if code == "denied" || code == "unknown_device" { return stop("unpaired") }
         if !retrying, !["unreachable", "rate", "busy"].contains(code) { return stop(code) }
         missing = nil

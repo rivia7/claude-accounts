@@ -543,7 +543,7 @@ pub fn cmd_launcher_link(args: &[String]) -> R<()> {
             }
         }
         // 配对表变了：不该再接着的子进程结束掉；手机变了要换一条控制连接（新的票据上是新的那几台）
-        if link.refresh(now, || allowed_now(hub)) {
+        if link.refresh(now, |_| allowed_now(hub)) {
             // 读不出配对密钥的手机（link.rs 隔一阵再读）：它上面没有「新建会话」，在 launch.log 里说一句（cca remote launcher 看得到）
             for p in link.missing.iter().filter(|p| !unread.contains(&p.pid)) {
                 log_line(&p.name, "读不出这个配对的密钥（钥匙串），过一会儿再试：读出来以前它上面没有「新建会话」");

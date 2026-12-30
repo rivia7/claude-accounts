@@ -1,6 +1,7 @@
 // Mac 上「和手机配对…」那个二维码里的链接（PairInvite.swift；cca remote pair --web 给的）：
 // cca-remote://pair?v=1&u=服务器的地址&p=证书公钥的指纹（0～4 个）&c=配对码&n=机器名[&t=Team 的名字][&a=入口]
-// 格式见 docs/dev/ios.md「二维码里的链接」，出它的是 cli/src/cmd/remote/pair.rs 的 app_link
+// 格式见 docs/dev/ios.md「二维码里的链接」，出它的是 cli/src/cmd/remote/pair.rs 的 app_link。
+// 共享一个会话的链接（「共享…」→「Team 外面的人」，cca remote share --link 给的）只有开头不一样：cca-remote://share?…（Share.kt）
 package com.cca.remote.kit
 
 import java.io.ByteArrayOutputStream
@@ -62,10 +63,12 @@ class PairInvite(
      * 没有指纹的服务器（照证书机构验的）没有入口。连不上服务器自己的地址时配对的请求就经它们走
      */
     val entries: List<String> = emptyList(),
+    /** 是共享一个会话的链接（cca-remote://share），不是配对的：只能看那一个会话，那台电脑不算配对过 */
+    val share: Boolean = false,
 ) {
     override fun equals(other: Any?): Boolean =
         other is PairInvite && server == other.server && code.contentEquals(other.code) && machine == other.machine && team == other.team &&
-            entries == other.entries
+            entries == other.entries && share == other.share
 
     override fun hashCode(): Int = server.hashCode() * 31 + code.contentHashCode()
 
@@ -75,7 +78,8 @@ class PairInvite(
             val s = trimNL(text)
             if (scalarCount(s) > 2048) return null
             val c = uri(s) ?: return null
-            if (c.scheme != "cca-remote" || hostOf(c) != "pair" || !(c.rawPath ?: "").isEmpty()) return null
+            val kind = hostOf(c)
+            if (c.scheme != "cca-remote" || (kind != "pair" && kind != "share") || !(c.rawPath ?: "").isEmpty()) return null
             val query = c.rawQuery ?: return null
             val one = HashMap<String, String>()
             val pins = ArrayList<String>()
@@ -96,7 +100,8 @@ class PairInvite(
             val server = ServerRef.of(one["u"] ?: return null, pins) ?: return null
             val code = codeBytes(one["c"] ?: return null) ?: return null
             val entries = if (server.pins.isEmpty()) emptyList() else Routes.entryURLs((one["a"] ?: "").split(','), server.url)
-            return PairInvite(server, code, clean(one["n"], 48), one["t"]?.let { clean(it, 64) }?.takeIf { it.isNotEmpty() }, entries)
+            val team = one["t"]?.let { clean(it, 64) }?.takeIf { it.isNotEmpty() }
+            return PairInvite(server, code, clean(one["n"], 48), team, entries, share = kind == "share")
         }
     }
 }

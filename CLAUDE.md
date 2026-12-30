@@ -83,11 +83,9 @@
   - `notify.md` — Codex、agy 的「做完了 / 在等你」，在这台 Mac 上弹的：`_remote-hook`、`_agy-statusline`、`run_account` 的 `LAUNCH_ARGS`
   - `cost*.md` — 折合金额、状态栏里的本次金额：`cmd_cost`、`cost_hook`、`cost_line`、`_session-start`、`_claude-status`、`py agy-session-end`、`py session-end-line`
   - `login*.md` — 登录密码自动填、在 iPhone 上登录：`cmd_login_page`、`team_password`、`ios_*`、`team_ios`
-  - `rename-paste.md` — 远程会话的别名、贴图片：`cmd_remote` 的 `rename)`
+  - `rename-paste.md`（别名、贴图片）、`screen-lan.md`（普通屏幕、局域网直连）、`end-session.md`（结束会话）、`share*.md`（会话共享：`remote_share`）— `cmd_remote` 的 `rename)`、`inline)`、`lan)`、`end)`，`ACC_INLINE`
   - `fingerprint.md` — 模型检测（查「降智」）：`cmd_fingerprint`、`fp_data`、`fp_one`
   - `overview.md` — 总览里上次模型检测的结论：`cmd_list`、`menu` 的 `py rows`
-  - `screen-lan.md` — 远程会话的普通屏幕、局域网直连：`cmd_remote` 的 `inline)`、`lan)`、`ACC_INLINE`
-  - `end-session.md` — 结束会话（本机、配对过的机器）：`cmd_remote` 的 `end)`
   - `swarm.md` — 多账号协作（领队的 MCP 服务、队员、`swarm` / `turn`、模板的协作）：`cmd_swarm`、`run_account` 的 `SWARM_ID`
   - `session-limits.md` — 会话限制：`cmd_session_limits`
   - `risk.md`、`cemetery.md`、`safeguard.md` — 账号风控与封号防连坐：`cmd_risk`、`risk_preflight`、`_risk-sync`
@@ -120,7 +118,7 @@
 - `clients.md` — 辅助安装 claude / codex / agy、客户端统一更新
 - `release.md` — release.sh 的步骤、先发后验、自动更新、`update_after`、检查更新、`cca gui`
 - `mail.md` — 邮箱助手（`cca mail`）
-- `remote.md` — 远程会话：宿主、配对、中转、加密、App 的「远程会话」页、网页端、手机上的账号、Codex / agy 的通知、证书助手
+- `remote.md` — 远程会话：宿主、配对、中转、加密、会话共享、App 的「远程会话」页、网页端、手机上的账号、Codex / agy 的通知、证书助手
 - `launch.md` — 远程启动（`cca remote launch` / `template`）、后台的启动器、无头的宿主、远程管理
 - `swarm.md` — 多账号协作（`cca swarm`）：定下来的、领队和队员、MCP 工具、实测
 - `review.md` — 并行评审（`cca reviewer`）：mod 和接收进程、评审的 Codex / agy

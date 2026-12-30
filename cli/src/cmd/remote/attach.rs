@@ -1,8 +1,8 @@
 //! 接入端（`remote-attach`，`cca remote attach`）：一个普通的终端程序，把这个终端接到一个在宿主里运行的会话上。
 //! 按键原样送过去、那边的输出原样写到这个终端；窗口大小变了告诉宿主。
 //!
-//! 会话可以在这台机器上（连宿主的 socket），也可以在配对过的另一台机器上（经服务器中转，两头之间端到端加密：
-//! `relay.rs`）。这台机器上没有对得上的会话时才去问服务器；之后说的话是同一套帧，只是走的路不一样（`Wire`）。
+//! 会话可以在这台机器上（连宿主的 socket），也可以在配对过的另一台机器上、是别人共享给这台机器的（share.rs；都经服务器中转，两头之间
+//! 端到端加密：`relay.rs`，怎么到那里是 `Far::way`）。这台机器上没有对得上的会话时才去问服务器；之后说的话是同一套帧，只是走的路不一样（`Wire`）。
 //!
 //! 断开（会话在那边接着运行）：先按 Ctrl-\，再按 d 或者 .；要给会话本身发一个 Ctrl-\ 就连按两次。这个终端被关掉、
 //! 这个进程收到 SIGTERM / SIGHUP 也是断开。退出前把会话在这个终端上打开的模式（备用屏幕、括号粘贴、鼠标上报……）关掉。
@@ -12,6 +12,8 @@
 //! 照这个终端排（全屏用）：先按 Ctrl-\，再按 f，会话照这个终端的大小排，不管别处画不画得下（宿主只在最后打字的是这里时这样排）；
 //! 再按一次照旧。界面 App 的终端不按键，往终端里写一句（`keys.rs` 的 `APP_SAYS`）。
 //!
+//! 别的机器上的会话，只能看的，那边写来的先筛一遍再写到这个终端（`Sieve`）：剪贴板、查询不要；别人经链接共享来的只要画面。
+//!
 //! 别的机器上的会话，连接断了（网络断了、这台机器睡了一觉、服务器重启）自己重新接上（`reconnect`）：在终端上说一句，
 //! 隔一阵试一次，一共试 `RETRY_FOR` 那么久；接上以后那边照新接入的补上模式和回放。等的时候断开的键、Ctrl+C 照样管用。
 //!
@@ -19,16 +21,16 @@
 //! 66 经服务器接入没成（连不上服务器、那台机器不在线、对不上配对的密钥），68 宿主没了或者连接断了（没说会话结束
 //! 就断了；别的机器上的是试了一阵没重新接上），69 不在终端里，70 按键送不到程序时按了 Ctrl+C（会话接着运行）。
 
-use super::far::{self, Far};
+use super::far::{self, Far, Way};
 use super::host::{NOTE_BURST, NOTE_GAP};
 use super::keys::Keys;
 use super::lan;
 use super::local::{self, Conn, Decoder, Note, NoteBudget, Status};
 use super::peers::{self, Peer};
 use super::pty::{self, Raw};
-use super::relay::{self, Server, Tunnel};
-use super::sig;
-use super::vt::{Class, Modes, Part, Scanner};
+use super::relay::{self, Tunnel};
+use super::vt::{Class, Modes, Part, Route, Scanner, Seg};
+use super::{member, sig};
 use crate::core::base::RO;
 use crate::dict;
 use crate::py::time::monotonic;
@@ -129,42 +131,33 @@ impl Wire {
     }
 }
 
-/// 别的机器上的会话（配对过才有；配对记在哪台服务器上就问哪台）。没问到的原因写到 stderr、当作那一台上一个都没有
+/// 别的机器上的会话：配对过的机器上的（配对记在哪台服务器上就问哪台），和共享给这台机器的。没问到的原因写到 stderr、当作那一台上一个都没有
 fn far_sessions(all: &[Peer]) -> R<Vec<Far>> {
-    if all.is_empty() {
-        return Ok(Vec::new());
-    }
-    let seen = far::fetch_all(all, 8)?;
+    let seen = far::fetch_all(all, true, 8)?;
     for (_, why, asked) in &seen.errors {
         crate::err!("别的机器上的会话{}：{why}", if asked.is_some() { "没查到" } else { "没查" });
     }
     Ok(seen.sessions)
 }
 
-/// 这个会话走的那台服务器（它的配对记在哪台上）
-fn server_for(f: &Far, all: &[Peer]) -> R<Option<Server>> {
-    let Some(peer) = all.iter().find(|p| p.pid == f.pid) else { return Ok(None) };
-    Ok(relay::server_of(peer.hub)?.ok())
-}
-
-/// 给一个前缀，找出要接入的会话：这台机器上有对得上的就是它（不联网）；没有才看配对过的机器上的。
+/// 给一个前缀，找出要接入的会话：这台机器上有对得上的就是它（不联网）；没有才看配对过的机器上的、共享给这台机器的。
 /// Err(退出码)：说明已经写到 stderr
-fn pick(prefix: Option<&str>, all: &[Peer]) -> R<Result<(Target, Option<Server>), i32>> {
+fn pick(prefix: Option<&str>, all: &[Peer]) -> R<Result<Target, i32>> {
     pick_for(prefix, all, "接入", "cca remote attach 编号")
 }
 
 /// 同 [`pick`]；对上了好几个时说“说一下{verb}哪个：{how}”
-fn pick_for(prefix: Option<&str>, all: &[Peer], verb: &str, how: &str) -> R<Result<(Target, Option<Server>), i32>> {
+fn pick_for(prefix: Option<&str>, all: &[Peer], verb: &str, how: &str) -> R<Result<Target, i32>> {
     let prefix = prefix.map(|p| p.to_ascii_lowercase());
     let hit = |sid: &str| prefix.as_deref().is_none_or(|p| sid.starts_with(p));
     let near: Vec<Status> = local::sessions(!*RO).into_iter().filter(|s| hit(&s.meta.sid)).collect();
     if let [one] = near.as_slice() {
-        return Ok(Ok((Target::Near(one.clone()), None)));
+        return Ok(Ok(Target::Near(one.clone())));
     }
     let far = if near.is_empty() { far_sessions(all)? } else { Vec::new() };
     let far: Vec<Far> = far.into_iter().filter(|f| hit(&f.sid)).collect();
     if let ([], [one]) = (near.as_slice(), far.as_slice()) {
-        return Ok(Ok((Target::Far(one.clone()), server_for(one, all)?)));
+        return Ok(Ok(Target::Far(one.clone())));
     }
     Ok(Err(match (near.len() + far.len(), prefix) {
         (0, None) if all.is_empty() => {
@@ -192,6 +185,14 @@ fn pick_for(prefix: Option<&str>, all: &[Peer], verb: &str, how: &str) -> R<Resu
     }))
 }
 
+/// 会话是共享给这台机器的：这样做不了（改名、结束会话、定评审的意见：就算能操作，那边也不认），说一句
+fn borrowed(f: &Far, cant: &str) -> bool {
+    if f.loan.is_some() {
+        crate::err!("这个会话是「{}」共享给这台机器的，{cant}（要在那台机器上做）", f.peer);
+    }
+    f.loan.is_some()
+}
+
 /// 没接上别的机器上的会话：退出码和原因
 pub(super) struct Miss {
     pub(super) code: i32,
@@ -202,20 +203,21 @@ pub(super) struct Miss {
 
 /// 经服务器接到另一台机器上的会话：换票据、连数据端口、握手。那台机器和这台在同一个局域网里时先直接连（lan.rs），不成再经服务器。
 /// 什么都不往终端上说（重连时终端在原始模式里）
-fn dial_far(f: &Far, peer: &Peer, secret: &[u8], srv: &Server) -> R<Result<Tunnel, Miss>> {
-    Ok(dial_far_via(f, peer, secret, srv)?.map(|(t, _)| t))
+fn dial_far(f: &Far, way: &Way) -> R<Result<Tunnel, Miss>> {
+    Ok(dial_far_via(f, way)?.map(|(t, _)| t))
 }
 
 /// 同 [`dial_far`]，另外说是不是在局域网里直接连上的
-fn dial_far_via(f: &Far, peer: &Peer, secret: &[u8], srv: &Server) -> R<Result<(Tunnel, bool), Miss>> {
-    if let Some(t) = lan::dial(&f.lan, &f.sid, peer, secret, &srv.fp) {
+fn dial_far_via(f: &Far, way: &Way) -> R<Result<(Tunnel, bool), Miss>> {
+    if let Some(t) = lan::dial(&f.lan, &f.sid, &way.peer, &way.secret, &way.srv.fp) {
         return Ok(Ok((t, true)));
     }
-    Ok(dial(&f.sid, peer, secret, srv)?.map(|t| (t, false)))
+    Ok(dial(&f.sid, way)?.map(|t| (t, false)))
 }
 
-/// 同 [`dial_far`]：sid 是那台机器上的哪个“会话”（远程启动时是它的启动器，start.rs），peer 是它所在的那个配对
-pub(super) fn dial(sid: &str, peer: &Peer, secret: &[u8], srv: &Server) -> R<Result<Tunnel, Miss>> {
+/// 同 [`dial_far`]：sid 是那台机器上的哪个“会话”（远程启动时是它的启动器，start.rs）
+pub(super) fn dial(sid: &str, way: &Way) -> R<Result<Tunnel, Miss>> {
+    let Way { srv, peer, secret, member } = way;
     let t = match srv.ticket("relay_attach", &dict! { "sid" => sid, "pid" => peer.pid.as_str() })? {
         Ok(t) => t,
         Err(e) => {
@@ -226,7 +228,13 @@ pub(super) fn dial(sid: &str, peer: &Peer, secret: &[u8], srv: &Server) -> R<Res
     // 服务器要等那台机器另连一条上来才回话
     let made = srv
         .dial(t.port, "view", &t.tid, &t.key, 16.0)
-        .and_then(|mut s| Ok((relay::handshake_viewer(&mut s, peer, secret, sid, &srv.fp)?, s)))
+        .and_then(|mut s| {
+            let chan = match member {
+                Some(key) => member::handshake_viewer(&mut s, srv, peer, key, secret, sid)?,
+                None => relay::handshake_viewer(&mut s, peer, secret, sid, &srv.fp)?,
+            };
+            Ok((chan, s))
+        })
         .and_then(|(chan, s)| Tunnel::new(s, chan));
     Ok(made.map_err(|e| {
         let why = if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) {
@@ -250,6 +258,25 @@ enum End {
     Lost(String),
 }
 
+/// 别的机器上的会话、只能看的：那边写来的先筛一遍再写到这个终端。守规矩的宿主本来就不把剪贴板、查询给只看的（host.rs 的 `primary`、
+/// `FLAG_SCREEN`），这里是不靠它守规矩：打开了一个陌生人的链接，那台机器写什么来都只是画面，动不了这台机器的剪贴板、弹不出通知、改不了标题
+struct Sieve {
+    wanted: fn(Class) -> bool,
+    route: Route,
+}
+
+impl Sieve {
+    /// link：别人经链接共享来的（Team 外面的陌生机器）：只要画面（和回放给的一样）；别的只看的去掉剪贴板、查询和认不出的
+    fn new(link: bool) -> Sieve {
+        Sieve { wanted: if link { Class::replayed } else { Class::for_all }, route: Route::default() }
+    }
+
+    /// 一段该写到终端上的接到 out 后面
+    fn take(&mut self, seg: Seg, bytes: &[u8], out: &mut Vec<u8>) {
+        self.route.take((self.wanted)(seg.class), seg, bytes, out);
+    }
+}
+
 /// 这个终端这一头
 struct Side {
     tty: RawFd,
@@ -264,6 +291,8 @@ struct Side {
     /// 还没写到终端上的
     to_tty: VecDeque<u8>,
     read_only: bool,
+    /// 会话是别人经链接共享来的：总是只看，那边说什么都不算；通知也不弹
+    link: bool,
     /// 别的机器上的会话推来的通知（`NOTIFY`）：等终端上不在一条序列的半中间时写成通知的序列
     notes: VecDeque<Note>,
     note_budget: NoteBudget,
@@ -553,12 +582,13 @@ fn idle(side: &mut Side, secs: f64) -> Option<End> {
 }
 
 /// 别的机器上的会话，连接断了：隔一阵试一次，接上了给新的通道（第二项：那边现在是不是只让看）。
-/// Err(怎么完的)：用户不等了，或者没接上（`End::Lost`）。
+/// Err(怎么完的)：用户不等了，或者没接上（`End::Lost`）。经链接共享来的总是只看，不管那台服务器这一次怎么说。
 ///
 /// 每次先问一遍服务器这个会话还在不在：不在了、那台机器没连着服务器时不去换票据；那边改成只让看了也是从这里知道的
-/// （转接那头会把按键扔掉，这边得告诉用户）。问、连、握手都是阻塞着做的（合起来最多半分钟），做完马上看一眼
+/// （转接那头会把按键扔掉，这边得告诉用户）。Team 里的设备共享的：对方换成能操作、改了到什么时候都是另一个共享（编号、密钥都换了），
+/// 照会话找到新的那一个接着用。问、连、握手都是阻塞着做的（合起来最多半分钟），做完马上看一眼
 /// 有没有按断开的键、有没有被叫停（SIGTERM、终端关了）：这一步做到一半时收到的，最迟等它做完才看到
-fn reconnect(f: &Far, srv: &Server, side: &mut Side, window: f64, flaps: u32) -> Result<(Tunnel, bool), End> {
+fn reconnect(f: &Far, side: &mut Side, window: f64, flaps: u32) -> Result<(Tunnel, bool), End> {
     let start = monotonic();
     let mut missing: Option<f64> = None;
     let mut said = String::new();
@@ -568,17 +598,25 @@ fn reconnect(f: &Far, srv: &Server, side: &mut Side, window: f64, flaps: u32) ->
             return Err(end);
         }
         gap = (gap * 2.0).min(RETRY_GAP);
-        let all = peers::load();
-        let (Some(peer), Some(secret)) = (all.iter().find(|p| p.pid == f.pid), peers::secret(&f.pid)) else {
-            return Err(End::Lost(format!("这台机器上已经没有和「{}」的配对了", f.peer)));
+        let way = match f.way(&peers::load()) {
+            Ok(Ok(way)) => way,
+            Ok(Err(why)) => return Err(End::Lost(why)),
+            Err(_) => return Err(End::Lost("这一次没问成".into())),
         };
         let now = monotonic();
+        let team = f.loan.as_ref().is_some_and(|l| l.from.is_some());
+        let link = f.loan.is_some() && !team;
+        let unshared = || format!("「{}」不再共享这个会话了（收回了、到期了，或者会话结束了）", f.peer);
         // 这里出的错（连请求都没发成的那一种）不往外抛：终端还在原始模式里、会话打开的模式还没关。当成这一次没问到，下次再试
         let unasked = |_| Err(relay::Fault { code: 0, error: String::new(), text: "这一次没问成服务器".into() });
-        let why = match far::fetch(srv, std::slice::from_ref(peer), 8).unwrap_or_else(unasked) {
+        let why = match far::fetch(&way.srv, std::slice::from_ref(&way.peer), team, 8).unwrap_or_else(unasked) {
+            Err(fault) if link && fault.unknown() => return Err(End::Lost(unshared())),
             Err(fault) => fault.text,
-            Ok(l) if !l.known.contains(&f.pid) => {
-                return Err(End::Lost(format!("「{}」取消了和这台机器的配对（或者太久没用被服务器清掉了）", f.peer)));
+            Ok(l) if !l.known.contains(&f.pid) && !l.lent.contains(&f.sid) => {
+                return Err(End::Lost(match f.loan {
+                    None => format!("「{}」取消了和这台机器的配对（或者太久没用被服务器清掉了）", f.peer),
+                    Some(_) => unshared(),
+                }));
             }
             Ok(l) => match l.sessions.into_iter().find(|x| x.sid == f.sid) {
                 None => {
@@ -599,10 +637,16 @@ fn reconnect(f: &Far, srv: &Server, side: &mut Side, window: f64, flaps: u32) ->
                 Some(x) => {
                     missing = None;
                     let undialed = |_| Err(Miss { code: EXIT_RELAY, why: "这一次没问成服务器".into(), dialed: false });
-                    match dial_far(&x, peer, &secret, srv).unwrap_or_else(undialed) {
+                    let way =
+                        if x.pid == f.pid { Ok(way) } else { x.way(&[]).unwrap_or_else(|_| Err("这一次没问成".into())) };
+                    let dialed = match way {
+                        Ok(way) => dial_far(&x, &way).unwrap_or_else(undialed),
+                        Err(why) => Err(Miss { code: EXIT_RELAY, why, dialed: false }),
+                    };
+                    match dialed {
                         Ok(t) => {
                             // 问、连的这一阵敲的键也不要（不然接上以后才送到）；按的是断开的键就不接了
-                            return idle(side, 0.0).map_or(Ok((t, x.view_only)), Err);
+                            return idle(side, 0.0).map_or(Ok((t, x.view_only || link)), Err);
                         }
                         Err(m) => m.why,
                     }
@@ -638,7 +682,7 @@ pub fn cmd_remote_attach(args: &[String]) -> R<()> {
         }
     }
     let all = peers::load();
-    let (target, srv) = match pick(prefix, &all)? {
+    let target = match pick(prefix, &all)? {
         Ok(t) => t,
         Err(code) => return exit(code),
     };
@@ -646,7 +690,7 @@ pub fn cmd_remote_attach(args: &[String]) -> R<()> {
         crate::err!("cca remote attach 要在终端里运行");
         return exit(EXIT_NO_TTY);
     }
-    run(target, srv, read_only, &all)
+    run(target, read_only, &all)
 }
 
 /// 那边改不了名：只让看，或者那边的 cca 是旧版（宿主不认 RENAME）
@@ -667,7 +711,7 @@ pub fn cmd_remote_rename(args: &[String]) -> R<()> {
         return exit(EXIT_USAGE);
     }
     let all = peers::load();
-    let (target, srv) = match pick_for(Some(prefix), &all, "改", "cca remote rename 编号 别名")? {
+    let target = match pick_for(Some(prefix), &all, "改", "cca remote rename 编号 别名")? {
         Ok(t) => t,
         Err(code) => return exit(code),
     };
@@ -686,6 +730,9 @@ pub fn cmd_remote_rename(args: &[String]) -> R<()> {
             Wire::Near(conn)
         }
         Target::Far(f) => {
+            if borrowed(f, "改不了名") {
+                return exit(EXIT_CANT);
+            }
             if f.view_only {
                 crate::err!("「{}」只让这台机器看这个会话，改不了名", f.peer);
                 return exit(EXIT_CANT);
@@ -694,12 +741,14 @@ pub fn cmd_remote_rename(args: &[String]) -> R<()> {
                 crate::err!("「{}」上的 cca 是旧版，改不了会话的名字", f.peer);
                 return exit(EXIT_CANT);
             }
-            let srv = srv.as_ref().expect("别的机器上的会话是问服务器问来的");
-            let (Some(peer), Some(secret)) = (all.iter().find(|p| p.pid == f.pid), peers::secret(&f.pid)) else {
-                crate::err!("和「{}」配对的密钥读不到了：两边重新配对（cca remote pair / cca remote join）", f.peer);
-                return exit(EXIT_RELAY);
+            let way = match f.way(&all)? {
+                Ok(way) => way,
+                Err(why) => {
+                    crate::err!("{why}");
+                    return exit(EXIT_RELAY);
+                }
             };
-            match dial_far(f, peer, &secret, srv)? {
+            match dial_far(f, &way)? {
                 Ok(t) => Wire::Far(Box::new(t)),
                 Err(m) => {
                     crate::err!("{}{}", if m.dialed { "没接上：" } else { "" }, m.why);
@@ -748,7 +797,7 @@ pub fn cmd_remote_review(args: &[String]) -> R<()> {
         return usage();
     };
     let all = peers::load();
-    let (target, srv) = match pick_for(Some(prefix), &all, "定", "cca remote review 编号 pass|decline|new")? {
+    let target = match pick_for(Some(prefix), &all, "定", "cca remote review 编号 pass|decline|new")? {
         Ok(t) => t,
         Err(code) => return exit(code),
     };
@@ -773,17 +822,22 @@ pub fn cmd_remote_review(args: &[String]) -> R<()> {
             (Wire::Near(conn), r.to.clone())
         }
         Target::Far(f) => {
+            if borrowed(f, "定不了评审的意见") {
+                return exit(EXIT_CANT);
+            }
             if f.view_only {
                 crate::err!("「{}」只让这台机器看这个会话，定不了评审的意见", f.peer);
                 return exit(EXIT_CANT);
             }
             let Some(r) = f.review.as_ref().filter(fits) else { return none() };
-            let srv = srv.as_ref().expect("别的机器上的会话是问服务器问来的");
-            let (Some(peer), Some(secret)) = (all.iter().find(|p| p.pid == f.pid), peers::secret(&f.pid)) else {
-                crate::err!("和「{}」配对的密钥读不到了：两边重新配对（cca remote pair / cca remote join）", f.peer);
-                return exit(EXIT_RELAY);
+            let way = match f.way(&all)? {
+                Ok(way) => way,
+                Err(why) => {
+                    crate::err!("{why}");
+                    return exit(EXIT_RELAY);
+                }
             };
-            match dial_far(f, peer, &secret, srv)? {
+            match dial_far(f, &way)? {
                 Ok(t) => (Wire::Far(Box::new(t)), r.to.clone()),
                 Err(m) => {
                     crate::err!("{}{}", if m.dialed { "没接上：" } else { "" }, m.why);
@@ -868,6 +922,9 @@ pub(super) fn end_far(prefix: &str, show: bool) -> R<()> {
             return exit(EXIT_USAGE);
         }
     };
+    if borrowed(f, "结束不了") {
+        return exit(EXIT_CANT);
+    }
     if f.view_only {
         crate::err!("「{}」只让这台机器看这个会话，结束不了", f.peer);
         return exit(EXIT_CANT);
@@ -889,15 +946,14 @@ pub(super) fn end_far(prefix: &str, show: bool) -> R<()> {
         );
         return Ok(());
     }
-    let Some(srv) = server_for(f, &all)? else {
-        crate::err!("和「{}」的配对记在的那台服务器现在用不了（cca remote list 看原因）", f.peer);
-        return exit(EXIT_RELAY);
+    let way = match f.way(&all)? {
+        Ok(way) => way,
+        Err(why) => {
+            crate::err!("{why}");
+            return exit(EXIT_RELAY);
+        }
     };
-    let (Some(peer), Some(secret)) = (all.iter().find(|p| p.pid == f.pid), peers::secret(&f.pid)) else {
-        crate::err!("和「{}」配对的密钥读不到了：两边重新配对（cca remote pair / cca remote join）", f.peer);
-        return exit(EXIT_RELAY);
-    };
-    let mut wire = match dial_far(f, peer, &secret, &srv)? {
+    let mut wire = match dial_far(f, &way)? {
         Ok(t) => Wire::Far(Box::new(t)),
         Err(m) => {
             crate::err!("{}{}", if m.dialed { "没接上：" } else { "" }, m.why);
@@ -919,13 +975,12 @@ pub(super) fn end_far(prefix: &str, show: bool) -> R<()> {
 }
 
 /// 远程启动起好的会话接进来（start.rs：它已经查过是在终端里、等到了服务器上有这个会话）
-pub(super) fn attach_launched(f: Far, srv: Server) -> R<()> {
-    let all = peers::load();
-    run(Target::Far(f), Some(srv), false, &all)
+pub(super) fn attach_launched(f: Far) -> R<()> {
+    run(Target::Far(f), false, &peers::load())
 }
 
-/// 接进去、一直到断开或者会话结束：这台机器上的连宿主的 socket，别的机器上的经服务器（srv）。退出码见开头
-fn run(target: Target, srv: Option<Server>, mut read_only: bool, all: &[Peer]) -> R<()> {
+/// 接进去、一直到断开或者会话结束：这台机器上的连宿主的 socket，别的机器上的经服务器。退出码见开头
+fn run(target: Target, mut read_only: bool, all: &[Peer]) -> R<()> {
     let asked_ro = read_only; // 用户要的只看（下面那边只让看时也会改成只看：那一种重连以后照那边现在的来）
     let (sid, is_far) = match &target {
         Target::Near(s) => (s.meta.sid.clone(), false),
@@ -941,17 +996,19 @@ fn run(target: Target, srv: Option<Server>, mut read_only: bool, all: &[Peer]) -
             Wire::Near(conn)
         }
         Target::Far(f) => {
-            let srv = srv.as_ref().expect("别的机器上的会话是问服务器问来的");
             if f.view_only && !read_only {
                 crate::err!("「{}」只让这台机器看这个会话，不能操作（按 Ctrl+C 退出）", f.peer);
                 read_only = true;
             }
-            let (Some(peer), Some(secret)) = (all.iter().find(|p| p.pid == f.pid), peers::secret(&f.pid)) else {
-                crate::err!("和「{}」配对的密钥读不到了：两边重新配对（cca remote pair / cca remote join）", f.peer);
-                return exit(EXIT_RELAY);
+            let way = match f.way(all)? {
+                Ok(way) => way,
+                Err(why) => {
+                    crate::err!("{why}");
+                    return exit(EXIT_RELAY);
+                }
             };
             crate::err!("正在接入「{}」上的会话 {}…", f.peer, &f.sid[..8]);
-            match dial_far_via(f, peer, &secret, srv)? {
+            match dial_far_via(f, &way)? {
                 Ok((t, direct)) => {
                     if direct {
                         crate::err!("在同一个局域网里：直接连上了，不经服务器中转");
@@ -983,6 +1040,7 @@ fn run(target: Target, srv: Option<Server>, mut read_only: bool, all: &[Peer]) -
         modes: Modes::default(),
         to_tty: VecDeque::new(),
         read_only,
+        link: matches!(&target, Target::Far(f) if f.loan.as_ref().is_some_and(|l| l.from.is_none())),
         notes: VecDeque::new(),
         note_budget: NoteBudget::new(NOTE_BURST, NOTE_GAP),
         filled: false,
@@ -992,7 +1050,7 @@ fn run(target: Target, srv: Option<Server>, mut read_only: bool, all: &[Peer]) -
         let up = monotonic();
         let end = attached(&mut side, &mut wire);
         // 别的机器上的会话，连接断了：试着重新接上
-        let (End::HostGone, Target::Far(f), Some(srv)) = (&end, &target, srv.as_ref()) else { break end };
+        let (End::HostGone, Target::Far(f)) = (&end, &target) else { break end };
         let window = retry_for();
         if window <= 0.0 {
             break end;
@@ -1015,7 +1073,7 @@ fn run(target: Target, srv: Option<Server>, mut read_only: bool, all: &[Peer]) -
         side.keys.ctrl_c_quits = true;
         // 那边会照新接入的来（补模式、回放、重画）：这边认序列、记模式的也从头来
         (side.dec, side.scan, side.modes) = (Decoder::default(), Scanner::default(), Modes::default());
-        match reconnect(f, srv, &mut side, window, flaps) {
+        match reconnect(f, &mut side, window, flaps) {
             Ok((t, view_only)) => {
                 let note = format!("「{}」现在只让这台机器看这个会话，不能操作（按 Ctrl+C 退出）", f.peer);
                 if view_only && !side.read_only && !say_raw(&mut side, &note) {
@@ -1079,10 +1137,10 @@ fn run(target: Target, srv: Option<Server>, mut read_only: bool, all: &[Peer]) -
 
 /// 接着的那一段：按键送过去、那边的输出写到终端上，到会话结束、自己断开、连接断了为止
 fn attached(side: &mut Side, wire: &mut Wire) -> End {
-    let Side { tty: tty_fd, wake, raw, keys, dec, scan, modes, to_tty, read_only, notes, note_budget, filled } = side;
+    let Side { tty: tty_fd, wake, raw, keys, dec, scan, modes, to_tty, read_only, link, notes, note_budget, filled } = side;
     let far = matches!(wire, Wire::Far(_));
     let term_program = std::env::var("TERM_PROGRAM").unwrap_or_default();
-    let (tty_fd, wake, read_only) = (*tty_fd, *wake, *read_only);
+    let (tty_fd, wake, read_only, link) = (*tty_fd, *wake, *read_only, *link);
     // 别的机器上的会话：Ctrl+V、拖进来的图片文件由这一头贴（里面的程序读不到这台机器的剪贴板、文件）
     keys.grab = far && !read_only;
     // 只看的：按键送不到程序，Ctrl+C 是退出；能操作的照常送给程序
@@ -1090,6 +1148,7 @@ fn attached(side: &mut Side, wire: &mut Wire) -> End {
     tell_fill(tty_fd, keys, read_only, filled, wire); // 重新接上的：重连的那一阵按过、App 说过要照这里排
     let mut buf = vec![0u8; 4096];
     let mut clip = Clip::default();
+    let mut sieve = (far && read_only).then(|| Sieve::new(link));
     'run: loop {
         let mut fds = [
             libc::pollfd { fd: wake, events: libc::POLLIN, revents: 0 },
@@ -1202,24 +1261,28 @@ fn attached(side: &mut Side, wire: &mut Wire) -> End {
             loop {
                 match dec.next() {
                     Ok(Some((local::OUTPUT, payload))) => {
+                        let mut kept = Vec::new();
                         scan.feed(&payload, &mut |seg, bytes| {
                             if seg.class == Class::Seq && seg.part == Part::Whole {
                                 modes.observe(bytes);
                             }
-                            if far {
+                            if let Some(s) = sieve.as_mut() {
+                                s.take(seg, bytes, &mut kept);
+                            } else if far {
                                 if let Some(t) = clip.seg(seg.class, seg.part, bytes, monotonic()) {
                                     copy_here(t);
                                 }
                             }
                         });
-                        to_tty.extend(payload);
+                        to_tty.extend(if sieve.is_some() { kept } else { payload });
                     }
                     Ok(Some((local::EXIT, payload))) => {
                         let code = payload.get(..4).map_or(1, |b| i32::from_be_bytes([b[0], b[1], b[2], b[3]]));
                         break 'run End::Exited(code);
                     }
-                    // 通知：只认别的机器上的会话推来的（这台机器上的，会话里的钩子自己已经弹过了）。那边写的字再过一遍、再限一次流
-                    Ok(Some((local::NOTIFY, payload))) if far => {
+                    // 通知：只认别的机器上的会话推来的（这台机器上的，会话里的钩子自己已经弹过了）。那边写的字再过一遍、再限一次流。
+                    // 别人经链接共享来的不弹（守规矩的那边也不会推来）
+                    Ok(Some((local::NOTIFY, payload))) if far && !link => {
                         if let Some(n) = Note::parse(&payload) {
                             if notes.len() < NOTES_HELD && note_budget.take() {
                                 notes.push_back(n);
@@ -1227,7 +1290,7 @@ fn attached(side: &mut Side, wire: &mut Wire) -> End {
                         }
                     }
                     // 图片没贴上：弹一条说为什么（贴上了的，会话里的程序自己会显示）
-                    Ok(Some((local::PASTED, payload))) => {
+                    Ok(Some((local::PASTED, payload))) if !read_only => {
                         if let Some(&code) = payload.first().filter(|c| **c != local::PASTE_OK) {
                             if notes.len() < NOTES_HELD {
                                 notes.push_back(Note::new("没贴上图片", "", paste_failed(code)));
@@ -1301,6 +1364,36 @@ mod note_tests {
         with.id = "0123456789abcdef".into();
         assert_eq!(Note::parse(&with.to_json()), Some(with.clone()));
         assert!(with.same_text(&note("a", "b", "c")) && !with.same_text(&note("a", "b", "d")));
+    }
+
+    /// 只看的、别人经链接共享来的：那边写来的筛过以后还剩什么（一次给完、一个字节一个字节地来，结果一样）
+    #[test]
+    fn a_sieve_for_sessions_we_only_watch() {
+        let sifted = |link: bool, data: &[u8]| {
+            let mut all = Vec::new();
+            for step in [data.len(), 1, 5] {
+                let (mut s, mut sieve, mut out) = (Scanner::default(), Sieve::new(link), Vec::new());
+                data.chunks(step).for_each(|c| s.feed(c, &mut |seg, bytes| sieve.take(seg, bytes, &mut out)));
+                all.push(String::from_utf8_lossy(&out).into_owned());
+            }
+            assert!(all.iter().all(|x| *x == all[0]), "{all:?}");
+            all.remove(0)
+        };
+        // 字、颜色、模式、链接两样都留着
+        let screen = "你好\x1b[1;32mok\x1b[0m\r\n\x1b[?1049h\x1b]8;;https://example.com\x07x\x1b]8;;\x07";
+        assert_eq!(sifted(true, screen.as_bytes()), screen);
+        assert_eq!(sifted(false, screen.as_bytes()), screen);
+        // 剪贴板（包括长到分几截来的）、查询、打断了的、UTF-8 写法的 C1：哪一种只看的都不要
+        let long = format!("\x1b]52;c;{}\x07", "QUJD".repeat(3000));
+        for bad in ["\x1b]52;c;QUJD\x07", &long, "\x1b[6n", "\x1b]11;?\x07", "\x1b[3\x18", "\u{9d}"] {
+            let data = format!("a{bad}b");
+            assert_eq!((sifted(true, data.as_bytes()), sifted(false, data.as_bytes())), ("ab".into(), "ab".into()), "{bad:?}");
+        }
+        // 通知、标题、改颜色、窗口操作、打印：陌生人的不要，别的只看的照常
+        for effect in ["\x1b]777;notify;t;b\x07", "\x1b]9;x\x07", "\x1b]0;t\x07", "\x1b]11;#fff\x07", "\x1b[8;5;5t", "\x1b[5i"] {
+            let data = format!("a{effect}b");
+            assert_eq!((sifted(true, data.as_bytes()), sifted(false, data.as_bytes())), ("ab".into(), data.clone()), "{effect:?}");
+        }
     }
 
     #[test]

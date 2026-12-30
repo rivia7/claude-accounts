@@ -668,19 +668,20 @@ fun CostScopePicker(options: List<CostScopeOption>, shown: CostScope, onPick: (C
 
 /** 按周还是按天看（账号页「折合金额」、折合金额页共用一个设置：AppState.costDays） */
 @Composable
-fun CostGranularityPicker(days: Boolean, onChange: (Boolean) -> Unit) = SegmentedChoice(listOf(false to "周", true to "日"), days, "按周还是按天", onChange)
+fun CostGranularityPicker(days: Boolean, onChange: (Boolean) -> Unit) = SegmentedChoice(listOf(false to "周", true to "日"), days, "按周还是按天", onChange = onChange)
 
 /** 一排分段按钮（「周」「日」，会话用量的「按时间」「按金额」，「用量」「评审导图」）：options 是值和按钮上的字，spoken 是读屏说的这一排管什么。
  *  各段一样宽、放得下最长的字：M3 照各段最窄能有多宽来分（中文最窄只有一个字，四个字的「评审导图」被裁掉），照字的固有宽度又多算了
  *  给勾选图标留的 26dp（两排按钮在一行里放不下）；所以量出最长的字，加上按钮两边各 12dp 和 2dp 的余量。
- *  这一排只有 32dp 高、字不折行：系统的字号最多跟到 1.2 倍，360dp 宽的手机上三段的（「Claude 墓碑」那一排）也放得下（iPhone 的分段按钮不跟字号） */
+ *  这一排只有 32dp 高、字不折行：系统的字号最多跟到 1.2 倍，360dp 宽的手机上三段的（「Claude 墓碑」那一排）也放得下（iPhone 的分段按钮不跟字号）。
+ *  modifier 带 fillMaxWidth 的铺满一整行、各段平分（「共享会话」最上面那一排） */
 @Composable
-fun <T> SegmentedChoice(options: List<Pair<T, String>>, selected: T, spoken: String, onChange: (T) -> Unit) {
+fun <T> SegmentedChoice(options: List<Pair<T, String>>, selected: T, spoken: String, modifier: Modifier = Modifier, onChange: (T) -> Unit) {
     val now = LocalDensity.current
     CompositionLocalProvider(LocalDensity provides Density(now.density, minOf(now.fontScale, 1.2f))) {
         val measurer = rememberTextMeasurer()
         val widest = with(LocalDensity.current) { options.maxOf { measurer.measure(it.second, Type.footnote, maxLines = 1, softWrap = false).size.width }.toDp() }
-        SingleChoiceSegmentedButtonRow(Modifier.height(32.dp).semantics { contentDescription = spoken }) {
+        SingleChoiceSegmentedButtonRow(modifier.height(32.dp).semantics { contentDescription = spoken }) {
             options.forEachIndexed { i, (v, t) ->
                 SegmentedButton(
                     selected = selected == v,

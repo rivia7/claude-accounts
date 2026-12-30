@@ -301,6 +301,23 @@ pub fn pair_plain(fp: &str, nonce: &[u8], name: &str) -> Vec<u8> {
     pad(obj! { "v" => 1, "fp" => fp, "n" => hex(nonce), "name" => name }.compact().into_bytes(), 256, b' ')
 }
 
+/// 共享的链接两头放的那一份（server/README.md「会话共享」）：比配对的多一项 `x`（只用这一次的 X25519 公钥），宿主的（role 是 "a"）再多一项
+/// `share`（`{"sid":会话编号,"ttl":秒}`）。more 是这两项，原样写进去（测试也拿它写不像样的）
+pub fn share_msg(keys: &Keys, rid: &str, role: &str, fp: &str, nonce: &[u8], name: &str, more: &Value) -> Value {
+    let mut doc = obj! { "v" => 1, "fp" => fp, "n" => hex(nonce), "name" => name };
+    for (k, v) in more.obj().iter() {
+        doc.as_obj_mut().expect("是对象").insert(k, v.clone());
+    }
+    seal(PAIR, keys, &[rid, role], &pad(doc.compact().into_bytes(), 256, b' '))
+}
+
+/// 共享的链接的密钥 P 和编号：照配对算出来的 p0（[`pair_secret`]）再掺进两把一次性密钥算出来的 z；xa、xb 是两头的公钥
+pub fn link_secret(p0: &[u8], z: &[u8], xa: &[u8], xb: &[u8]) -> ([u8; 32], String) {
+    let p = h(p0, &[b"cca-remote/v1/share-dh\0", z, xa, xb].concat());
+    let pid = hex(&h(&p, b"cca-remote/v1/pid"))[..32].to_string();
+    (p, pid)
+}
+
 /// 解开对方放的那一份；认证不过（不知道配对码的人放的）是 None
 pub fn pair_open(keys: &Keys, rid: &str, role: &str, blob: &Value) -> Option<Value> {
     unseal(PAIR, keys, &[rid, role], blob).map(|pt| loads(&pt))
@@ -586,6 +603,167 @@ impl Channel {
     }
 }
 
+// ---------------------------------------------------------------- 会话共享（server/README.md「会话共享」）
+
+/// 共享给 Team 里设备的会话，握手前两头各说的那一段：签名签的东西最前面写它
+pub const MEMBER: &str = "cca-remote/v1/member";
+
+/// 共享给 Team 里一台设备（指纹 fpm）的密钥，和它的编号：fph 是宿主那台设备的指纹，seed 是服务器转交的随机数（32 个十六进制字符）
+pub fn share_secret(salt: &str, seed: &str, fph: &str, fpm: &str) -> ([u8; 32], String) {
+    let k = h(salt.as_bytes(), b"cca-remote/v1/share");
+    let p = h(&k, &[&b"member\0"[..], &fromhex(seed), fph.as_bytes(), b"\0", fpm.as_bytes(), b"\0"].concat());
+    let pid = hex(&h(&p, b"cca-remote/v1/pid"))[..32].to_string();
+    (p, pid)
+}
+
+/// 两把临时密钥算出来的 z 掺进共享的密钥 p：接着的握手用它
+pub fn member_mix(p: &[u8], z: &[u8], xv: &[u8], xh: &[u8]) -> [u8; 32] {
+    h(p, &[&b"cca-remote/v1/member-dh\0"[..], z, xv, xh].concat())
+}
+
+/// 一台设备自己的私钥（ssh-keygen 生成的、没有口令的 Ed25519）：自己读文件、自己签名（不是 SSHSIG，就是 Ed25519 的 64 个字节）
+pub struct DeviceKey(ring::signature::Ed25519KeyPair);
+
+impl DeviceKey {
+    pub fn read(keyfile: impl AsRef<Path>) -> DeviceKey {
+        let text = crate::fsx::read_text(keyfile);
+        let body: String = text.lines().filter(|l| !l.starts_with("-----")).collect();
+        let raw = unb64(&body);
+        let mut at = b"openssh-key-v1\0".len();
+        assert_eq!(&raw[..at], b"openssh-key-v1\0", "不是 OpenSSH 的私钥文件");
+        let mut take = |n: usize| {
+            at += n;
+            raw[at - n..at].to_vec()
+        };
+        let len = |b: Vec<u8>| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
+        // 加密的算法、口令的做法、它的参数（没有口令：none、none、空的）；几把；公钥
+        for want in ["none", "none", ""] {
+            let n = len(take(4));
+            assert_eq!(take(n), want.as_bytes(), "私钥文件有口令");
+        }
+        assert_eq!(len(take(4)), 1);
+        let n = len(take(4));
+        take(n);
+        // 私钥那一段：两个一样的数、种类、公钥、种子(32) + 公钥(32)
+        take(4 + 8);
+        for _ in 0..2 {
+            let n = len(take(4));
+            take(n);
+        }
+        assert_eq!(len(take(4)), 64);
+        let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(&take(32));
+        DeviceKey(pair.unwrap_or_else(|e| panic!("读不出 Ed25519 的私钥：{e}")))
+    }
+
+    pub fn sign(&self, data: &[u8]) -> Vec<u8> {
+        self.0.sign(data).as_ref().to_vec()
+    }
+}
+
+/// 一次共享、一个会话、两台设备（宿主 fph、接入方 fpm）：握手前那一段签的是它们
+#[derive(Clone)]
+pub struct Shared {
+    pub pid: String,
+    pub sid: String,
+    pub fph: String,
+    pub fpm: String,
+}
+
+impl Shared {
+    /// 签的那一串：role 是 "viewer"（xs 是 xv）、"host"（xs 是 xv、xh）
+    pub fn signed(&self, role: &str, xs: &[&[u8]]) -> Vec<u8> {
+        let ids = [&fromhex(&self.pid)[..], &fromhex(&self.sid)].concat();
+        let who = [self.fph.as_bytes(), b"\0", self.fpm.as_bytes(), b"\0"].concat();
+        [MEMBER.as_bytes(), b"\0", role.as_bytes(), b"\0", &[Channel::VER], &ids, &who, &xs.concat()].concat()
+    }
+
+    /// 接入方 → 宿主的那一段（116 字节）：拿 key 签名，xv 是临时公钥
+    pub fn knock(&self, key: &DeviceKey, xv: &[u8]) -> Vec<u8> {
+        [b"CR\x04", &[Channel::VER][..], &fromhex(&self.pid), xv, &key.sign(&self.signed("viewer", &[xv]))].concat()
+    }
+
+    /// 宿主回的那一段（100 字节）：是不是 host（公钥那一行，服务器说的）那台设备说的。是的话给出它的临时公钥 xh
+    pub fn answered(&self, answer: &[u8], host: &str, xv: &[u8]) -> Option<Vec<u8>> {
+        if answer.len() != 100 || answer[..4] != [b'C', b'R', 5, Channel::VER] {
+            return None;
+        }
+        let (xh, sig) = answer[4..].split_at(32);
+        let blob = pub_blob(host);
+        let key = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &blob[blob.len() - 32..]);
+        key.verify(&self.signed("host", &[xv, xh]), sig).ok()?;
+        Some(xh.to_vec())
+    }
+}
+
+/// 只用一次的 X25519 密钥
+pub struct Once {
+    private: ring::agreement::EphemeralPrivateKey,
+    pub public: Vec<u8>,
+}
+
+impl Once {
+    pub fn new() -> Once {
+        use ring::agreement::{EphemeralPrivateKey, X25519};
+        let made = EphemeralPrivateKey::generate(&X25519, &ring::rand::SystemRandom::new());
+        let private = made.unwrap_or_else(|e| panic!("造不出 X25519 的密钥：{e}"));
+        let public = private.compute_public_key().unwrap_or_else(|e| panic!("算不出 X25519 的公钥：{e}")).as_ref().to_vec();
+        Once { private, public }
+    }
+
+    /// 和对面的公钥算出来的 z
+    pub fn agree(self, theirs: &[u8]) -> Vec<u8> {
+        let theirs = ring::agreement::UnparsedPublicKey::new(&ring::agreement::X25519, theirs);
+        ring::agreement::agree_ephemeral(self.private, &theirs, |z| z.to_vec()).unwrap_or_else(|e| panic!("对面的公钥不对：{e}"))
+    }
+}
+
+/// 共享的链接（`cca-remote://share?…`）里的几样：服务器的地址、证书指纹、入口（`主机:端口`）、配对码、机器和 Team 的名字
+pub struct ShareLink {
+    pub url: String,
+    pub pins: Vec<String>,
+    pub alt: Vec<String>,
+    pub code: String,
+    pub machine: String,
+    pub team: String,
+}
+
+/// 读一个共享的链接；不是的话 None
+pub fn share_link(text: &str) -> Option<ShareLink> {
+    let query = text.strip_prefix("cca-remote://share?")?;
+    let value = |v: &str| {
+        let (mut out, mut rest) = (Vec::new(), v.as_bytes());
+        while let Some((b, tail)) = rest.split_first() {
+            if *b == b'%' {
+                let two = std::str::from_utf8(tail.get(..2)?).ok()?;
+                out.push(u8::from_str_radix(two, 16).ok()?);
+                rest = &tail[2..];
+            } else {
+                out.push(*b);
+                rest = tail;
+            }
+        }
+        String::from_utf8(out).ok()
+    };
+    let mut got: Vec<(&str, String)> = Vec::new();
+    for part in query.split('&') {
+        let (k, v) = part.split_once('=')?;
+        got.push((k, value(v)?));
+    }
+    let all = |k: &str| got.iter().filter(|(x, _)| *x == k).map(|(_, v)| v.clone()).collect::<Vec<String>>();
+    let one = |k: &str| all(k).into_iter().next();
+    if one("v")? != "1" {
+        return None;
+    }
+    Some(ShareLink {
+        url: one("u")?,
+        pins: all("p"),
+        alt: one("a").map(|v| v.split(',').map(str::to_string).collect()).unwrap_or_default(),
+        code: one("c")?,
+        machine: one("n").unwrap_or_default(),
+        team: one("t").unwrap_or_default(),
+    })
+}
+
 /// 连数据端口时说的那一行（role：host / view / listen 用票据的编号和密钥，join 用令牌和控制连接那张票据的密钥），和该回的那一行
 pub fn relay_line(role: &str, ident: &str, key: &[u8]) -> (Vec<u8>, Vec<u8>) {
     relay_line_with(role, ident, key, &token_hex(8))
@@ -827,7 +1005,7 @@ pub fn post_body(extra: &Value, op: &str, key_fp: &str, ts: f64, nonce: &str) ->
 }
 
 /// 用 keyfile（设备在 Team 里的密钥，或者管理员的根密钥）签名，向 127.0.0.1:port 的测试服务器发 op 请求（extra 是 put / get 这些）；
-/// 限流（429）时等 2 秒再试，一共试 6 次。回 (状态码, JSON)；空的回应当成 `{}`。服务器的证书不验（测试证书是现造的自签证书）。
+/// 限流（429 `rate`）时等 2 秒再试，一共试 6 次；别的 429（`busy`、`shares` 这些）是回答，不再试。回 (状态码, JSON)；空的回应当成 `{}`。服务器的证书不验（测试证书是现造的自签证书）。
 /// 连不上、签不了名、回的不是 JSON 是 Err
 pub fn try_post(keyfile: impl AsRef<Path>, port: u16, op: &str, extra: &Value) -> io::Result<(u16, Value)> {
     // 每台设备每 2 秒一个请求，攒得下 30 个
@@ -855,7 +1033,7 @@ fn post_retrying(keyfile: &Path, port: u16, op: &str, extra: &Value, pause: Dura
             io::Error::new(io::ErrorKind::InvalidData, format!("{op}：服务器回的（{}）不是 JSON：{e}", reply.status))
         })?;
         tries += 1;
-        if reply.status != 429 || tries == 6 {
+        if reply.status != 429 || j.get("error").and_then(Value::as_str) != Some("rate") || tries == 6 {
             return Ok((reply.status, j));
         }
         std::thread::sleep(pause);

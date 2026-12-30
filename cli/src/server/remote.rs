@@ -3,6 +3,7 @@
 //! - edges（remote.json，移除设备、180 天没用过才删）：`{配对编号: {"a", "b", "at", "used"}}`，服务器只知道是哪两台设备配了对
 //! - guests（也在 remote.json 里）：访客（手机：iOS、Android 上的 cca App，网页端，不在名单里）的公钥，登记了推送的还有它的推送令牌
 //!   （`push`：`{"token", "env", "at"}`，push.rs；直推的是 `{"env": "direct", "at"}`）
+//! - shares（也在 remote.json 里，级别 6 起，有才写）：会话共享，一个会话给另一台设备看，到期就没有（share.rs）
 //! - 只在内存里的：slots（正在进行的配对）、tickets（进数据端口的票据）、sessions（开着的会话）、status（宿主放上来的账号的状态，
 //!   status_put）、later（到点再推的通知：额度恢复的那一刻）、boxes（直推的手机的信箱：还没回执的通知）。重启就没了：宿主下次放上来
 //!   （它隔一会儿就放一次）；信箱里还没送到的通知也就丢了
@@ -14,7 +15,7 @@
 //! 写出去的 remote.json 要和 Python 写的逐字节一样（两种服务器可以换着跑同一个目录）。Python 把读进来的字典原样留着、原样写回去，
 //! 所以这里各项的先后（`OMap`、`Edge::fields`）、数字原来是整数还是小数（`Num`）、不认识的键（`Val::Json`）都记着。
 //!
-//! 分在几个文件里：这里是记着的东西、读和存、名单变了怎么清、访客的公钥、票据；ops.rs 是各个 op（`handle_op`）。
+//! 分在几个文件里：这里是记着的东西、读和存、名单变了怎么清、访客的公钥、票据；ops.rs 是各个 op（`handle_op`），share.rs 是会话共享的。
 //! 数据端口那条线程（relay.rs）经 `Shared` 看会话、用票据：它用得着的几项是 `pub(super)` 的。
 //!
 //! 和 Python 不一样的两处（都只在手改坏了的 remote.json 上碰得到）：一个配对的 at、used 不是数字（是字符串、列表……）时，Python 每个
@@ -25,6 +26,7 @@ mod ops;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 mod replay;
+mod share;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 mod tests;
@@ -283,6 +285,8 @@ struct Slot {
     guest: bool,
     /// 输入配对码的是访客时它的公钥那一行（配成了才记进 guests）
     gkey: Option<String>,
+    /// 共享链接的（pair_open 的 share）：哪个会话、多久（秒）。配成了记成一个共享，不是配对
+    share: Option<(String, i64)>,
 }
 
 impl Slot {
@@ -354,8 +358,20 @@ pub(super) struct Session {
     pub(super) heard: f64,
     /// 正接着几处
     pub(super) viewers: usize,
+    /// 其中会话共享给的：一处一个编号（同一个共享接着两处就有两个）
+    pub(super) lent: Vec<String>,
     /// 什么时候开的（服务器的时间）
     pub(super) since: f64,
+}
+
+impl Session {
+    /// 不能再接一处了：配对过的一起算（`Limits::viewers`），共享给的一个共享算一份（`Limits::viewers_share`），两样互不相干
+    fn full(&self, pid: &str, shared: bool, lim: &Limits) -> bool {
+        if shared {
+            return self.lent.iter().filter(|p| **p == *pid).count() >= lim.viewers_share;
+        }
+        self.viewers.saturating_sub(self.lent.len()) >= lim.viewers
+    }
 }
 
 /// 宿主放上来的账号的状态（status_put）：封给这个配对的密文，这里解不开
@@ -420,7 +436,9 @@ pub struct Remote {
     v: Val,
     edges: OMap<Edge>,
     guests: OMap<Guest>,
-    /// remote.json 里别的不认识的键，照先后（写回去时排在 v、edges、guests 后面）
+    /// 会话共享（share.rs）
+    shares: OMap<share::Share>,
+    /// remote.json 里别的不认识的键，照先后（写回去时排在 v、edges、guests、shares 后面）
     extra: Vec<(String, Val)>,
     /// 正在进行的配对：rid → 配对
     slots: HashMap<String, Slot>,
@@ -529,6 +547,7 @@ impl Remote {
             v: Val::Num(Num::Int(API)),
             edges: OMap::new(),
             guests: OMap::new(),
+            shares: OMap::new(),
             extra: Vec::new(),
             slots: HashMap::new(),
             serial: 0,
@@ -569,6 +588,11 @@ impl Remote {
                     r.guests = g.as_dict().map_or_else(OMap::new, |g| OMap::from_dict(&g, known));
                 }
                 ("edges", _) => {} // load_doc 查过是字典
+                // 样子不对的那几项不要；整个不是字典的当没有
+                ("shares", s) => {
+                    let known = |pid: &str, x: &V| share::Share::loaded(&x.as_dict()?).filter(|_| wire::aid_re().matches(pid));
+                    r.shares = s.as_dict().map_or_else(OMap::new, |s| OMap::from_dict(&s, known));
+                }
                 _ => r.extra.push((k.to_string(), Val::of(&v))),
             }
         }
@@ -785,7 +809,7 @@ impl Remote {
         self.web.as_deref().filter(|w| !w.is_empty())
     }
 
-    /// 存 remote.json（Py:1019-1020）：v、edges、guests，然后是别的不认识的键
+    /// 存 remote.json（Py:1019-1020）：v、edges、guests、shares（有才写），然后是别的不认识的键
     fn save(&self) -> R<()> {
         let doc = Dict::new();
         doc.set("v", self.v.v());
@@ -800,16 +824,20 @@ impl Remote {
                 V::Dict(d)
             }),
         );
+        if !self.shares.is_empty() {
+            doc.set("shares", self.shares.to_v(share::Share::to_v));
+        }
         for (k, v) in &self.extra {
             doc.set(k.as_str(), v.v());
         }
         save_doc(&self.path, &V::Dict(doc))
     }
 
-    /// 一个配对都不剩的访客不留（它的票据也作废）（Py:985-995）
+    /// 一个配对、一个共享都不剩的访客不留（它的票据也作废）（Py:985-995）
     fn prune_guests(&mut self) {
-        let edges = &self.edges;
-        let gone: Vec<String> = self.guests.keys().filter(|fp| !edges.values().any(|e| e.has(fp))).map(str::to_string).collect();
+        let (edges, shares) = (&self.edges, &self.shares);
+        let used = |fp: &str| edges.values().any(|e| e.has(fp)) || shares.values().any(|s| s.has(fp));
+        let gone: Vec<String> = self.guests.keys().filter(|fp| !used(fp)).map(str::to_string).collect();
         for fp in &gone {
             self.guests.remove(fp);
             self.boxes.remove(fp);
@@ -851,12 +879,17 @@ impl Remote {
         Some(if e.a == fp { e.b.as_str() } else { e.a.as_str() })
     }
 
-    /// 还有没有这个配对（数据端口那边看：配对没了，正接着的断开）
+    /// 还有没有这个配对、共享（数据端口那边看：没了，正接着的断开）
     pub(super) fn has_edge(&self, pid: &str) -> bool {
-        self.edges.contains(pid)
+        self.edges.contains(pid) || self.shares.contains(pid)
     }
 
-    /// 名单变了（管理员登记、移除了设备，设备退出了）：不在名单里的设备的配对、票据、会话都删掉（它的控制连接由数据端口那边发现会话
+    /// 这个访客配过对（只有共享的不算：登记推送、收通知的只给配过对的手机）
+    fn paired_guest(&self, fp: &str) -> bool {
+        self.guests.contains(fp) && self.edges.values().any(|e| e.has(fp))
+    }
+
+    /// 名单变了（管理员登记、移除了设备，设备退出了）：不在名单里的设备的配对、共享、票据、会话都删掉（它的控制连接由数据端口那边发现会话
     /// 没了时断开）；访客不在名单里，领它进来的设备没了，它的配对跟着没有，它也就删掉了（Py:1030-1042）。有删掉的配对要存，存不了是 Err。
     /// now 现在用不着（Python 的这一个不看时间）
     pub fn keep_only(&mut self, fps: &[String], now: f64) -> R<()> {
@@ -865,27 +898,37 @@ impl Remote {
         let guests = &self.guests;
         let ok = |fp: &str| listed(fp) || guests.contains(fp);
         let gone: Vec<String> = self.edges.iter().filter(|(_, e)| !ok(&e.a) || !ok(&e.b)).map(|(p, _)| p.to_string()).collect();
+        // 共享出来的那一头总是名单里的设备
+        let cut: Vec<String> = self.shares.iter().filter(|(_, s)| !listed(&s.a) || !ok(&s.b)).map(|(p, _)| p.to_string()).collect();
         for p in &gone {
             self.drop_edge(p);
+        }
+        for p in &cut {
+            self.drop_share(p);
         }
         let guests = &self.guests;
         self.tickets.retain(|_, k| listed(&k.fp) || guests.contains(&k.fp));
         self.sessions.retain(|_, x| listed(&x.fp));
-        if !gone.is_empty() {
+        if !gone.is_empty() || !cut.is_empty() {
             self.save()?;
         }
         Ok(())
     }
 
-    /// 删一个配对：各个会话不再给它看，访客一个配对都不剩的也删掉（Py:1044-1051）
-    fn drop_edge(&mut self, pid: &str) {
-        self.edges.remove(pid);
+    /// 各个会话不再给这个配对（共享）看
+    fn unlist(&mut self, pid: &str) {
         for x in self.sessions.values_mut() {
             if x.pids.iter().any(|p| p == pid) {
                 x.pids.retain(|p| p != pid);
                 x.blobs.remove(pid);
             }
         }
+    }
+
+    /// 删一个配对：各个会话不再给它看，访客一个配对都不剩的也删掉（Py:1044-1051）
+    fn drop_edge(&mut self, pid: &str) {
+        self.edges.remove(pid);
+        self.unlist(pid);
         self.status.retain(|(p, _), _| p != pid);
         self.later.retain(|l| l.pid != pid);
         self.later_done.retain(|(p, _), _| p != pid);
@@ -913,6 +956,7 @@ impl Remote {
         }
         self.tickets.retain(|_, k| k.exp >= now);
         self.status.retain(|_, s| now - s.at < STATUS_TTL as f64);
+        self.expire(now);
         let old: Vec<String> =
             self.edges.iter().filter(|(_, e)| e.last() < now - EDGE_IDLE as f64).map(|(p, _)| p.to_string()).collect();
         for p in &old {
@@ -959,6 +1003,27 @@ impl Remote {
         }
         self.tickets.remove(tid)
     }
+
+    /// 接入方和宿主对接上了：会话 sid 多接着一处，是共享给的记着是哪一个
+    pub(super) fn seated(&mut self, sid: &str, pid: &str) {
+        let shared = self.shares.contains(pid);
+        if let Some(x) = self.sessions.get_mut(sid) {
+            x.viewers = x.viewers.saturating_add(1);
+            if shared {
+                x.lent.push(pid.to_string());
+            }
+        }
+    }
+
+    /// 对接着的一处断了（共享可能已经没了：照接上时记着的）
+    pub(super) fn unseated(&mut self, sid: &str, pid: &str) {
+        if let Some(x) = self.sessions.get_mut(sid) {
+            x.viewers = x.viewers.saturating_sub(1);
+            if let Some(i) = x.lent.iter().position(|p| *p == pid) {
+                x.lent.swap_remove(i);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -968,7 +1033,17 @@ impl Remote {
         let pids = pids.iter().map(|p| p.to_string()).collect();
         self.sessions.insert(
             sid,
-            Session { fp: fp.to_string(), pids, blobs: OMap::new(), conn: Some(0), lost: None, heard: since, viewers: 0, since },
+            Session {
+                fp: fp.to_string(),
+                pids,
+                blobs: OMap::new(),
+                conn: Some(0),
+                lost: None,
+                heard: since,
+                viewers: 0,
+                lent: Vec::new(),
+                since,
+            },
         );
     }
 
@@ -1001,19 +1076,47 @@ impl Remote {
 
 /// 一个中转的请求（op 是 RELAY_OPS 里的；不认识的回 404 not_found）：状态码和回的内容（Py:1090-1230）。签名、时间、nonce 由处理请求的
 /// 那一头验过了才到这里。fp：发请求的设备的指纹；j：请求的内容；now：服务器的时间；gkey：发请求的是访客（不在名单里）时，验它签名
-/// 用的公钥那一行（`guest_key` 给的），名单里的设备是 None；name_of：名单里这台设备的名字（没有是 None；拿着 Remote 的锁调它）。
+/// 用的公钥那一行（`guest_key` 给的），名单里的设备是 None；who：设备的名单（名字、公钥；拿着 Remote 的锁调它）。
 /// 要等的只有 pair_get（最多 PAIR_WAIT 秒，等的时候不占着锁）。Err：状态文件存不了、取不到随机数——Python 那边是没人接的异常，
 /// 这个请求不回就断开
-pub fn handle_op(
-    sh: &Shared,
-    op: &str,
-    fp: &str,
-    j: &V,
-    now: f64,
-    gkey: Option<&str>,
-    name_of: &dyn Fn(&str) -> Option<String>,
-) -> R<(u16, V)> {
-    ops::handle(sh, op, fp, j, now, gkey, name_of)
+pub fn handle_op(sh: &Shared, op: &str, fp: &str, j: &V, now: f64, gkey: Option<&str>, who: &dyn Roster) -> R<(u16, V)> {
+    ops::handle(sh, op, fp, j, now, gkey, who)
+}
+
+/// 设备的名单（Store 里的）：中转要回头问的那几样。拿着 Remote 的锁调它（锁的先后见文件开头）
+pub trait Roster {
+    /// 名单里这台设备的名字；不在名单里是 None
+    fn name(&self, fp: &str) -> Option<String>;
+    /// 它的公钥那一行
+    fn key(&self, fp: &str) -> Option<String>;
+    /// 名单里的各台设备
+    fn members(&self, now: f64) -> Vec<Member>;
+}
+
+/// 名单里的一台设备（share_members 的一行）
+pub struct Member {
+    pub fp: String,
+    /// 公钥那一行
+    pub key: String,
+    pub name: String,
+    /// 多少秒没动静了；没记着是 None
+    pub age: Option<i64>,
+}
+
+/// 只问名字的那些用例给一个函数就行
+#[cfg(test)]
+impl<F: Fn(&str) -> Option<String>> Roster for F {
+    fn name(&self, fp: &str) -> Option<String> {
+        self(fp)
+    }
+
+    fn key(&self, _: &str) -> Option<String> {
+        None
+    }
+
+    fn members(&self, _: f64) -> Vec<Member> {
+        Vec::new()
+    }
 }
 
 /// `os.urandom(n)`。取不到（系统的随机源用不了）是 Err：Python 那边是没人接的 OSError，这个请求不回就断开

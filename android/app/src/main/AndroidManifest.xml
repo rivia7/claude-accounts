@@ -42,12 +42,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- 配对链接（cca-remote://pair?…，系统相机扫的、在别处点的）：打开后先问一句再配 -->
+            <!-- 配对链接、别人共享一个会话的链接（cca-remote://pair?…、cca-remote://share?…，系统相机扫的、在别处点的）：打开后先问一句再配、再打开 -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="cca-remote" android:host="pair" />
+                <data android:scheme="cca-remote" android:host="share" />
             </intent-filter>
         </activity>
 

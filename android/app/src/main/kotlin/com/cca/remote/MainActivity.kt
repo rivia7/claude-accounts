@@ -33,7 +33,7 @@ import com.cca.remote.ui.Routes
 import com.cca.remote.ui.isWide
 
 /**
- * 只有这一个 Activity：界面都在 Compose 里（ui/Root.kt）。经链接（cca-remote://pair?…）打开时交给 AppModel.open：先问一句再配；
+ * 只有这一个 Activity：界面都在 Compose 里（ui/Root.kt）。经链接（配对的 cca-remote://pair?…、别人共享会话的 cca-remote://share?…）打开时交给 AppModel.open：先问一句再配、再打开；
  * 点了通知（SystemNotes）回到那个会话的终端。singleTask：已经开着时再点链接、通知，送到这一个（onNewIntent），不另开一个。
  * 转屏、改窗口大小不重建（清单的 configChanges）：照窗口设平板分栏（AppState.wide）。接着键盘时的快捷键（KeyCommand）在这里先看
  */

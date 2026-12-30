@@ -40,9 +40,9 @@ paths:
   `kit/relay.rs` 的 `Reader`（`<PAST 列 行>`）↔ CcaRemoteKit 的 `Frame.sized`、`Frame.past`、`pastPart`、`Attachment.onPast` ↔ iOS `TerminalSession` 的 `pending`、
   `SizedTerminalView.past` ↔ Android `TerminalSession` 的 `pending`、`TermView` 的 `sinkFn` 和页面的 `P`（排进 xterm.js 的写队列：`tests/android_term.mjs`）；回滚的行数：iOS、Android（`term.js`）5000 ↔ Mac 10000 ↔ docs/dev/remote.md
 - 局域网直连的说明：`far.rs` 的 `dir_doc` 写的 `lan`、`lan_of` 读、`lan::MAX_ADDRS`（4）↔ server/README.md「会话的说明」↔ CcaRemoteKit 的 `SessionInfo.lan`、`lanMax`、
-  `dirOpen` ↔ `tests/kit/phone.rs` 的 `dir` 里的 `lan`（和 `far.rs` 测试的同一份）↔ KitTests；地址变了再报说明的间隔 `ALIAS_GAP`
+  `dirOpen` ↔ `tests/kit/phone.rs` 的 `dir` 里的 `lan`（和 `far.rs` 测试的同一份）↔ KitTests；地址变了再报说明的间隔 `ALIAS_GAP`；会话共享的没有这一项、不直接连（`share.md`）
 - 直接连的那一段：没有开场白；宿主先读完 hello（`lan.rs` 的 `read_hello`：`crypto::HELLO_LEN`、开头 `CR 01 VER`、`HELLO_WAIT`、`PENDING_MAX`），认得配对、有名额才分子进程
-  （`link.rs` 的 `Link::direct`、`room_direct`，另算的名额 `DIRECT_PER_10S`、`YOUNG_FOR` ↔ 握手的总时限 `relay::HOST_WAIT` ↔ `lan_direct` 里握手说不完的那一段；
+  （`link.rs` 的 `Link::direct`、`room`，另算的名额 `DIRECT_PER_10S`、`YOUNG_FOR` ↔ 握手的总时限 `relay::HOST_WAIT` ↔ `lan_direct` 里握手说不完的那一段；
   分子进程时关掉的 fd：`closing`）↔ `relay.rs` 的 `handshake_host_from`、`handshake_viewer_in` ↔ server/README.md「局域网直连」↔
   `kit/relay.rs` 的 `SpecPeer::attach_direct` ↔ CcaRemoteKit `Link` 的 `Route.direct`、`Lan.dial`（握完手以前关掉的不交出去：`Gate`）
 - 接入以前要有地址：手机列会话时记下的 `RemoteClient` 的 `lans`（启动器记一个空的），还没列到的先只列那一台（`learn`：列到了没有它说 `no_session` ↔

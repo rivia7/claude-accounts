@@ -1,7 +1,7 @@
 import CcaRemoteKit
 import SwiftUI
 
-/// 最外面一层：没配对过时是欢迎页；配对过是底下五页，和 Mac App 侧栏的先后、叫法一样：总览（各台电脑上的账号，一个一张卡片）、
+/// 最外面一层：没配对过时是欢迎页（只有别人共享来的会话时只有「远程会话」那一页，没有底下那一排）；配对过是底下五页，和 Mac App 侧栏的先后、叫法一样：总览（各台电脑上的账号，一个一张卡片）、
 /// 用量统计、折合金额、远程会话（可以接入的会话）、共享与同步（电脑所在的 Team）。前三页点一个账号推进它的那一页，折合金额页上还点得进
 /// 「会话用量」（Mac App 侧栏里「折合金额」下面那一页：底下只有五个位置），总览那台电脑名字下面的「账号风控」点得进它的那一页（Mac App 侧栏的「账号风控」），
 /// 共享与同步页上那台电脑的「所有账号的浏览器」点得进它上面所有账号的浏览器（Mac App「共享与同步」页的「浏览器」）；
@@ -25,11 +25,13 @@ struct RootView: View {
     var body: some View {
         @Bindable var model = model
         Group {
-            if model.peers.isEmpty {
+            if !model.started {
                 NavigationStack {
                     WelcomeView()
                 }
                 .toastOverlay()
+            } else if model.sharedOnly {
+                sessions
             } else {
                 TabView(selection: $model.tab) {
                     Tab("总览", systemImage: "square.grid.2x2", value: AppTab.overview) {
@@ -61,18 +63,7 @@ struct RootView: View {
                         .tabPage(.cost)
                     }
                     Tab("远程会话", systemImage: "terminal", value: AppTab.sessions) {
-                        Group {
-                            if wide {
-                                SessionsSplit()
-                            } else {
-                                NavigationStack {
-                                    SessionsView()
-                                        .modifier(TerminalDestination(tab: .sessions))
-                                        .demoSubtitle()
-                                }
-                            }
-                        }
-                        .tabPage(.sessions)
+                        sessions
                     }
                     // 角标照 Mac App 侧栏那几行右边的标签：共享与同步「Team 要处理」（这里是几台电脑）。标签栏的角标只有数字、只有一种颜色
                     // （Mac 上是橙的）。远程会话不放（Mac 侧栏那一行的「已接入 N 个」）：手机上离开终端就断开，不看着的时候一个都不接着；
@@ -93,6 +84,8 @@ struct RootView: View {
                 .tabBarMinimizeBehavior(.onScrollDown)
             }
         }
+        // 只有共享来的会话时只有「远程会话」那一页：终端推进那一页的导航里
+        .onChange(of: model.sharedOnly, initial: true) { _, only in if only { model.tab = .sessions } }
         .onChange(of: wide, initial: true) { _, w in model.wide = w }
         .onAppear { model.updatePolling() }
         // 配对、设置、新建会话：点工具栏上的、欢迎页的、会话列表里的按钮弹出来的，从那个按钮放大出来（SheetSource）；别处打开的照默认的滑上来
@@ -117,6 +110,10 @@ struct RootView: View {
         }
         .sheet(item: $model.routeFor) { page in
             SwarmRouteSheet(page: page)
+        }
+        // 会话共享（ShareViews.swift）
+        .sheet(item: $model.shareFor) { page in
+            ShareSheet(page: page)
         }
         // 远程管理时电脑上的 cca 要先问的（重置额度、一起恢复默认别名要改的那张单子）：照它问的那几句问，点了同意才做
         .alert(model.manageAsk?.title ?? "", isPresented: Binding(get: { model.manageAsk != nil }, set: { if !$0 { model.manageAsk = nil } }),
@@ -173,6 +170,22 @@ struct RootView: View {
         .environment(\.sheetZoom, zoom)
     }
 
+    /// 「远程会话」那一页：iPad 横着够宽时左边列表、右边几个终端
+    private var sessions: some View {
+        Group {
+            if wide {
+                SessionsSplit()
+            } else {
+                NavigationStack {
+                    SessionsView()
+                        .modifier(TerminalDestination(tab: .sessions))
+                        .demoSubtitle()
+                }
+            }
+        }
+        .tabPage(.sessions)
+    }
+
     /// 这一页（sheet）是从哪个按钮弹出来的；记着的是别的页的不算
     private func source(_ sheet: SheetSource.Sheet) -> SheetSource? {
         model.sheetSource?.sheet == sheet ? model.sheetSource : nil
@@ -187,7 +200,7 @@ struct RootView: View {
     private var guideReady: Bool {
         !model.peers.isEmpty && model.pairing == nil && !model.showSettings && model.launchFor == nil && model.reorderFor == nil
             && model.browserPickFor == nil && model.aliasResetAsk == nil && model.launchRiskAsk == nil && model.boardFor == nil && model.routeFor == nil
-            && !model.viewingTerminal
+            && model.shareFor == nil && !model.viewingTerminal
     }
 }
 
@@ -258,6 +271,9 @@ struct WelcomeView: View {
                     .zoomSource(.pairing(nil), in: zoom)
                     .padding(.top, 4)
                 }
+                Text(Texts.sharedScanHint)
+                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                 if model.isDemo {
                     Text("演示模式").font(.footnote).foregroundStyle(.secondary)
                 } else {

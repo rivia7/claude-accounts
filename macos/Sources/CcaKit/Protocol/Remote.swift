@@ -136,9 +136,17 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
     /// 并行评审（9.1 的 `review`，4.1.6 起，这台 Mac 能操作的才有）：等着定交不交的意见（Codex、Antigravity 的会话）、谁在评（三种工具的会话）；
     /// 没开评审、旧版 cca 给的是 nil
     var review: RemoteReview?
+    /// 能从这里共享出去（9.1 的 `can_share`，PROTOCOL 9.7，要 `hello.remote_share`）：只有这台 Mac 上的、宿主是新的、走得了中转的会话。别的机器上的、
+    /// 旧版 cca 给的是 false
+    var canShare: Bool
+    /// 现在共享给了谁（9.1 的 `shares`）：只有这台 Mac 上的会话有，别的、旧版 cca 给的是空的
+    var shares: [RemoteShare]
+    /// 别人共享给这台 Mac 的（9.1 的 `shared`）：怎么来的、到什么时候；`peer` 这时是共享的编号，`machine` 是共享它的那台机器。
+    /// 自己的、配对过的机器上的、旧版 cca 给的是 nil
+    var shared: RemoteShared?
 
     enum CodingKeys: String, CodingKey {
-        case id, short, peer, machine, tool, name, cwd, viewers, state, access, team, usd, topic, alias, swarm, turn, review
+        case id, short, peer, machine, tool, name, cwd, viewers, state, access, team, usd, topic, alias, swarm, turn, review, shares, shared
         case place = "where"
         case sinceEpoch = "since_epoch"
         case localTerminal = "local_terminal"
@@ -146,6 +154,7 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
         case canRename = "can_rename"
         case canImage = "can_image"
         case canEnd = "can_end"
+        case canShare = "can_share"
     }
 
     init(from decoder: Decoder) throws {
@@ -167,7 +176,10 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
         localTerminal = c.bool(.localTerminal)
         // 缺了、类型不对的往保守的方向取：不算接得上、只看（cca 一直都给这两项）
         state = c.lossy(RemoteSessionState.self, .state) ?? RemoteSessionState(rawValue: "")
-        access = c.lossy(RemoteAccess.self, .access) ?? .view
+        let shared = place == .local ? nil : c.lossy(RemoteShared.self, .shared)
+        self.shared = shared
+        // 经链接共享来的（Team 外面的）只能看：对方的宿主守着，cca 也只会给 view；再守一道
+        access = shared.map { $0.kind != .team } == true ? .view : c.lossy(RemoteAccess.self, .access) ?? .view
         team = c.string(.team).flatMap { $0.isEmpty ? nil : $0 }
         usd = c.double(.usd).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
         topic = nonEmpty(c.string(.topic).map { Texts.plainLine($0, max: 80) })
@@ -180,6 +192,9 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
         turn = swarm?.isLead == false ? c.lossy(RemoteTurn.self, .turn) : nil
         // 只看的会话定不了（cca 本来就不给；再守一道）
         review = access == .control ? c.lossy(RemoteReview.self, .review) : nil
+        // 只有这台 Mac 上的会话从这里共享得出去
+        canShare = c.bool(.canShare) == true && place == .local
+        shares = place == .local ? c.lossyArray(RemoteShare.self, .shares) ?? [] : []
     }
 
     /// 别名最多几个字（cca 的 `ALIAS_MAX`）

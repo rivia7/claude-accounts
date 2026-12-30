@@ -176,6 +176,7 @@ object Texts {
             "no_key" -> "手机上缺少这个配对的密钥，请重新配对"
             "rate", "busy" -> "服务器繁忙"
             "clock" -> "手机时间与服务器相差太多"
+            "old_server" -> "对方的服务器版本太旧，看不了共享的会话"
             // Android 才有的（Store.kt）：密钥库出错、App 自己的目录写不了
             "keystore" -> "无法使用系统的密钥库，请重启手机后再试"
             "store" -> "无法保存配对信息，存储空间可能已满"
@@ -184,8 +185,10 @@ object Texts {
 
     // ---- 配对
 
-    fun pairFailure(code: String): String =
-        when (code) {
+    /** 配对没成：RemoteFailure 的 code → 一句话。share：打开的是别人共享会话的链接 */
+    fun pairFailure(code: String, share: Boolean = false): String {
+        if (share) return openShareFailure(code)
+        return when (code) {
             "pin" -> "服务器证书与二维码不符，可能连到了其他服务器。请换个网络重新扫码；如果仍然不行，请联系服务器的管理员。"
             "unreachable" -> "无法连接服务器。请检查网络后重新扫码。"
             "no_pairing" -> "二维码已使用或已过期。请在电脑上重新点「和手机配对…」，扫描新的二维码。"
@@ -202,9 +205,28 @@ object Texts {
             "store" -> "无法保存配对信息（存储空间可能已满）。请清理空间后重新扫码。"
             else -> "配对失败（$code），请重新扫码。"
         }
+    }
 
-    const val notPairLink = "这不是 cca 的配对链接。请在电脑上点「和手机配对…」，然后用本 App 扫描二维码。"
-    const val notPairCode = "这不是 cca 的配对二维码。请在电脑上点「和手机配对…」，扫描显示的二维码。"
+    /** 共享的链接没能打开：一个链接只能用一次，失败了大多要请对方再给一个 */
+    private fun openShareFailure(code: String): String =
+        when (code) {
+            "pin" -> "服务器证书与链接里的不符，可能连到了其他服务器。请换个网络再试；如果仍然不行，请让对方联系服务器的管理员。"
+            "unreachable" -> "无法连接服务器。请检查网络后重新扫码。"
+            "no_pairing" -> "链接已使用或已过期（10 分钟内有效，只能一台设备打开）。请让对方再给一个。"
+            "no_answer" -> "对方的电脑无响应。请让对方再给一个链接。"
+            "bad_peer", "mismatch" -> "验证失败，没有打开。请让对方再给一个链接。"
+            "shares" -> "对方共享的已达上限。请让对方先停止几个，再给一个链接。"
+            "their_shares" -> "共享给这台手机的会话已达上限。请先去掉几个不看的，再让对方给一个链接。"
+            "full" -> "服务器存储已满，请让对方联系服务器的管理员。"
+            "rate", "busy", "clock" -> pairFailure(code)
+            // Android 才有的（Store.kt）：密钥库出错、App 自己的目录写不了
+            "keystore" -> "无法使用系统的密钥库保存共享的密钥。请重启手机，再让对方给一个链接。"
+            "store" -> "无法保存共享的信息（存储空间可能已满）。请清理空间，再让对方给一个链接。"
+            else -> "没能打开（$code）。请让对方再给一个链接。"
+        }
+
+    const val notPairLink = "这不是 cca 的配对链接或共享链接。要配对电脑，请在电脑上点「和手机配对…」，然后用本 App 扫描二维码。"
+    const val notPairCode = "这不是 cca 的配对二维码或共享二维码。要配对电脑，请在电脑上点「和手机配对…」，扫描显示的二维码。"
 
     // ---- 终端
 
@@ -368,6 +390,7 @@ object Texts {
             "ended" -> "会话已结束"
             "gone" -> "找不到这个会话（可能已结束）"
             "unpaired" -> "对方已取消配对，无法接入"
+            "unshared" -> "对方不再共享这个会话了（停止了、到时间了，或者会话结束了）"
             "gave_up" -> "连接已断开，重新连接失败"
             "refused" -> "电脑不允许这台手机接入这个会话"
             "version" -> "两边的 cca 版本不兼容，请都更新到最新版"

@@ -41,6 +41,7 @@ fn session(s: &Dict) -> Session {
         // 对照数据是 Python 那一份录的，没有 busy：当它一直在说话
         heard: f64::INFINITY,
         viewers: num(s, "viewers"),
+        lent: Vec::new(),
         since: s.at("since").as_num().unwrap(),
     }
 }
@@ -74,6 +75,9 @@ fn the_python_remote_step_by_step() {
         tickets_dev: num(&l, "tickets_dev"),
         sessions_dev: num(&l, "sessions_dev"),
         viewers: num(&l, "viewers"),
+        // 会话共享是后加的：一次能问几个配对照以前的
+        shares_sid: 0,
+        shares_dev: 0,
         ..Limits::DEFAULT
     };
     let port = u16::try_from(num(&doc, "port")).unwrap();

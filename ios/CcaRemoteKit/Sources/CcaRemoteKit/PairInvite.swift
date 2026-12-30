@@ -1,6 +1,7 @@
 // Mac 上「和手机配对…」那个二维码里的链接（cca remote pair --web 给的）：
 // cca-remote://pair?v=1&u=服务器的地址&p=证书公钥的指纹（0～4 个）&c=配对码&n=机器名[&t=Team 的名字][&a=入口]
 // 格式见 docs/dev/ios.md「二维码里的链接」，出它的是 cli/src/cmd/remote/pair.rs 的 app_link。
+// 共享一个会话的链接（「共享…」→「Team 外面的人」，cca remote share --link 给的）只有开头不一样：cca-remote://share?…（Share.swift）
 import Foundation
 
 /// 一台中转服务器：地址（https://主机[:端口]，结尾不带 /）和它的证书公钥的指纹（curl 的 --pinnedpubkey 那种写法，
@@ -30,6 +31,8 @@ func pinOK(_ p: String) -> Bool {
 }
 
 public struct PairInvite: Equatable, Sendable {
+    /// 是共享一个会话的链接（cca-remote://share），不是配对的：只能看那一个会话，那台电脑不算配对过
+    public let share: Bool
     public let server: ServerRef
     /// 10 个字节的配对码
     public let code: Bytes
@@ -44,9 +47,10 @@ public struct PairInvite: Equatable, Sendable {
     /// 扫到的、粘贴的文字 → 配对的邀请；不是 cca 的链接、样子不对是 nil
     public init?(_ text: String) {
         let s = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard s.count <= 2048, let c = URLComponents(string: s), c.scheme == "cca-remote", c.host == "pair",
+        guard s.count <= 2048, let c = URLComponents(string: s), c.scheme == "cca-remote", c.host == "pair" || c.host == "share",
               c.path.isEmpty, let items = c.percentEncodedQueryItems
         else { return nil }
+        share = c.host == "share"
         var one = [String: String]()
         var pins = [String]()
         for it in items {

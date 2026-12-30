@@ -79,8 +79,10 @@ pub const API: i64 = 1;
 /// 4：直推（没有推送服务的手机——Android 上的 cca App——自己连着数据端口收通知：push_set 的 env 是 direct、push_listen、数据端口的
 /// listen）。cca 自己不靠它：`team::SERVER_NEED` 还是 3；手机照 push_set 回的 `direct` 知道这台服务器推得了；
 /// 5：入口（设备连不上这台服务器时经另一台机器转过来：team_entries、数据端口认 `CCA-ENTRY/1` 那一行，entry.rs）。cca 平常不靠它：
-/// `team::SERVER_NEED` 还是 3，只有 `cca team entry` 要它（服务器不认 `team_entries` 时 `admin/entry.rs` 的 `post` 说先更新服务器）
-pub const LEVEL: i64 = 5;
+/// `team::SERVER_NEED` 还是 3，只有 `cca team entry` 要它（服务器不认 `team_entries` 时 `admin/entry.rs` 的 `post` 说先更新服务器）；
+/// 6：会话共享（share_members、share_put，pair_open 的 share，relay_list 的 shares）。同样只有共享会话时要它：服务器不认时
+/// `cmd/remote/share.rs` 说先更新服务器
+pub const LEVEL: i64 = 6;
 /// 设备给请求签名用的命名空间（Py:68）
 pub const NS_REPORT: &str = "cca-presence";
 /// 一个请求的内容最多这么大（Py:69）
@@ -163,8 +165,8 @@ pub const MAX_ENTRY_NONCES: usize = 200_000;
 
 // ---- 远程会话的中转、网页端（Py:901-941） ----
 
-/// 中转的 op（开了中转才认）（Py:901）；最后四个是后加的（`RELAY_OPS_UNLISTED`）
-pub const RELAY_OPS: [&str; 13] = [
+/// 中转的 op（开了中转才认）（Py:901）；最后六个是后加的（`RELAY_OPS_UNLISTED`）
+pub const RELAY_OPS: [&str; 15] = [
     "pair_open",
     "pair_put",
     "pair_get",
@@ -178,11 +180,13 @@ pub const RELAY_OPS: [&str; 13] = [
     "status_put",
     "push_note",
     "push_listen",
+    "share_members",
+    "share_put",
 ];
 /// 后加的中转的 op：/v1/health 不列（和以前逐字节一样；设备发了服务器不认的 op 回 404 not_found，照它知道服务器太旧）。
 /// push_set：手机登记推送；status_put：宿主放上账号的状态、到点再推的通知；push_note：宿主推一条额度的通知；push_listen：直推的手机
-/// 换一张收通知的票据
-pub const RELAY_OPS_UNLISTED: [&str; 4] = ["push_set", "status_put", "push_note", "push_listen"];
+/// 换一张收通知的票据；share_members、share_put：会话共享给 Team 里的设备（能给谁、给）
+pub const RELAY_OPS_UNLISTED: [&str; 6] = ["push_set", "status_put", "push_note", "push_listen", "share_members", "share_put"];
 /// 访客（手机：iOS、Android 上的 cca App，网页端）能发的（Py:904）；push_set（登记推送）、push_listen（直推的手机收通知）是后加的、
 /// 只有访客能发
 pub const GUEST_OPS: [&str; 9] =
@@ -197,6 +201,8 @@ pub const PAIR_WAITERS: usize = 16;
 pub const PAIR_MSG: usize = 2048;
 /// 这么久没用过的配对删掉（Py:912）
 pub const EDGE_IDLE: i64 = 180 * 86400;
+/// 会话共享多久过期（秒）：最短、最长。宿主说多久就是多久，到点两头都不认了（宿主自己也看着）
+pub const SHARE_TTL: (i64, i64) = (60, 7 * 86400);
 /// 票据多久过期，只能用一次（Py:913）
 pub const TICKET_TTL: i64 = 30;
 /// 会话的说明（密文，base64）最长多少个字符（Py:917）

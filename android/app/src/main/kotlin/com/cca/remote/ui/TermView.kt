@@ -1092,10 +1092,10 @@ class TermView(
 
     /**
      * 会话里的程序往剪贴板里放字（OSC 52；Claude Code 的 /copy 这样做）：只在 App 在前台、终端接着键盘时放（点了「收起键盘」、盖着一整页
-     * 就不算；iPhone 也这样），最多 1 MiB、要是正经的 UTF-8。读剪贴板的页面不答
+     * 就不算；iPhone 也这样），最多 1 MiB、要是正经的 UTF-8。只看的（别人共享来的都是）不放。读剪贴板的页面不答
      */
     private fun clip(b64: String) {
-        if (!wantsKeyboard || covered || !hasFocus() || !hasWindowFocus()) return
+        if (session.readOnly || !wantsKeyboard || covered || !hasFocus() || !hasWindowFocus()) return
         val bytes = unb64(b64) ?: return
         if (bytes.isEmpty() || bytes.size > CLIP_MAX) return
         val text = try {

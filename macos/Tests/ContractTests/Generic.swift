@@ -1566,9 +1566,22 @@ func genericRemote(_ name: String, _ d: Data) -> RemoteDoc? {
             check("\(name) \(s.short) 这台 Mac 上的：没有 peer、machine，知道启动它的终端在不在，能看和操作",
                   isNull(r["peer"]) && isNull(r["machine"]) && r["local_terminal"] is Bool && s.access == .control && s.state != .offline)
         } else {
-            check("\(name) \(s.short) 别的机器上的：peer 是配对过的机器，有机器名，不知道那边的终端，账号只有短名字（没有邮箱）",
-                  doc.peers.contains { $0.id == s.peer } && nonEmpty(s.machine) != nil && isNull(r["local_terminal"]) && s.state != .busy
+            // 别人共享给这台 Mac 的（9.7）不是经配对看到的：peer 是共享的编号
+            check("\(name) \(s.short) 别的机器上的：peer 是配对过的机器（共享来的是共享的编号），有机器名，不知道那边的终端，账号只有短名字（没有邮箱）",
+                  (s.shared.map { $0.id == s.peer } ?? doc.peers.contains { $0.id == s.peer }) && nonEmpty(s.machine) != nil && isNull(r["local_terminal"]) && s.state != .busy
                   && !s.name.contains("@"))
+        }
+        if let c = r["can_share"] {
+            // 会话共享（9.7）：共享得了、共享给了谁只有这台 Mac 上的会话有；给链接的、打开链接来的只能看
+            check("\(name) \(s.short) 的 can_share 是布尔、shares 是数组，别的机器上的共享不了、没有共享给谁", isBool(c) && (r["shares"] as? [Any])?.count == s.shares.count
+                  && (s.isLocal || ((c as? Bool) == false && s.shares.isEmpty)))
+            genericShares("\(name) \(s.short)", r["shares"])
+            if let x = r["shared"], !isNull(x) {
+                check("\(name) \(s.short) 是共享来的：编号 32 个十六进制字符，怎么来的认识，到什么时候是数字或 null；打开链接来的只能看、不是哪个 Team 的", !s.isLocal
+                      && s.shared.map { $0.id.count == 32 && $0.id.allSatisfy(\.isHexDigit) && $0.kind.isKnown } == true
+                      && { let u = (x as? [String: Any])?["until_epoch"]; return isNull(u) || isNumber(u) }()
+                      && (s.shared?.kind != .link || (r["access"] as? String == "view" && isNull(r["team"]))))
+            }
         }
         check("\(name) \(s.short) 的 access 是 control 或 view", s.access == .control || s.access == .view)
         if let sw = r["swarm"], !isNull(sw) {
@@ -1640,7 +1653,8 @@ func genericRemote(_ name: String, _ d: Data) -> RemoteDoc? {
             }
         }
     }
-    check("\(name) 用不了中转时不列别的机器上的会话", doc.relayAvailable || doc.sessions.allSatisfy(\.isLocal))
+    check("\(name) 用不了中转时不列别的机器上的会话（别人用链接共享的不用这台 Mac 在哪个 Team 里）",
+          doc.relayAvailable || doc.sessions.allSatisfy { $0.isLocal || $0.shared?.kind == .link })
     knownEnums(name, auditRemote(doc))
     return doc
 }
@@ -2275,6 +2289,15 @@ func runGeneric() -> (hello: [String: HelloDoc], state: [String: StateDoc]) {
         case "remote":
             genericRemote(f, d)
             tolerance(RemoteDoc.self, f, d) { [$0.sessions.count, $0.peers.count, $0.errors.count, $0.launcher == nil ? 0 : 1] }
+        case "remote_share":
+            genericRemoteShare(f, d)
+            tolerance(RemoteShareDoc.self, f, d) { [$0.members?.count ?? -1, $0.shares.count] }
+        case "remote_share_link":
+            // cca remote share <会话> --link --json（9.7）：链接里有一次性的配对码，失败时不打印它
+            if let doc = decodeOrFail(RemoteShareLinkDoc.self, f, d) {
+                check("\(f) version 1，会话、共享的编号是 32 个十六进制字符，链接是共享链接，几点作废、能看多久是数字", doc.version == 1 && doc.session.count == 32
+                      && doc.id.count == 32 && doc.url.hasPrefix(RemoteShareLinkDoc.scheme) && doc.expiresEpoch != nil && (doc.seconds ?? 0) >= 60)
+            }
         case "swarms":
             genericSwarms(f, d)
             tolerance(SwarmsDoc.self, f, d) { [$0.swarms.count, $0.swarms.reduce(0) { $0 + $1.workers.count }] }
@@ -2558,6 +2581,8 @@ func auditRemote(_ doc: RemoteDoc) -> [String] {
         a.add("sessions[\(s.short)].access", s.access)
         a.add("sessions[\(s.short)].swarm.role", s.swarm?.role)
         a.add("sessions[\(s.short)].turn.state", s.turn?.state)
+        a.add("sessions[\(s.short)].shared.kind", s.shared?.kind)
+        auditShares(a, "sessions[\(s.short)].shares", s.shares)
     }
     for p in doc.peers {
         a.add("peers[\(p.short)].incoming", p.incoming)
@@ -2570,6 +2595,51 @@ func auditRemote(_ doc: RemoteDoc) -> [String] {
         for x in l.accounts ?? [] { a.add("peer_launchers[\(l.machine)].accounts[\(x.id)].tool", x.tool) }
     }
     return a.unknown
+}
+
+private func auditShares(_ a: EnumAudit, _ at: String, _ shares: [RemoteShare]) {
+    for x in shares {
+        a.add("\(at)[\(x.id.prefix(8))].kind", x.kind)
+        a.add("\(at)[\(x.id.prefix(8))].access", x.access)
+        a.add("\(at)[\(x.id.prefix(8))].state", x.state)
+    }
+}
+
+/// 共享给了谁的每一行（9.1 的 `shares[]`、9.7）：编号 32 个十六进制字符、不重复；给链接的只能看、没有设备的编号，还没人打开的没有名字、几点作废是数字；
+/// 给 Team 里的设备的有名字、有编号
+func genericShares(_ name: String, _ raw: Any?) {
+    let rows = raw as? [[String: Any]] ?? []
+    let hex = { (v: Any?, n: Int) in (v as? String).map { $0.count == n && $0.allSatisfy(\.isHexDigit) } == true }
+    check("\(name) 的 shares：编号对、不重复，watching 是布尔，时间是数字（到会话结束的 until_epoch 是 null）", rows.allSatisfy { r in
+        hex(r["id"], 32) && isBool(r["watching"]) && isNumber(r["since_epoch"]) && (isNull(r["until_epoch"]) || isNumber(r["until_epoch"]))
+    } && Set(rows.compactMap { $0["id"] as? String }).count == rows.count)
+    check("\(name) 的 shares：给 Team 外面的只能看、总有个到期的时候，没人打开的没有名字；给 Team 里的有设备的编号和名字", rows.allSatisfy { r in
+        r["kind"] as? String == "link"
+            ? r["access"] as? String == "view" && isNumber(r["until_epoch"]) && r["member"] == nil && (r["state"] as? String != "waiting" || r["name"] as? String == "")
+            : hex(r["member"], 16) && nonEmpty(r["name"] as? String) != nil && r["state"] as? String == "ok"
+    })
+}
+
+/// `cca remote share <会话的 id> --json`（PROTOCOL 9.7）：设备的编号 16 个十六进制字符、不重复，有名字；没问到时 members 是 null、有原因
+@discardableResult
+func genericRemoteShare(_ name: String, _ d: Data) -> RemoteShareDoc? {
+    guard let doc = decodeOrFail(RemoteShareDoc.self, name, d) else { return nil }
+    let raw = jsonObject(d) as? [String: Any] ?? [:]
+    check("\(name) version 1、kind remote_share，会话的编号是 32 个十六进制字符", doc.version == 1 && doc.kind == "remote_share"
+          && doc.session.count == 32 && doc.session.allSatisfy(\.isHexDigit))
+    check("\(name) 问到了设备就没有原因，没问到的 members 是 null、有原因", raw.keys.contains("members") && raw.keys.contains("error")
+          && (doc.members == nil) == isNull(raw["members"]) && (doc.members == nil) == (doc.error != nil))
+    if let ms = doc.members {
+        check("\(name) 设备都解码了：编号 16 个十六进制字符、不重复，有名字，多久前来过是数字或 null", (raw["members"] as? [Any])?.count == ms.count
+              && ms.allSatisfy { $0.id.count == 16 && $0.id.allSatisfy(\.isHexDigit) && !$0.name.isEmpty } && Set(ms.map(\.id)).count == ms.count
+              && (raw["members"] as? [[String: Any]] ?? []).allSatisfy { isNull($0["seen_age"]) || isNumber($0["seen_age"]) })
+    }
+    check("\(name) 共享给了谁都解码了", (raw["shares"] as? [Any])?.count == doc.shares.count)
+    genericShares(name, raw["shares"])
+    let a = EnumAudit()
+    auditShares(a, "shares", doc.shares)
+    knownEnums(name, a.unknown)
+    return doc
 }
 
 func auditSwarms(_ doc: SwarmsDoc) -> [String] {

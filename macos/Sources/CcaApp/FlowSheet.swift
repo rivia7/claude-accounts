@@ -272,36 +272,10 @@ private struct FlowMenu: View {
 private struct FlowQR: View {
     @Environment(AppModel.self) private var model
     let text: String
-    /// 画好的二维码：建这个视图时算一次（这一页等着的时候会重画很多遍，不每次都重新生成）
-    private let code: CGImage?
-
-    init(text: String) {
-        self.text = text
-        code = Self.render(text)
-    }
-
-    /// 生成器出的是一个点一个像素的图：先按整数倍放大成位图（取最近的点，不插值——不然边是糊的），再交给界面；
-    /// 容错选中等：屏幕上扫，不用为污损留余量
-    private static func render(_ text: String) -> CGImage? {
-        guard !text.isEmpty, text.utf8.count <= 512, let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
-        filter.setValue(Data(text.utf8), forKey: "inputMessage")
-        filter.setValue("M", forKey: "inputCorrectionLevel")
-        guard let out = filter.outputImage else { return nil }
-        let big = out.samplingNearest().transformed(by: CGAffineTransform(scaleX: 12, y: 12))
-        return CIContext(options: [.useSoftwareRenderer: true]).createCGImage(big, from: big.extent)
-    }
 
     var body: some View {
         VStack(spacing: 8) {
-            if let code {
-                Image(decorative: code, scale: 1)
-                    .interpolation(.none)
-                    .resizable()
-                    .frame(width: 200, height: 200)
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous).fill(.white))   // 深色外观下也是白底黑点：相机认得出
-                    .accessibilityLabel("给手机上的 cca App 扫的二维码")
-            }
+            QRImage(text: text)
             HStack(spacing: 8) {
                 Text(text)
                     .font(.system(.caption, design: .monospaced))
@@ -314,6 +288,41 @@ private struct FlowQR: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .center)
+    }
+}
+
+/// 一个链接画成的二维码，给手机上的 cca App 扫（和手机配对、会话的共享链接）。太长、画不出来的什么都不显示：下面写着的链接照样复制得了
+struct QRImage: View {
+    var size: CGFloat = 200
+    /// 画好的二维码：建这个视图时算一次（等着人扫的时候那一页会重画很多遍，不每次都重新生成）
+    private let code: CGImage?
+
+    init(text: String, size: CGFloat = 200) {
+        self.size = size
+        code = Self.render(text)
+    }
+
+    /// 生成器出的是一个点一个像素的图：先按整数倍放大成位图（取最近的点，不插值——不然边是糊的），再交给界面；
+    /// 容错选中等：屏幕上扫，不用为污损留余量。带着几个入口（Team 的入口）的链接长一些
+    private static func render(_ text: String) -> CGImage? {
+        guard !text.isEmpty, text.utf8.count <= 1024, let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+        filter.setValue(Data(text.utf8), forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let out = filter.outputImage else { return nil }
+        let big = out.samplingNearest().transformed(by: CGAffineTransform(scaleX: 12, y: 12))
+        return CIContext(options: [.useSoftwareRenderer: true]).createCGImage(big, from: big.extent)
+    }
+
+    var body: some View {
+        if let code {
+            Image(decorative: code, scale: 1)
+                .interpolation(.none)
+                .resizable()
+                .frame(width: size, height: size)
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous).fill(.white))   // 深色外观下也是白底黑点：相机认得出
+                .accessibilityLabel("给手机上的 cca App 扫的二维码")
+        }
     }
 }
 

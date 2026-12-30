@@ -2,7 +2,7 @@
 //! 和配对过的机器上可以接入的会话）。
 
 use super::local::{self, Note, Status};
-use super::{far, launch, peers, relay};
+use super::{far, launch, peers, relay, share};
 use crate::cmd::arity;
 use crate::cmd::settings::home_tilde;
 use crate::core::base::{Lock, RO};
@@ -348,8 +348,14 @@ fn relay_code(f: &relay::Fault) -> &'static str {
 /// 没问到服务器不算失败：原因在 `errors` 里，这台机器上的照给
 fn list_doc(near: bool, distant: bool) -> R<Dict> {
     let sessions = List::new();
+    let all = peers::load();
+    // 配对记在哪台服务器上就问哪台；哪一台没问到，只是它上面的那几个配对这次不知道。共享给这台机器的会话也从这里来
+    let seen = if distant { Some(far::fetch_all(&all, true, 8)?) } else { None };
+    let live = if near { local::sessions(!*RO) } else { Vec::new() };
+    share::tidy(near.then_some(live.as_slice()), seen.as_ref())?;
     if near {
-        for s in local::sessions(!*RO) {
+        let given = share::load().given;
+        for s in &live {
             // team：这个会话走哪个 Team 的服务器中转（账号是哪个 Team 给的；别的走这台机器的家），没有中转时是 null
             let team = relay::session_hub(&s.meta.tool, &s.meta.key).map_or(V::None, |k| V::from(k.team()));
             let entry = dict! {
@@ -359,7 +365,7 @@ fn list_doc(near: bool, distant: bool) -> R<Dict> {
                 "state" => if s.busy { "busy" } else { "ok" }, "access" => "control", "team" => team
             };
             // usd：这次花了多少（`hosted_usd`；有才写，旧版 cca 没有）
-            if let Some(u) = hosted_usd(&s) {
+            if let Some(u) = hosted_usd(s) {
                 entry.set("usd", crate::cmd::meter::live::round6(u));
             }
             // topic：会话的内容简介（会话的标题；不知道、宿主是旧版的是 null）
@@ -376,16 +382,18 @@ fn list_doc(near: bool, distant: bool) -> R<Dict> {
             // review：并行评审（谁在评，Codex、Antigravity 的会话还有等着定交不交的意见；没开、宿主是旧版的是 null）：`cca remote review` 定交不交、
             // 让它从头开始
             entry.set("review", review_v(s.review.as_ref()));
+            // can_share：共享得了（`cca remote share`：宿主是这一版的、走得了中转）；shares：现在共享给了谁（PROTOCOL 9.7）
+            entry.set("can_share", s.share && relay::session_hub(&s.meta.tool, &s.meta.key).is_some());
+            let shares = List::new();
+            given.iter().filter(|g| g.sid == s.meta.sid).for_each(|g| shares.push(g.row(&s.who)));
+            entry.set("shares", shares);
+            entry.set("shared", V::None);
             sessions.push(entry);
         }
     }
-    let all = peers::load();
     let errors = List::new();
     let launchers = List::new();
-    let mut seen = None;
-    if distant && !all.is_empty() {
-        // 配对记在哪台服务器上就问哪台；哪一台没问到，只是它上面的那几个配对这次不知道
-        let got = far::fetch_all(&all, 8)?;
+    if let Some(got) = &seen {
         for f in &got.sessions {
             sessions.push(far_entry(f, &all));
         }
@@ -395,7 +403,6 @@ fn list_doc(near: bool, distant: bool) -> R<Dict> {
         for (_, why, asked) in &got.errors {
             errors.push(dict! { "code" => asked.as_ref().map_or("relay_off", relay_code), "message" => why.as_str() });
         }
-        seen = Some(got);
     }
     let paired = List::new();
     for p in &all {
@@ -445,8 +452,19 @@ fn far_state(online: bool, busy: bool) -> &'static str {
 
 /// 别的机器上的一个会话在给界面 App 的文档里的样子（PROTOCOL 9.1 的 `sessions[]`；`remote launch --json` 的 `session` 也是它）
 pub(super) fn far_entry(f: &far::Far, all: &[peers::Peer]) -> Dict {
-    // 别的机器上的会话是经哪个配对看到的，就是哪个 Team 的服务器上的
-    let team = all.iter().find(|p| p.pid == f.pid).map_or(V::None, |p| V::from(p.hub.team()));
+    // 别的机器上的会话是经哪个配对看到的，就是哪个 Team 的服务器上的；Team 里的设备共享的是那个 Team 的，打开链接来的不是这台机器的哪个 Team 的
+    let team = match &f.loan {
+        None => all.iter().find(|p| p.pid == f.pid).map_or(V::None, |p| V::from(p.hub.team())),
+        Some(l) => l.from.as_ref().map_or(V::None, |l| V::from(l.hub.team())),
+    };
+    // shared：共享给这台机器的（谁共享的、怎么来的、到什么时候：null 是到会话结束）；配对过的机器上的是 null。别的机器上的会话在这里共享不了
+    // （can_share）：只有它自己那台共享得出去
+    let shared = f.loan.as_ref().map_or(V::None, |l| {
+        V::Dict(dict! {
+            "id" => f.pid.as_str(), "kind" => if l.from.is_some() { "team" } else { "link" },
+            "until_epoch" => l.until.map_or(V::None, V::from)
+        })
+    });
     dict! {
         "id" => f.sid.as_str(), "short" => &f.sid[..8], "where" => "peer", "peer" => f.pid.as_str(),
         "machine" => f.peer.as_str(), "tool" => f.tool.as_str(), "name" => f.name.as_str(), "host_name" => f.host_name.as_str(),
@@ -456,7 +474,8 @@ pub(super) fn far_entry(f: &far::Far, all: &[peers::Peer]) -> Dict {
         "state" => far_state(f.online, f.busy), "access" => if f.view_only { "view" } else { "control" },
         "team" => team, "topic" => topic_v(&f.topic), "alias" => topic_v(&f.alias), "can_rename" => f.rename,
         "can_image" => f.image, "can_end" => f.end, "swarm" => swarm_v(f.swarm.as_ref()),
-        "turn" => f.turn.as_ref().map_or(V::None, |t| V::Dict(t.doc())), "review" => review_v(f.review.as_ref())
+        "turn" => f.turn.as_ref().map_or(V::None, |t| V::Dict(t.doc())), "review" => review_v(f.review.as_ref()),
+        "can_share" => false, "shares" => List::new(), "shared" => shared
     }
 }
 
@@ -534,7 +553,8 @@ fn launcher_entry(l: &far::FarLauncher, all: &[peers::Peer]) -> Dict {
 }
 
 /// `remote-list [--local|--far] [--json]`：一行一个会话；一个都没有时什么都不打印。先是这台机器上的（顺手清掉宿主已经不在了的
-/// 会话留下的文件，只读时不清），再是配对过的机器上的（要问服务器；没配对过就不问，没问到的原因写到 stderr）。
+/// 会话留下的文件，只读时不清），再是配对过的机器上的、共享给这台机器的（要问服务器；不在哪个 Team 里、也没打开过链接就不问，
+/// 没问到的原因写到 stderr）。
 /// `--local` 只要这台机器上的（不联网），`--far` 只要别的机器上的。`--json`：给界面 App 的一份文档（`list_doc`）
 pub fn cmd_remote_list(args: &[String]) -> R<()> {
     let (mut near, mut distant, mut as_json) = (true, true, false);
@@ -551,17 +571,25 @@ pub fn cmd_remote_list(args: &[String]) -> R<()> {
         return Ok(());
     }
     if near {
-        for s in local::sessions(!*RO) {
-            crate::out!("{}", row(&s));
+        let live = local::sessions(!*RO);
+        share::tidy(Some(&live), None)?;
+        let given = share::load().given;
+        for s in &live {
+            crate::out!("{}{}", row(s), share::tail(&given, &s.meta.sid));
         }
     }
-    let all = if distant { peers::load() } else { Vec::new() };
-    if all.is_empty() {
+    if !distant {
         return Ok(());
     }
-    let seen = far::fetch_all(&all, 8)?;
+    let all = peers::load();
+    let seen = far::fetch_all(&all, true, 8)?;
+    share::tidy(None, Some(&seen))?;
     for f in &seen.sessions {
-        let team = all.iter().find(|p| p.pid == f.pid).map(|p| format!("  「{}」", relay::team_name(p.hub))).unwrap_or_default();
+        let hub = match &f.loan {
+            None => all.iter().find(|p| p.pid == f.pid).map(|p| p.hub),
+            Some(l) => l.from.as_ref().map(|l| l.hub),
+        };
+        let team = hub.map(|h| format!("  「{}」", relay::team_name(h))).unwrap_or_default();
         crate::out!("{}{team}{}", far::row(f), topic_tail(&f.topic));
     }
     for (_, why, asked) in &seen.errors {

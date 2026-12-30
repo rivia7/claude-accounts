@@ -510,15 +510,15 @@ impl Relay {
             let _ = c.sock.send(format!("CCA-RELAY/1 ERR {why}\n").as_bytes());
         }
         drop_ip(&mut self.per_ip, &c.ip);
-        if let (Some(sid), State::Ctl | State::Pipe) = (&c.sid, c.state) {
-            if let Some(x) = lz.get().sessions.get_mut(sid) {
-                if c.state == State::Pipe {
-                    // 对接着的一对断了一头：这一处接入算结束（另一头下面改成 Drain，不会再算一次）
-                    x.viewers = x.viewers.saturating_sub(1);
-                } else if x.conn == Some(id) {
+        match (&c.sid, c.state) {
+            // 对接着的一对断了一头：这一处接入算结束（另一头下面改成 Drain，不会再算一次）
+            (Some(sid), State::Pipe) => lz.get().unseated(sid, c.pid.as_deref().unwrap_or_default()),
+            (Some(sid), State::Ctl) => {
+                if let Some(x) = lz.get().sessions.get_mut(sid).filter(|x| x.conn == Some(id)) {
                     (x.conn, x.lost) = (None, Some(now));
                 }
             }
+            _ => {}
         }
         self.waiting.retain(|_, w| w.0 != id);
         if let Some(fp) = c.guest.as_deref().filter(|fp| self.listeners.get(*fp) == Some(&id)) {
@@ -560,8 +560,8 @@ impl Relay {
             };
             (v.peer, v.state) = (Some(id), State::Pipe);
             let (sid, pid, ready) = (v.sid.clone(), v.pid.clone(), v.ok.take().unwrap_or_default());
-            if let Some(x) = sid.as_deref().and_then(|sid| lz.get().sessions.get_mut(sid)) {
-                x.viewers = x.viewers.saturating_add(1);
+            if let Some(sid) = &sid {
+                lz.get().seated(sid, pid.as_deref().unwrap_or_default());
             }
             if let Some(c) = self.conns.get_mut(&id) {
                 (c.peer, c.state, c.sid, c.pid) = (Some(viewer), State::Pipe, sid, pid);
@@ -608,7 +608,17 @@ impl Relay {
                     let (fp, pids) = (k.fp.clone(), k.pids.clone());
                     r.sessions.insert(
                         k.sid.clone(),
-                        Session { fp, pids, blobs: OMap::new(), conn: Some(id), lost: None, heard: wall, viewers: 0, since: wall },
+                        Session {
+                            fp,
+                            pids,
+                            blobs: OMap::new(),
+                            conn: Some(id),
+                            lost: None,
+                            heard: wall,
+                            viewers: 0,
+                            lent: Vec::new(),
+                            since: wall,
+                        },
                     );
                     Ok(None)
                 }
@@ -985,11 +995,12 @@ impl Relay {
             }
         }
         r.box_sweep(wall);
+        r.expire(wall); // 到期的共享：正接着的在下面断开
         self.deliver(lz, now);
         // 控制连接断了太久的会话不留
         let r = lz.get();
         r.sessions.retain(|_, x| x.conn.is_some() || now - x.lost.filter(|lost| *lost != 0.0).unwrap_or(now) <= k.grace);
-        // 配对取消了、设备被移除了：会话不在了的控制连接断开，那个配对正接着的（和等着接的）也断开
+        // 配对、共享取消了（到期了）、设备被移除了：会话不在了的控制连接断开，那个配对正接着的（和等着接的）也断开
         let conn_of = |c: &Conn| c.sid.as_deref().and_then(|sid| r.sessions.get(sid)).and_then(|x| x.conn);
         let gone: Vec<u64> =
             self.conns.iter().filter(|(id, c)| c.state == State::Ctl && conn_of(c) != Some(**id)).map(|(id, _)| *id).collect();

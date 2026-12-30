@@ -364,6 +364,7 @@ fn csi_class(seq: &[u8]) -> Class {
     match (query, last, inter) {
         (true, ..) => Class::Query,
         (false, b't', b"") => Class::Effect, // 别的窗口操作（改大小、标题入栈）：不重放
+        (false, b'i', b"") => Class::Effect, // 打印（系统自带的“终端”会真的打开打印）：不重放
         _ => Class::Seq,
     }
 }
@@ -1000,6 +1001,7 @@ mod tests {
             (b"\x1b[38;2;1;2;3m", Class::Seq),
             (b"\x1b[8;24;80t", Class::Effect), // 改窗口大小
             (b"\x1b[22;0t", Class::Effect),    // 标题入栈
+            (b"\x1b[5i", Class::Effect),       // 打印
             (b"\x1b]0;x\x07", Class::Effect),
             (b"\x1b]0;?\x07", Class::Effect), // 标题就是一个问号
             (b"\x1b]2;a;?\x07", Class::Effect),

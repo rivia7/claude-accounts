@@ -9,6 +9,7 @@
 //! - 账号的状态（手机的「账号」页，status.rs）：用 P 派生的第三对密钥封给手机，服务器存着转交
 //! - 通道：握手时两头各出 32 个字节的随机数、用 P 互相证明，派生这一次连接的四把密钥（两个方向各一对），之后是带序号、
 //!   带认证的记录。没有前向保密：P 日后泄露的话，之前被录下的流量可以解开
+//! - 把一个会话共享给别人（share.rs）时，密钥里另掺进两头各出的一把只用一次的 X25519 密钥算出来的（[`Once`]，用 ring 的）
 //!
 //! 密文的格式和 API key 同步用的是同一种（keyshare.rs 的 `blob_seal` / `blob_open`）。
 
@@ -20,6 +21,8 @@ use crate::py::obj::{Dict, V};
 use crate::py::rand::urandom;
 use crate::py::zlib;
 use crate::py::R;
+use ring::agreement::{agree_ephemeral, EphemeralPrivateKey, UnparsedPublicKey, X25519};
+use ring::rand::SystemRandom;
 
 /// Crockford base32：没有 I、L、O、U
 const B32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -95,20 +98,97 @@ fn parse(pt: &[u8]) -> Option<Dict> {
 
 /// 配对时放到服务器上的那一份。role："a" 是显示配对码的那台，"b" 是输入的那台
 pub fn pair_msg(keys: &Keys, rid: &str, role: &str, fp: &str, nonce: &[u8], name: &str) -> R<Dict> {
-    let doc = crate::dict! { "v" => 1, "fp" => fp, "n" => to_hex(nonce), "name" => name };
-    Ok(blob_seal(keys, &blob_ad(&["cca-remote-pair", rid, role])?, &padded(&doc)))
+    pair_seal(keys, rid, role, &crate::dict! { "v" => 1, "fp" => fp, "n" => to_hex(nonce), "name" => name })
+}
+
+fn pair_seal(keys: &Keys, rid: &str, role: &str, doc: &Dict) -> R<Dict> {
+    Ok(blob_seal(keys, &blob_ad(&["cca-remote-pair", rid, role])?, &padded(doc)))
 }
 
 /// 对方放的那一份：(它的指纹, 它的随机数, 它的名字)；认证不过（不知道配对码的人放的）、格式不对是 None
 pub fn pair_open(keys: &Keys, rid: &str, role: &str, blob: &V) -> Option<(String, Vec<u8>, String)> {
-    let doc = parse(&blob_open(keys, &blob_ad(&["cca-remote-pair", rid, role]).ok()?, blob)?)?;
+    let doc = pair_doc(keys, rid, role, blob)?;
     let nonce = from_hex(&doc.str("n")?).filter(|n| n.len() == 32)?;
-    (doc.at("v").as_int() == Some(1)).then_some((doc.str("fp")?.to_string(), nonce, doc.str("name")?.to_string()))
+    Some((doc.str("fp")?.to_string(), nonce, doc.str("name")?.to_string()))
+}
+
+/// 宿主放的那一份是共享一个会话的（[`Lent`]），不是配对的：把链接里的码当配对码输的时候照它拦下
+pub fn pair_is_share(keys: &Keys, rid: &str, blob: &V) -> bool {
+    pair_doc(keys, rid, "a", blob).is_some_and(|d| d.get("share").is_some())
+}
+
+fn pair_doc(keys: &Keys, rid: &str, role: &str, blob: &V) -> Option<Dict> {
+    let doc = parse(&blob_open(keys, &blob_ad(&["cca-remote-pair", rid, role]).ok()?, blob)?)?;
+    (doc.get("v")?.as_int() == Some(1)).then_some(doc)
 }
 
 /// 两台机器之间的密钥。a 是显示配对码的那台
 pub fn pair_secret(kc: &[u8], na: &[u8], nb: &[u8], fpa: &str, fpb: &str) -> [u8; 32] {
     hmac_sha256(kc, &[b"secret\0", na, nb, fpa.as_bytes(), b"\0", fpb.as_bytes(), b"\0"].concat())
+}
+
+/// 共享一个会话的链接（share.rs）两头放到服务器上的那一份：和配对的一样封，多一把只用这一次的 X25519 公钥（`Once`），宿主的（"a"）另说给看
+/// 哪一个会话、多久
+pub struct Lent {
+    pub fp: String,
+    pub nonce: Vec<u8>,
+    pub name: String,
+    pub x: Vec<u8>,
+    /// 会话的编号、给看多久（秒）；打开链接的那头（"b"）没有
+    pub share: Option<(String, i64)>,
+}
+
+impl Lent {
+    pub fn seal(&self, k: &PairKeys) -> R<Dict> {
+        let doc = crate::dict! {
+            "v" => 1, "fp" => self.fp.as_str(), "n" => to_hex(&self.nonce), "name" => self.name.as_str(), "x" => to_hex(&self.x)
+        };
+        if let Some((sid, ttl)) = &self.share {
+            doc.set("share", crate::dict! { "sid" => sid.as_str(), "ttl" => *ttl });
+        }
+        pair_seal(&k.keys, &k.rid, if self.share.is_some() { "a" } else { "b" }, &doc)
+    }
+
+    /// 对方放的那一份（role 是它那一头）。认证不过、是普通的配对、少了哪一样、宿主没说是哪个会话的都是 None
+    pub fn open(k: &PairKeys, role: &str, blob: &V) -> Option<Lent> {
+        let doc = pair_doc(&k.keys, &k.rid, role, blob)?;
+        let bytes = |key: &str| from_hex(&doc.str(key)?).filter(|b| b.len() == 32);
+        let share = match role {
+            "a" => {
+                let s = doc.dict("share")?;
+                let sid = s.str("sid").filter(|s| s.len() == 32 && from_hex(s).is_some())?;
+                Some((sid.to_string(), s.get("ttl")?.as_int().filter(|t| *t > 0)?))
+            }
+            _ => None,
+        };
+        let (fp, name) = (doc.str("fp")?.to_string(), doc.str("name")?.to_string());
+        Some(Lent { fp, nonce: bytes("n")?, name, x: bytes("x")?, share })
+    }
+}
+
+/// 只用这一次的 X25519 密钥。共享一个会话时掺进密钥里（member.rs 的握手、share.rs 的链接）：别的几样（链接里的配对码、Team 的盐）日后漏出去了，
+/// 这一次的也算不出来
+pub struct Once {
+    private: EphemeralPrivateKey,
+    pub public: Vec<u8>,
+}
+
+impl Once {
+    pub fn new() -> Option<Once> {
+        let private = EphemeralPrivateKey::generate(&X25519, &SystemRandom::new()).ok()?;
+        let public = private.compute_public_key().ok()?.as_ref().to_vec();
+        Some(Once { private, public })
+    }
+
+    /// 和对面的那一把算出来的掺进密钥 p 里。what：用在哪儿；xa、xb：两头的公钥，照各自的格式排。对面的公钥不像样（算出来全是零）是 None
+    pub fn mix(self, what: &str, theirs: &[u8], p: &[u8], xa: &[u8], xb: &[u8]) -> Option<[u8; 32]> {
+        agree_ephemeral(self.private, &UnparsedPublicKey::new(&X25519, theirs), |z| mixed(what, p, z, xa, xb)).ok()
+    }
+}
+
+/// 掺进去以后的密钥（z：两把临时的密钥算出来的）
+pub fn mixed(what: &str, p: &[u8], z: &[u8], xa: &[u8], xb: &[u8]) -> [u8; 32] {
+    hmac_sha256(p, &[b"cca-remote/v1/", what.as_bytes(), b"-dh\0", z, xa, xb].concat())
 }
 
 /// 这把密钥的编号（服务器只知道它）
@@ -582,6 +662,59 @@ mod tests {
         assert!(h.accept(&good));
     }
 
+    /// 共享的链接两头放的那一份：少一样、写错一样都打不开；和配对的互相不当对方；两头算得出同一把密钥，每一次都不一样
+    #[test]
+    fn a_link_lends_one_session() {
+        let k = keys();
+        let lent = |x: Vec<u8>, share| Lent { fp: FPA.into(), nonce: vec![0x11; 32], name: "书房的 Mac".into(), x, share };
+        let a = V::Dict(lent(vec![5; 32], Some((SID.into(), 3600))).seal(k).unwrap());
+        let got = Lent::open(k, "a", &a).unwrap();
+        assert_eq!((got.fp.as_str(), got.nonce, got.name.as_str(), got.x), (FPA, vec![0x11; 32], "书房的 Mac", vec![5; 32]));
+        assert_eq!(got.share, Some((SID.to_string(), 3600)));
+        assert!(
+            pair_is_share(&k.keys, &k.rid, &a) && Lent::open(k, "b", &a).is_none() && Lent::open(other_keys(), "a", &a).is_none()
+        );
+        let b = V::Dict(lent(vec![6; 32], None).seal(k).unwrap());
+        assert!(Lent::open(k, "b", &b).is_some_and(|l| l.share.is_none() && l.x == [6; 32]) && Lent::open(k, "a", &b).is_none());
+        // 配对的那一份不是共享的：没有 share，也没有 x
+        let plain = |role: &str| V::Dict(pair_msg(&k.keys, &k.rid, role, FPA, &[0x11; 32], "x").unwrap());
+        assert!(!pair_is_share(&k.keys, &k.rid, &plain("a")));
+        assert!(Lent::open(k, "a", &plain("a")).is_none() && Lent::open(k, "b", &plain("b")).is_none());
+        // 样子不对的：公钥长短不对、不是十六进制、没有；会话的编号、秒数不对。写着 share 的一概不当配对
+        let (sid, x) = (SID, "05".repeat(32));
+        for (x, share) in [
+            (Some("05".repeat(31)), crate::dict! { "sid" => sid, "ttl" => 60 }),
+            (Some("zz".repeat(32)), crate::dict! { "sid" => sid, "ttl" => 60 }),
+            (None, crate::dict! { "sid" => sid, "ttl" => 60 }),
+            (Some(x.clone()), crate::dict! { "sid" => &sid[..30], "ttl" => 60 }),
+            (Some(x.clone()), crate::dict! { "sid" => sid, "ttl" => 0 }),
+            (Some(x), crate::dict! { "sid" => sid }),
+        ] {
+            let doc = crate::dict! { "v" => 1, "fp" => FPA, "n" => "11".repeat(32), "name" => "x", "share" => share };
+            if let Some(x) = x {
+                doc.set("x", x);
+            }
+            let odd = V::Dict(pair_seal(&k.keys, &k.rid, "a", &doc).unwrap());
+            assert!(
+                Lent::open(k, "a", &odd).is_none() && pair_is_share(&k.keys, &k.rid, &odd),
+                "{}",
+                json::dumps(&V::Dict(doc), json::LINE)
+            );
+        }
+        // 两头各拿自己的私钥算：一样；对面的公钥不像样的不算
+        let meet = || {
+            let (one, two) = (Once::new().unwrap(), Once::new().unwrap());
+            let (xa, xb) = (one.public.clone(), two.public.clone());
+            let p = one.mix("share", &xb, &secret(), &xa, &xb).unwrap();
+            assert_eq!(two.mix("share", &xa, &secret(), &xa, &xb), Some(p));
+            p
+        };
+        assert_ne!(meet(), meet());
+        for bad in [&[0u8; 32][..], &[1; 31], &[]] {
+            assert_eq!(Once::new().unwrap().mix("share", bad, &secret(), bad, bad), None);
+        }
+    }
+
     #[test]
     fn pairing_messages_and_directory() {
         let k = keys();
@@ -595,6 +728,13 @@ mod tests {
         assert!(pair_open(&other_keys().keys, &k.rid, "b", &V::Dict(m)).is_none());
         // 换了先后（谁显示的码）密钥就不一样
         assert_ne!(pair_secret(&k.kc, &[1; 32], &[2; 32], FPA, FPB), pair_secret(&k.kc, &[2; 32], &[1; 32], FPB, FPA));
+        // 用在哪儿、哪头的公钥在前，差一样就是另一把（两边各算各的固定的数：member.rs 的 the_numbers、tests/kit/spec/vectors.rs）
+        assert_eq!(
+            to_hex(&mixed("share", &secret(), &[7; 32], &[8; 32], &[9; 32])),
+            "e3257d83c2cbe1401e3c3968d2fac3d3d6c04b7a165e45bb874bee877a862ada"
+        );
+        assert_ne!(mixed("share", &[1; 32], &[7; 32], &[8; 32], &[9; 32]), mixed("member", &[1; 32], &[7; 32], &[8; 32], &[9; 32]));
+        assert_ne!(mixed("share", &[1; 32], &[7; 32], &[8; 32], &[9; 32]), mixed("share", &[1; 32], &[7; 32], &[9; 32], &[8; 32]));
 
         let p = secret();
         let pid = pid_of(&p);

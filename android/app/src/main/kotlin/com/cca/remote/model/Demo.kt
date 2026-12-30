@@ -23,6 +23,7 @@ import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.PairStep
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
+import com.cca.remote.kit.PeerShare
 import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.RenameResult
@@ -31,6 +32,12 @@ import com.cca.remote.kit.ReviewDecision
 import com.cca.remote.kit.ReviewerKnob
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
+import com.cca.remote.kit.SessionShare
+import com.cca.remote.kit.SessionSharing
+import com.cca.remote.kit.ShareLife
+import com.cca.remote.kit.ShareMember
+import com.cca.remote.kit.ShareReply
+import com.cca.remote.kit.SharedLink
 import com.cca.remote.kit.SwarmBoard
 import com.cca.remote.kit.SwarmReply
 import com.cca.remote.kit.SwarmRoute
@@ -52,15 +59,18 @@ import com.cca.remote.ui.relayPlace
 import com.cca.remote.ui.reviewerKnobs
 import com.cca.remote.ui.riskKnobLabel
 import com.cca.remote.ui.sessionLimitSaid
+import com.cca.remote.ui.shareAccess
+import com.cca.remote.ui.shareLife
 import com.cca.remote.ui.toolName
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.net.URLEncoder
 
 /**
- * 演示模式（ios/App/Model/Demo.swift 的 DemoBackend）：两台模拟的电脑、四个会话（一个只看、一个无响应、一个不在线），配对照样走一遍
+ * 演示模式（ios/App/Model/Demo.swift 的 DemoBackend）：两台模拟的电脑、四个会话（一个只看、一个无响应、一个不在线），别人共享来的一个会话，配对照样走一遍
  * （配上的是假的），不联网、不碰密钥库；接入是演示的终端（DemoLink）。账号的状态照 iPhone 的演示数据（DemoAccounts），启动器照 DemoLaunch：
  * 工作室的 Mac mini 让这台手机远程启动、远程管理，MacBook Air 的启动器不在线。main 是界面的线程（演示的终端在它上面一段一段地放输出）
  */
@@ -81,6 +91,10 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
     /** 在终端里定过评审的意见交不交的会话：不再列它等着的意见 */
     private val reviewed = HashSet<String>()
 
+    /** 别人只共享给这台手机看的会话（一个会话一项）；这台手机请电脑共享出去的（会话编号 → 现在给了谁） */
+    private val incoming = ArrayList<Peer>()
+    private val given = HashMap<String, List<SessionShare>>()
+
     /** 「新建会话」起的（哪台电脑、会话、开场白）：和写好的那几个一起列 */
     private val launched = ArrayList<Launched>()
 
@@ -91,6 +105,8 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
         val now = nowEpoch()
         all += Peer("a1".repeat(16), "SHA256:demo-studio", "工作室的 Mac mini", now - 86400 * 9, server, "示例 Team")
         all += Peer("b2".repeat(16), "SHA256:demo-laptop", "MacBook Air", now - 86400 * 2, server, "示例 Team")
+        incoming += DemoShares.incoming(server, now)
+        given[DemoShares.sid] = listOf(DemoShares.first(now))
     }
 
     override val isDemo: Boolean get() = true
@@ -99,6 +115,12 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
 
     @Synchronized
     override fun peers(): List<Peer> = all.toList()
+
+    @Synchronized
+    override fun shares(): List<Peer> {
+        val now = nowEpoch()
+        return incoming.filter { p -> (p.share?.until ?: 0.0) > now }
+    }
 
     override fun list(): List<PeerListing> {
         Thread.sleep(350)
@@ -184,7 +206,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
             val listed = synchronized(this) { (sessions + launched.filter { it.pid == p.pid }.map { it.session }).filter { it.sid !in ended }.map { dressed(it) } }
             val status = statusOf(p)
             PeerListing(p, gone = false, sessions = listed, failure = null, status = status, statusServed = true, launcher = DemoLaunch.launcher(p, status?.let { DemoLaunch.reviews(it) }))
-        }
+        } + shares().map { PeerListing(it, gone = false, sessions = DemoShares.sessions(it, t), failure = null) }
     }
 
     override fun pair(invite: PairInvite, progress: (PairStep) -> Unit): Peer {
@@ -194,28 +216,33 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
         Thread.sleep(500)
         progress(PairStep.Confirming)
         Thread.sleep(400)
-        val p = Peer(random(16).hex, "SHA256:demo", Texts.nonEmpty(invite.machine) ?: "演示的电脑", nowEpoch(), invite.server, invite.team)
-        synchronized(this) { all += p }
+        // 共享的链接：多出一个只能看的会话，1 小时后就没有了
+        val now = nowEpoch()
+        val share = if (invite.share) PeerShare(random(16).hex, now + 3600) else null
+        val p = Peer(random(16).hex, "SHA256:demo", Texts.nonEmpty(invite.machine) ?: "演示的电脑", now, invite.server, invite.team, share)
+        synchronized(this) { (if (share == null) all else incoming).add(p) }
         return p
     }
 
     @Synchronized
     override fun unpair(peer: Peer): Boolean {
         all.removeAll { it.pid == peer.pid }
+        incoming.removeAll { it.pid == peer.pid }
         return true
     }
 
     override fun fingerprint(server: ServerRef): String = "SHA256:demo"
 
     /**
-     * 列出来的会话换上在列表里改过的别名；能操作的都改得了名、贴得了图片（演示的终端里贴了只显示一行字）；评审的意见在终端里定过了的不再列（只剩谁在评）。
-     * 调用时已经锁着
+     * 列出来的会话换上在列表里改过的别名、现在共享给了几个；能操作的都改得了名、共享得了、贴得了图片（演示的终端里贴了只显示一行字）；评审的意见在终端里
+     * 定过了的不再列（只剩谁在评）。调用时已经锁着
      */
     private fun dressed(s: RemoteSession): RemoteSession {
         val i = s.info
         val info = SessionInfo(
             i.machine, i.tool, i.name, i.cwd, i.since, i.viewOnly, i.aid, canEnd = i.canEnd, topic = i.topic, alias = aliases[s.sid] ?: i.alias,
             canRename = true, canImage = true, swarm = i.swarm, turn = i.turn, review = if (s.sid in reviewed) DemoReview.decided(i.review) else i.review,
+            canShare = true, shared = current(s.sid, nowEpoch()).size.toLong(),
         )
         return RemoteSession(s.sid, info, online = s.online, viewers = s.viewers, busy = s.busy)
     }
@@ -668,8 +695,9 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     if (op.value.isEmpty()) return ManageResult.Done("已清掉「$name」的" + (if (plan) "套餐" else "来源") + "标记")
                     return ManageResult.Done("已把「$name」标记为" + (if (plan) " " else "") + Texts.cemeteryMarkName(op.item, op.value))
                 }
-                // 看板、偏好表回的是数据，经 swarm
-                is ManageOp.SwarmBoard, is ManageOp.SwarmRoute -> return ManageResult.Refused("bad", "")
+                // 看板、偏好表、会话共享回的是数据，经 swarm、sharing
+                is ManageOp.SwarmBoard, is ManageOp.SwarmRoute, is ManageOp.ShareList, is ManageOp.Share, is ManageOp.ShareLink, is ManageOp.Unshare ->
+                    return ManageResult.Refused("bad", "")
             }
         }
         return ManageResult.Done("")
@@ -767,6 +795,56 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
             }
         }
     }
+
+    /**
+     * 会话共享（工作室的 Mac mini 让这台手机管理它）：Team 里的几台设备照 DemoShares 写好的；共享、停止照着改，让对方操作、给 Team 外面的链接
+     * 先问一句（和真的 cca 问的一样），同意了才做。链接是演示的，扫了打不开
+     */
+    override fun sharing(peer: Peer, launcher: HostLauncher, op: ManageOp): ShareReply {
+        Thread.sleep(600)
+        if (!launcher.usable) return ShareReply.Failed(RemoteFailure("nohost"))
+        if (!launcher.info.canManage) return ShareReply.Refused("denied", "")
+        if (op.payload == null) return ShareReply.Failed(RemoteFailure("bad_ask"))
+        val now = nowEpoch()
+        val gone = ShareReply.Refused("no_session", "那台电脑上没有这个会话了：刷新一下")
+        synchronized(this) {
+            return when (op) {
+                is ManageOp.ShareList ->
+                    if (op.session in ended) gone
+                    else ShareReply.Listed(SessionSharing(peer.team, DemoShares.members, shares = current(op.session, now)))
+                is ManageOp.Share -> {
+                    if (op.session in ended) return gone
+                    val picked = DemoShares.members.filter { it.id in op.to }
+                    val who = picked.joinToString("、") { "「" + it.name + "」" }
+                    if (op.control && !op.granted) {
+                        return ShareReply.Consent("让 Team 里的设备操作会话", "让" + who + "操作这个会话吗？", DemoShares.controlDetail(picked, Texts.shareLife(op.life)))
+                    }
+                    val until = DemoShares.seconds(op.life)?.let { now + it }
+                    given[op.session] = current(op.session, now).filter { x -> picked.none { it.id == x.member } } +
+                        picked.map { SessionShare(random(16).hex, false, it.name, control = op.control, until = until, member = it.id) }
+                    ShareReply.Done("已经共享给" + who + "（" + Texts.shareAccess(op.control) + "）", current(op.session, now), null)
+                }
+                is ManageOp.ShareLink -> {
+                    if (op.session in ended) return gone
+                    if (!op.granted) return ShareReply.Consent("共享给 Team 外面的人", "给一个只能看的链接吗？", DemoShares.linkDetail(Texts.shareLife(op.life)))
+                    val link = SharedLink(random(16).hex, DemoShares.url(peer), now + 600)
+                    given[op.session] = current(op.session, now) + SessionShare(link.id, true, "", waiting = true, until = link.until)
+                    ShareReply.Done("共享链接好了：10 分钟内有效，只能一台设备打开", current(op.session, now), link)
+                }
+                is ManageOp.Unshare -> {
+                    val sid = given.entries.firstOrNull { e -> e.value.any { it.id == op.id } }?.key
+                        ?: return ShareReply.Refused("no_share", "这个共享已经没有了：刷新一下")
+                    given[sid] = current(sid, now).filter { it.id != op.id }
+                    ShareReply.Done("已经停止共享", current(sid, now), null)
+                }
+                else -> ShareReply.Failed(RemoteFailure("bad_ask"))
+            }
+        }
+    }
+
+    /** 一个会话现在共享给了谁：到点了的、没人打开的链接过了 10 分钟的不算。调用时已经锁着 */
+    private fun current(sid: String, now: Double): List<SessionShare> =
+        given[sid].orEmpty().filter { s -> s.until.let { it == null || it > now } }
 
     /**
      * 一起恢复默认别名（和真的 cca team reset-aliases 一样算、一样说）：优先 team 给的，它没给的照第一个；有要改的先问（单子的编号是演示的），
@@ -1072,6 +1150,63 @@ object DemoReview {
 
     /** 定了以后：没有等着定的，还开着评审（宿主说的就是这样） */
     fun decided(r: Review?): Review? = r?.by?.let { Review.of(r.to, 0, emptyList(), by = it) }
+}
+
+/**
+ * 演示的会话共享（iPhone 的 DemoShares）：Team 里的几台设备；工作室的 Mac mini 上「部署排查」已经共享给了其中一台；别人共享给这台手机的一个会话
+ * （小李的，Codex）
+ */
+object DemoShares {
+    /** 已经共享着的那个会话（「部署排查」） */
+    val sid = "1".repeat(32)
+
+    val members = listOf(
+        ShareMember("b2b2b2b2b2b2b2b2", "MacBook Air", 40.0),
+        ShareMember("d4d4d4d4d4d4d4d4", "小王的 MacBook Pro", 20.0),
+        ShareMember("e5e5e5e5e5e5e5e5", "机房的 Linux", 3 * 3600.0),
+    )
+
+    fun first(now: Double): SessionShare =
+        SessionShare("d4".repeat(16), false, members[1].name, until = now + 5 * 3600, watching = true, member = members[1].id)
+
+    fun incoming(server: ServerRef, now: Double): Peer =
+        Peer("c3".repeat(16), "SHA256:demo-shared", "小李的 Mac Studio", now - 600, server, null, PeerShare("4".repeat(32), now + 50 * 60))
+
+    /** 共享来的那一个会话（和真的一样：只说得出是哪个程序、别名、什么时候起的）；t：演示开始的时候 */
+    fun sessions(p: Peer, t: Double): List<RemoteSession> {
+        val s = p.share ?: return emptyList()
+        return listOf(RemoteSession(s.sid, SessionInfo(p.name, "codex", "", "", t - 35 * 60, true, alias = "数据迁移"), online = true, viewers = 1))
+    }
+
+    fun seconds(l: ShareLife): Double? =
+        when (l) {
+            ShareLife.End -> null
+            ShareLife.HalfHour -> 1800.0
+            ShareLife.Hour -> 3600.0
+            ShareLife.Workday -> 8 * 3600.0
+            ShareLife.Day -> 86400.0
+            ShareLife.Week -> 7 * 86400.0
+        }
+
+    /** 演示的链接：样子和真的一样，服务器是演示的 */
+    fun url(p: Peer): String {
+        // URLEncoder 把空格写成 +：换成 %20（链接里照百分号转义读）
+        val name = URLEncoder.encode(p.name, "UTF-8").replace("+", "%20")
+        return "cca-remote://share?v=1&u=https%3A%2F%2Fdemo.example.com&c=DEMO-DEMO-DEMO-DEMO&n=" + name
+    }
+
+    // 电脑上的 cca 问的那两句的说明（和 bash 的 remote_share 一样）
+    fun controlDetail(to: List<ShareMember>, life: String): String {
+        val who = to.joinToString("、") { "「" + it.name + "」" }
+        val ids = to.joinToString("、") { "「" + it.name + "」是 " + it.id }
+        return who + "能接进这一个会话，看得到它最近留着的输出和之后屏幕上的一切，还能往里打字：等于能在这台机器上用这个账号让会话里的工具执行命令、改文件。" +
+            "改不了名、结束不了会话，看不到这台机器上别的会话。多久：" + life + "，随时能停止共享。只想让对方看的话，共享成「只能看」。" +
+            "有哪些设备是 Team 的服务器说的，要确认没弄错，就和对方对一下核对码：" + ids + "（对方运行 cca remote share 看得到自己的）。"
+    }
+
+    fun linkDetail(life: String): String =
+        "10 分钟内第一台打开链接的设备（手机上的 cca App、装了 cca 的电脑）能看这一个会话 " + life + "：它最近留着的输出和之后屏幕上的一切，里面有密钥、私人信息的话对方也看得到。" +
+            "对方只能看：打不了字、改不了名、结束不了会话，看不到这台机器上别的会话。到时间、会话结束或者你停止共享就断开。谁先打开就是谁的，只发给要给看的人。"
 }
 
 /**

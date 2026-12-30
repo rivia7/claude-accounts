@@ -15,16 +15,19 @@ public struct Peer: Codable, Hashable, Identifiable, Sendable {
     public let server: ServerRef
     /// 那台服务器是哪个 Team 的（名字，给人看的；维护者的服务器没有）
     public let team: String?
+    /// 不是配对：那台机器的主人只共享了一个会话给这台手机看（Share.swift）。这样的在 RemoteClient.shares 里，不在 peers 里
+    public let share: PeerShare?
 
     public var id: String { pid }
 
-    public init(pid: String, fp: String, name: String, at: Double, server: ServerRef, team: String?) {
+    public init(pid: String, fp: String, name: String, at: Double, server: ServerRef, team: String?, share: PeerShare? = nil) {
         self.pid = pid
         self.fp = fp
         self.name = name
         self.at = at
         self.server = server
         self.team = team
+        self.share = share
     }
 }
 
@@ -106,6 +109,8 @@ public final class RemoteClient: @unchecked Sendable {
     public static let peerName = 48
     private let store: RemoteStore
     private let lock = NSLock()
+    /// 改配对表时拿着（change）
+    private let bookLock = NSLock()
     private var requesters = [String: Requester]()
     /// 解开过的账号的状态（配对编号 → 那一份的 n 和解开的）：查的时候告诉服务器手里有哪一份（have），一样的它就不再发
     private var statuses = [String: (n: String, status: HostStatus)]()
@@ -223,22 +228,45 @@ public final class RemoteClient: @unchecked Sendable {
         }
     }
 
-    /// 这台服务器上一个配对都没有了：入口、记着的先后不留
+    /// 这台服务器上一个配对、一个共享来的会话都没有了：入口、记着的先后不留
     private func forgetNet(_ s: ServerRef) {
-        guard !peers().contains(where: { $0.server.url == s.url }) else { return }
+        guard !book().contains(where: { $0.server.url == s.url }) else { return }
         lock.withLock {
             nets[s.url] = nil
             try? store.setSecret(netKey(s), nil)
         }
     }
 
-    public func peers() -> [Peer] {
+    /// 配对过的机器
+    public func peers() -> [Peer] { book().filter { $0.share == nil } }
+
+    /// 别人只共享给这台手机看的会话（一个会话一项：Peer.share），照打开链接的先后；到点了的不算
+    public func shares() -> [Peer] {
+        let now = Date().timeIntervalSince1970
+        return book().filter { $0.share.map { $0.until > now } == true }
+    }
+
+    /// 配对表里的全部：配对的、共享来的
+    private func book() -> [Peer] {
         guard let d = store.peersData(), let all = try? JSONDecoder().decode([Peer].self, from: d) else { return [] }
         return all
     }
 
-    private func setPeers(_ all: [Peer]) throws {
-        try store.setPeersData(try JSONEncoder().encode(all))
+    /// 改配对表（读出来、改、写回是一口气的：列会话时去掉没有了的共享，可能和配对、取消配对同时）；没变的不写
+    private func change(_ edit: (inout [Peer]) -> Void) throws {
+        try bookLock.withLock {
+            let old = book()
+            var all = old
+            edit(&all)
+            if all != old { try store.setPeersData(try JSONEncoder().encode(all)) }
+        }
+    }
+
+    /// 配对表里去掉这几项（编号），它们的密钥也删掉
+    private func forget(_ pids: Set<String>) {
+        guard !pids.isEmpty else { return }
+        try? change { $0.removeAll { pids.contains($0.pid) } }
+        for p in pids { try? store.setSecret(pKey(p), nil) }
     }
 
     /// 这台设备在这台服务器上的指纹（设置页里显示前几位，电脑那头 `cca remote peers` 看得到同一个）
@@ -277,7 +305,8 @@ public final class RemoteClient: @unchecked Sendable {
 
     // MARK: 配对
 
-    /// 扫到的二维码（或者粘贴的链接）里的配对码：和那台机器配对。回配对表里新的那一项
+    /// 扫到的二维码（或者粘贴的链接）里的配对码：和那台机器配对。回配对表里新的那一项。共享的链接（PairInvite.share）也走这里：配好的那一项
+    /// 只有对方说的那一个会话（Peer.share），到点就没有了
     public func pair(_ invite: PairInvite, progress: @Sendable (PairStep) -> Void = { _ in }) async throws -> Peer {
         // 二维码里的入口先记下：这台手机连不上服务器自己的地址时，配对的请求就经它们走
         setEntries(invite.server, invite.entries, merge: true)
@@ -296,11 +325,12 @@ public final class RemoteClient: @unchecked Sendable {
         progress(.deriving)
         let k = await Task.detached(priority: .userInitiated) { pairKeys(invite.code) }.value
         let nb = random(32)
+        let once = invite.share ? LinkKey() : nil
+        let mine = pairMsg(k.keys, rid: k.rid, role: "b", fp: me.fp, nonce: nb, name: deviceName, x: once?.pub)
         progress(.asking)
         do {
             // 带上公钥：这台设备不在服务器的设备清单里，凭这次配对（知道配对码才知道 rid）让服务器认它
-            _ = try await req.post("pair_put", ["rid": k.rid, "pub": me.pub,
-                                                "m": pairMsg(k.keys, rid: k.rid, role: "b", fp: me.fp, nonce: nb, name: deviceName)])
+            _ = try await req.post("pair_put", ["rid": k.rid, "pub": me.pub, "m": mine])
         } catch let e as RemoteFailure where [400, 403, 404, 409].contains(e.status) {
             // 没有这个配对码（过期了、用过了）、它不是开给手机的：服务器对不认识的设备回的都一样
             throw RemoteFailure("no_pairing", status: e.status)
@@ -315,10 +345,15 @@ public final class RemoteClient: @unchecked Sendable {
                 }
             }
             guard let theirs else { throw RemoteFailure("no_answer") }
-            guard let opened = pairOpen(k.keys, rid: k.rid, role: "a", theirs.m), opened.fp == theirs.fp, opened.fp != me.fp else {
-                throw RemoteFailure("bad_peer")
+            // 链接说的是配对还是共享，要和对方封在里面的一样：别让一个共享的链接配成整台机器的，也别反过来
+            guard let opened = pairOpen(k.keys, rid: k.rid, role: "a", theirs.m), opened.fp == theirs.fp, opened.fp != me.fp,
+                  (opened.share != nil) == invite.share
+            else { throw RemoteFailure("bad_peer") }
+            var (p, pid) = pairSecret(k.kc, na: opened.n, nb: nb, fpa: opened.fp, fpb: me.fp)
+            if let offer = opened.share {
+                guard let made = once?.secret(p, host: offer.x) else { throw RemoteFailure("bad_peer") }
+                (p, pid) = made
             }
-            let (p, pid) = pairSecret(k.kc, na: opened.n, nb: nb, fpa: opened.fp, fpb: me.fp)
             progress(.confirming)
             var done = try await req.post("pair_commit", ["rid": k.rid, "pid": pid])["done"] as? Bool == true
             for _ in 0..<6 where !done {
@@ -329,14 +364,19 @@ public final class RemoteClient: @unchecked Sendable {
             // 名字先用服务器的设备清单里那台机器叫什么（访客问到的总是空的），再是它自己说的、二维码里写的
             let named = [theirs.listed, opened.name, invite.machine].map { clean($0, Self.peerName) }.first { !$0.isEmpty }
             let name = named ?? "电脑 \(pid.prefix(6))"
-            let peer = Peer(pid: pid, fp: opened.fp, name: name, at: Date().timeIntervalSince1970, server: invite.server, team: invite.team)
+            let now = Date().timeIntervalSince1970
+            let share = opened.share.map { PeerShare(sid: $0.sid, until: now + min($0.ttl, PeerShare.ttlMax)) }
+            let peer = Peer(pid: pid, fp: opened.fp, name: name, at: now, server: invite.server, team: invite.team, share: share)
             try store.setSecret(pKey(pid), p)
-            // 同一台服务器上的同一台机器以前配过的换掉（服务器上也是换掉）；别的服务器上的照旧
-            var all = peers()
-            let old = all.filter { ($0.fp == peer.fp && $0.server.url == peer.server.url) || $0.pid == pid }
-            all.removeAll { x in old.contains { $0.pid == x.pid } }
-            all.append(peer)
-            try setPeers(all)
+            // 同一台服务器上的同一台机器以前配过的换掉（服务器上也是换掉）；别的服务器上的照旧。共享的只换掉同一个会话的那一个：和配对、别的会话不相干
+            var old = [Peer]()
+            try change { all in
+                old = all.filter {
+                    ($0.fp == peer.fp && $0.server.url == peer.server.url && $0.share?.sid == share?.sid) || $0.pid == pid
+                }
+                all.removeAll { x in old.contains { $0.pid == x.pid } }
+                all.append(peer)
+            }
             for o in old where o.pid != pid {
                 try? store.setSecret(pKey(o.pid), nil)
             }
@@ -353,7 +393,7 @@ public final class RemoteClient: @unchecked Sendable {
         }
     }
 
-    /// 取消配对：服务器上的记录删掉（删不成也不拦着，回 false），这台设备上的密钥、配对表里的那一项删掉
+    /// 取消配对：服务器上的记录删掉（删不成也不拦着，回 false），这台设备上的密钥、配对表里的那一项删掉。共享来的会话「不再显示」也是它
     @discardableResult
     public func unpair(_ peer: Peer) async -> Bool {
         var told = true
@@ -362,17 +402,19 @@ public final class RemoteClient: @unchecked Sendable {
         } catch {
             told = false
         }
-        try? setPeers(peers().filter { $0.pid != peer.pid })
-        try? store.setSecret(pKey(peer.pid), nil)
+        forget([peer.pid])
         forgetNet(peer.server)
         return told
     }
 
     // MARK: 会话
 
-    /// 配对过的机器和它们上面可以接入的会话（照配对表的先后）。每台服务器问一次
+    /// 配对过的机器和它们上面可以接入的会话（照配对表的先后），再是共享来的会话（peer.share 不是 nil 的，各只有那一个会话）。每台服务器问一次。
+    /// 共享来的到点了、服务器说没有了（对方停了、会话结束了）的从配对表里去掉，不在回的里面
     public func list() async -> [PeerListing] {
-        let all = peers()
+        let now = Date().timeIntervalSince1970
+        forget(Set(book().filter { $0.share.map { $0.until <= now } == true }.map(\.pid)))
+        let all = peers() + shares()
         var byServer = [ServerRef: [Peer]]()
         for p in all {
             byServer[p.server, default: []].append(p)
@@ -388,26 +430,39 @@ public final class RemoteClient: @unchecked Sendable {
                 }
             }
         }
-        return all.compactMap { out[$0.pid] }
+        let over = Set(out.values.filter { $0.gone && $0.peer.share != nil }.map(\.peer.pid))
+        forget(over)
+        for s in Set(all.filter { over.contains($0.pid) }.map(\.server)) { forgetNet(s) }
+        return all.compactMap { over.contains($0.pid) ? nil : out[$0.pid] }
     }
 
     private func list(on server: ServerRef, _ ps: [Peer]) async -> [PeerListing] {
         let j: [String: Any]
         // 手里有的账号的状态是哪一份（可以是空的：带了 have 的，3.7.5 起的服务器才回 status）
         let have = lock.withLock { Dictionary(ps.compactMap { p in statuses[p.pid].map { (p.pid, $0.n) } }, uniquingKeysWith: { a, _ in a }) }
+        var ask: [String: Any] = ["pids": ps.map(\.pid), "have": have]
+        // 有共享来的才说：认得共享的服务器（级别 6 起）回的里面也有这一项
+        if ps.contains(where: { $0.share != nil }) { ask["shares"] = true }
         do {
-            j = try await requester(server).post("relay_list", ["pids": ps.map(\.pid), "have": have])
+            j = try await requester(server).post("relay_list", ask)
         } catch {
             let f = error as? RemoteFailure ?? RemoteFailure("error")
-            // 没问到：账号的状态照手里那一份（界面上写着是多久以前的）
-            return ps.map { p in PeerListing(peer: p, gone: false, sessions: [], failure: f, status: lock.withLock { statuses[p.pid]?.status }) }
+            // 没问到：账号的状态照手里那一份（界面上写着是多久以前的）。这台手机在那台服务器上只有共享来的、都没有了的话，服务器连它也不认了
+            let unknown = f.code == "unknown_device" && f.status == 403
+            return ps.map { p in
+                PeerListing(peer: p, gone: unknown && p.share != nil, sessions: [], failure: f, status: lock.withLock { statuses[p.pid]?.status })
+            }
         }
+        let shared = jsonBool(j["shares"]) == true
         let known = j["peers"] as? [String: Any] ?? [:]
         let rows = j["sessions"] as? [String: Any] ?? [:]
         let served = j["status"] is [String: Any]
         let status = j["status"] as? [String: Any] ?? [:]
         let now = Date().timeIntervalSince1970
         let listed = ps.map { peer in
+            if let share = peer.share {
+                return sharedRow(peer, share, known: known[peer.pid] as? [String: Any], rows: rows[peer.pid], served: shared)
+            }
             guard let p = store.secret(pKey(peer.pid)) else {
                 return PeerListing(peer: peer, gone: known[peer.pid] == nil, sessions: [], failure: RemoteFailure("no_key"), statusServed: served)
             }
@@ -445,6 +500,39 @@ public final class RemoteClient: @unchecked Sendable {
         return listed
     }
 
+    /// relay_list 回的一个共享来的会话：peers 里的那一行有 share（还剩多少秒），会话只认链接里说的那一个，说明里别的都不要（SessionInfo.watched：总是只看）。
+    /// 服务器认得共享（served）又不在回的里面的是没有了；旧版的服务器（退回去了）说不准，当没问到
+    private func sharedRow(_ peer: Peer, _ share: PeerShare, known: [String: Any]?, rows: Any?, served: Bool) -> PeerListing {
+        guard let p = store.secret(pKey(peer.pid)) else {
+            return PeerListing(peer: peer, gone: known == nil && served, sessions: [], failure: RemoteFailure("no_key"))
+        }
+        guard let row = known?["share"] as? [String: Any] else {
+            return PeerListing(peer: peer, gone: served, sessions: [], failure: served ? nil : RemoteFailure("old_server"))
+        }
+        let keys = dirKeys(p)
+        var one: RemoteSession?
+        for r in rows as? [Any] ?? [] {
+            guard one == nil, let r = r as? [String: Any], r["sid"] as? String == share.sid,
+                  let info = dirOpen(keys, pid: peer.pid, sid: share.sid, r["blob"]) else { continue }
+            one = RemoteSession(sid: share.sid, info: info.watched, online: r["online"] as? Bool == true, viewers: jsonInt(r["viewers"]) ?? 0,
+                                busy: r["busy"] as? Bool == true)
+        }
+        lock.withLock { lans[peer.pid] = [share.sid: []] }   // 共享的不走局域网直连
+        // 到点的时候以服务器说的为准：这台手机的钟改过、差得多了才换（每次都差一点，不为它写文件）
+        var now = peer
+        if let left = jsonNumber(row["left"]), left.isFinite, left >= 0 {
+            let until = Date().timeIntervalSince1970 + min(left, PeerShare.ttlMax)
+            if abs(until - share.until) > 60 {
+                now = Peer(pid: peer.pid, fp: peer.fp, name: peer.name, at: peer.at, server: peer.server, team: peer.team,
+                           share: PeerShare(sid: share.sid, until: until))
+                try? change { all in
+                    if let i = all.firstIndex(of: peer) { all[i] = now }
+                }
+            }
+        }
+        return PeerListing(peer: now, gone: false, sessions: one.map { [$0] } ?? [], failure: nil)
+    }
+
     /// relay_list 回的一个配对的状态（`{"blob", "age"}`，和手里那一份一样的是 `{"same": true, "age"}`）：解开、记下；没有的（还没放过、
     /// 服务器重启过、对方取消了配对）、解不开的把手里那一份也忘掉
     private func statusOf(_ pid: String, p: Bytes, row: Any?, now: Double) -> HostStatus? {
@@ -473,13 +561,22 @@ public final class RemoteClient: @unchecked Sendable {
     func link(_ peer: Peer, sid: String, cols: Int, rows: Int, readOnly: Bool, first: Bytes? = nil, queue: DispatchQueue,
               events: Link.Events) async throws -> Link {
         guard Frame.validSize(cols, rows), let p = store.secret(pKey(peer.pid)) else { throw RemoteFailure("error") }
+        // 别人只共享了一个会话给这台手机看：别的会话接不了，只看（宿主那头也只替它转只看的那几样）
+        if let s = peer.share, s.sid != sid { throw RemoteFailure("no_session") }
+        let readOnly = readOnly || peer.share != nil
         let req = try requester(peer.server)
         try await learn(peer, sid: sid)
         if let l = await direct(peer, sid: sid, p: p, me: req.identity.fp, cols: cols, rows: rows, readOnly: readOnly, first: first,
                                 queue: queue, events: events) {
             return l
         }
-        let t = try await req.post("relay_attach", ["sid": sid, "pid": peer.pid])
+        let t: [String: Any]
+        do {
+            t = try await req.post("relay_attach", ["sid": sid, "pid": peer.pid])
+        } catch let f as RemoteFailure where peer.share != nil && (f.code == "no_session" || f.code == "unknown_device") {
+            // 共享没有了和会话没有了，服务器回的一样：再列一次分得出来（会话那头正在重连的，共享还在）
+            throw await ended(peer) ? RemoteFailure("unshared") : f
+        }
         guard let tid = t["tid"] as? String, tid.count == 32, Bytes.unhex(tid) != nil, let ts = t["tkey"] as? String,
               let tkey = Bytes.unb64(ts), tkey.count == 32, let port = jsonInt(t["port"]), (1...65535).contains(port),
               let channel = Channel(p: p, pid: peer.pid, sid: sid, fpH: peer.fp, fpV: req.identity.fp)
@@ -500,6 +597,14 @@ public final class RemoteClient: @unchecked Sendable {
         }
         link.start()
         return link
+    }
+
+    /// 别人共享来的会话：是不是没有了（对方停了、到点了、会话结束了）。没有了就从配对表里去掉；没问到的不算
+    private func ended(_ peer: Peer) async -> Bool {
+        guard await list(on: peer.server, [peer]).first?.gone == true else { return false }
+        forget([peer.pid])
+        forgetNet(peer.server)
+        return true
     }
 
     /// 还没列到的会话（刚远程启动的、上次列会话以后才起的）、启动器：先只列这一台电脑，记下会话的说明里宿主在局域网里的地址再接
@@ -574,6 +679,20 @@ public final class RemoteClient: @unchecked Sendable {
         return await awaitReply(timeout: ManageWait.timeout(op), read: SwarmReply.parse) { events in
             try await self.link(peer, sid: launcher, cols: 80, rows: 24, readOnly: false, first: ask,
                                 queue: DispatchQueue(label: "cca.remote.swarm"), events: events)
+        }
+    }
+
+    /// 把那台机器上的一个会话共享出去、看它共享给了谁、停止一个共享（op 是 shareList、share、shareLink、unshare，Share.swift）：和 manage 一样进启动器
+    /// （票据、开场白、握手），头一帧是 MANAGE，等它回话（MANAGED）。看的那一样启动器自己答，别的运行 cca 的同一条命令；从要票据算起最多等多久见 ManageWait
+    public func sharing(_ peer: Peer, launcher: String, op: ManageOp) async -> ShareReply {
+        switch op {
+        case .shareList, .share, .shareLink, .unshare: break
+        default: return .failed(RemoteFailure("bad_ask"))
+        }
+        guard let ask = op.frame else { return .failed(RemoteFailure("bad_ask")) }
+        return await awaitReply(timeout: ManageWait.timeout(op), read: ShareReply.parse) { events in
+            try await self.link(peer, sid: launcher, cols: 80, rows: 24, readOnly: false, first: ask,
+                                queue: DispatchQueue(label: "cca.remote.share"), events: events)
         }
     }
 

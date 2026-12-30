@@ -22,7 +22,7 @@ use super::sig;
 use super::vt::{
     osc_note_text, osc_state, osc_state_word, osc_title, replay_bytes, typing, Class, Modes, Part, Ring, Route, Scanner, Seg,
 };
-use super::{hook, popup};
+use super::{hook, popup, share};
 use crate::py::fs;
 use crate::py::rand::token_hex;
 use crate::py::time::{monotonic, time};
@@ -51,7 +51,8 @@ const LOCAL_DROP: usize = 2 * 1024 * 1024;
 const VIEWER_HIGH: usize = 2 * 1024 * 1024;
 /// 还没写进 pty 的输入最多攒这么多
 const INPUT_HIGH: usize = 1024 * 1024;
-const MAX_VIEWERS: usize = 8;
+/// socket 上同时最多几处：经转接进程来的（配对过的、会话共享给的各有名额）都占满了，也还留着几处给这台机器上的终端、界面 App 和来问状态的
+const MAX_VIEWERS: usize = super::link::MAX_KIDS + super::link::LENT_EACH * super::share::PER_SESSION + 4;
 /// 会话里的钩子推通知：一下子最多几条，之后每几秒一条（Claude Code 一轮做完、等你回答时各推一条，用不了更多）
 pub const NOTE_BURST: f64 = 5.0;
 pub const NOTE_GAP: f64 = 3.0;
@@ -101,10 +102,14 @@ struct Viewer {
     fill: bool,
     /// 回放按写的时候的大小一段一段给（`FLAG_SIZED`：`PAST`）
     sized: bool,
+    /// 只要画面（`FLAG_SCREEN`）
+    screen: bool,
     dead: bool,
     route: Route,
     /// 正在收的一张图片（`IMAGE`）
     image: local::ImageIn,
+    /// 经转接进程接进来的：是哪个配对、共享（`WHO`）
+    who: Option<String>,
 }
 
 /// 转接进程（`remote-link`）
@@ -117,8 +122,8 @@ struct LinkProc {
     out: VecDeque<u8>,
     /// 什么时候再看一眼（隔 2 秒）、它退出了过多久再起
     retry: Respawn,
-    /// 这台机器用不了中转（它自己说的）：不再试
-    off: bool,
+    /// 这台机器用不了中转（它自己说的）：不再试，除非又共享了（共享的时候问过服务器，用得了）——记着那时候共享的表的样子
+    off: Option<peers::Stamp>,
 }
 
 fn spawn_link(sid: &str) -> Option<Child> {
@@ -638,6 +643,8 @@ impl Host {
             image: local::takes_images(&self.meta.tool),
             turn: self.worker.as_ref().map(|w| w.turn.clone()),
             review: self.review.now.clone(),
+            share: true,
+            who: self.viewers.iter().filter(|v| v.size.is_some() && !v.dead).filter_map(|v| v.who.clone()).collect(),
         }
     }
 
@@ -886,8 +893,10 @@ impl Host {
         }
         for v in self.viewers.iter_mut().filter(|v| v.size.is_some() && !v.dead) {
             out.clear();
+            let whole = primary == Some(Who::Viewer(v.id)) && !v.screen;
             for ((seg, bytes), h) in pieces().zip(&hide) {
-                v.route.take((primary == Some(Who::Viewer(v.id)) || seg.class.for_all()) && !h.viewers, seg, bytes, &mut out);
+                let some = if v.screen { seg.class.replayed() } else { seg.class.for_all() };
+                v.route.take((whole || some) && !h.viewers, seg, bytes, &mut out);
             }
             if !out.is_empty() {
                 push(&mut v.out, &local::frame(local::OUTPUT, &out));
@@ -1253,9 +1262,11 @@ impl Host {
                         zoom: false,
                         fill: false,
                         sized: false,
+                        screen: false,
                         dead: false,
                         route: Route::default(),
                         image: local::ImageIn::default(),
+                        who: None,
                     });
                 }
                 Err(_) => return,
@@ -1304,6 +1315,7 @@ impl Host {
                     self.viewers[i].passive = payload[1] & local::FLAG_PASSIVE != 0;
                     self.viewers[i].zoom = payload[1] & local::FLAG_ZOOM != 0;
                     self.viewers[i].sized = payload[1] & local::FLAG_SIZED != 0;
+                    self.viewers[i].screen = payload[1] & local::FLAG_SCREEN != 0;
                     // 能缩放的（iOS 上的 App）一接上就照它排，和它打了字一样；之后照旧谁最后打字照谁（2026-11-27 用户定的）。
                     // 只看的不算：它打不了字，照它排的话别处平白变窄、又抢不回来以外的人都得先打一个键
                     let v = &self.viewers[i];
@@ -1361,6 +1373,10 @@ impl Host {
                 local::DETACH => {
                     self.viewers[i].dead = true;
                     break;
+                }
+                // 转接进程说它替谁接进来的（配对的、共享的编号）
+                local::WHO => {
+                    self.viewers[i].who = String::from_utf8(payload).ok().filter(|s| peers::hex32(s));
                 }
                 local::STATUS_REQ => {
                     let st = local::frame(local::STATUS, self.status().to_json().as_bytes());
@@ -1442,24 +1458,28 @@ impl Host {
         }
     }
 
-    /// 配对过别的机器（有配对表）就让转接进程跑着；它退出了过一会儿再起（一次比一次久，最多一分钟）
+    /// 配对过别的机器（有配对表）、共享了这个会话就让转接进程跑着；它退出了过一会儿再起（一次比一次久，最多一分钟）
     fn link_tick(&mut self, now: f64) {
         let l = &mut self.link;
-        if l.off || now < l.retry.next {
+        if now < l.retry.next {
             return;
         }
         l.retry.next = now + 2.0;
+        if l.off.is_some_and(|then| then == share::stamp()) {
+            return;
+        }
+        l.off = None;
         if let Some(child) = l.child.as_mut() {
             match child.try_wait() {
                 Ok(None) => return,
-                Ok(Some(st)) if st.code() == Some(link::EXIT_OFF) => l.off = true,
+                Ok(Some(st)) if st.code() == Some(link::EXIT_OFF) => l.off = Some(share::stamp()),
                 _ => l.retry.failed(now),
             }
             l.child = None;
             l.out.clear(); // 是给那根管道的（可能写了半帧）：下一个转接进程从头来
             return;
         }
-        if peers::stamp().is_some() {
+        if peers::stamp().is_some() || share::any_for(&self.meta.sid) {
             l.child = spawn_link(&self.meta.sid);
             l.retry.started(now);
             if l.child.is_none() {

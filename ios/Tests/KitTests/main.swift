@@ -138,6 +138,17 @@ func relayNonce(_ line: String) -> String {
     line.split(separator: " ").dropFirst(3).first.map(String.init) ?? ""
 }
 
+/// 只在内存里的配对表和密钥
+final class MemStore: RemoteStore {
+    private var secrets = [String: Bytes]()
+    private var peers: Data?
+
+    func secret(_ key: String) -> Bytes? { secrets[key] }
+    func setSecret(_ key: String, _ value: Bytes?) throws { secrets[key] = value }
+    func peersData() -> Data? { peers }
+    func setPeersData(_ data: Data) throws { peers = data }
+}
+
 /// 几条线一起往里放的一个值
 final class Held<T>: @unchecked Sendable {
     private let lock = NSLock()
@@ -219,6 +230,23 @@ if let p = v["pair"] as? [String: Any] {
     let s = pairSecret(k.kc, na: hx(p["n_a"]), nb: hx(p["nb"]), fpa: p["fp_a"] as? String ?? "", fpb: p["fp_b"] as? String ?? "")
     check(s.p == hx(p["p"]) && s.pid == p["pid"] as? String, "P 和配对编号")
     out["msg_b"] = pairMsg(k.keys, rid: rid, role: "b", fp: p["fp_b"] as? String ?? "", nonce: hx(p["nb"]), name: "我的 iPhone")
+    // 共享一个会话的：宿主在里面多写两项，share（给看哪个会话、看多少秒）和一把只用这一次的公钥 x
+    let want = p["share"] as? [String: Any] ?? [:]
+    let lent = pairOpen(k.keys, rid: rid, role: "a", p["msg_share"])
+    check(lent?.fp == p["fp_a"] as? String && lent?.share?.sid == want["sid"] as? String && lent?.share?.ttl == jsonNumber(want["ttl"])
+          && lent?.share?.x == hx(p["x_a"]) && opened != nil && opened?.share == nil,
+          "共享一个会话的：读得出给看哪个会话、看多久、一次性的公钥；普通的配对没有这几项")
+    let odd = p["share_odd"] as? [Any] ?? []
+    check(odd.count == 10 && odd.allSatisfy { pairOpen(k.keys, rid: rid, role: "a", $0) == nil },
+          "写着 share、样子又不对的：不猜它是配对还是共享，当解不开")
+    // 这边放的那一份也带一把，两边算出同一把 P（kit::spec 拿它自己的私钥算一遍）；公钥不像样的不算
+    let once = LinkKey()
+    let link = once.secret(s.p, host: lent?.share?.x ?? [])
+    let bad: [Bytes] = [[], Bytes(repeating: 1, count: 31), Bytes(repeating: 0, count: 32)]
+    check(link != nil && link?.p != s.p && link?.pid != s.pid && LinkKey().pub != once.pub && bad.allSatisfy { once.secret(s.p, host: $0) == nil },
+          "共享的链接：密钥里掺着一次性的 X25519，不像样的公钥不算")
+    let mine = pairMsg(k.keys, rid: rid, role: "b", fp: p["fp_b"] as? String ?? "", nonce: hx(p["nb"]), name: "我的 iPhone", x: once.pub)
+    out["link"] = ["msg": mine, "p": link?.p.hex ?? "", "pid": link?.pid ?? ""] as [String: Any]
 }
 
 // 会话的说明
@@ -246,6 +274,15 @@ if let d = v["dir"] as? [String: Any] {
     check(tools?.canRename == true && tools?.canImage == true && info?.canRename == false && info?.canImage == false
           && control?.canRename == false && control?.canImage == false && odd?.canRename == false && odd?.canImage == false,
           "说明里 rename、image 是 true（能操作的配对）才改得了名、贴得了图片；只让看的写了也不算，不是 true 的不算")
+    // 会话共享（Share.swift）：共享得了、现在共享着几个（只给能操作的配对）；别人只共享给这台手机看的，说明里只留那几样
+    let lend = dirOpen(keys, pid: pid, sid: sid, d["share"]), lendView = dirOpen(keys, pid: pid, sid: sid, d["share_view"])
+    let lendOdd = dirOpen(keys, pid: pid, sid: sid, d["share_odd"])
+    check(lend?.canShare == true && lend?.shared == 3 && lendView?.canShare == false && lendView?.shared == 0 && lendOdd?.canShare == false
+          && lendOdd?.shared == 0 && control?.canShare == false && control?.shared == 0,
+          "说明里 share 是 true（能操作的配对）才共享得了，shared 是现在共享着几个；只让看的写了也不算，不是 true 的、负数不算")
+    check(lend?.canEnd == true && lend?.lan.count == 1 && lend?.watched == SessionInfo(machine: "box", tool: "claude", name: "", cwd: "",
+                                                                                     since: 1763800000.5, viewOnly: true, alias: "部署"),
+          "别人只共享给这台手机看的：只留程序、机器、别名、什么时候起的，总是只看：\(String(describing: lend?.watched))")
     let lanWant = w["lan"] as? [String] ?? []
     check(lanWant.count == 4 && dirOpen(keys, pid: pid, sid: sid, d["lan"])?.lan == lanWant && info?.lan == [],
           "宿主在局域网里的地址：IPv4 的 IP:端口，样子不对的、端口是 0 的不要，最多 4 个（和辅助程序 far.rs 的 lan_of 一样）；没有是空的")
@@ -434,7 +471,8 @@ check(pinOf(certificate: [0x30, 0x03, 0x02, 0x01, 0x01]) == nil, "不是证书")
 for l in v["links"] as? [[String: Any]] ?? [] {
     let inv = PairInvite(l["link"] as? String ?? "")
     check(inv?.server.url == l["url"] as? String && inv?.server.pins == l["pins"] as? [String] && inv.map { codeText($0.code) } == l["code"] as? String
-          && inv?.machine == l["name"] as? String && inv?.team == l["team"] as? String && inv?.entries == (l["entries"] as? [String] ?? []),
+          && inv?.machine == l["name"] as? String && inv?.team == l["team"] as? String && inv?.entries == (l["entries"] as? [String] ?? [])
+          && inv?.share == l["share"] as? Bool,
           "链接 \(l["link"] ?? "")")
 }
 for bad in v["bad_links"] as? [String] ?? [] {
@@ -2706,6 +2744,103 @@ if let c = v["chan"] as? [String: Any] {
         check(closed.value == "nohost" && routedTo.value.map { $0.0 == "u0" && $0.1.isEmpty } == true && good.hits == 1,
               "中转回了话（宿主这会儿不在）就是结果：不换地址再试，这条路记成通的：\(String(describing: closed.value)) \(String(describing: routedTo.value))")
     }
+}
+
+// ---- 会话共享（Share.swift）：MANAGE 的四样（和辅助程序 ops.rs 的 Op::parse 认的一样）、MANAGED 的回话（share_reply、share_done），
+// 配对表里别人共享来的那几项 ----
+do {
+    let s1 = String(repeating: "ab", count: 16), s2 = String(repeating: "cd", count: 16)
+    check(mp(.shareList(session: s1)) == #"{"v":1,"op":"share_list","sid":"\#(s1)"}"# && mp(.unshare(id: s2)) == #"{"v":1,"op":"unshare","id":"\#(s2)"}"#,
+          "MANAGE：看会话共享给了谁、停止一个共享")
+    check(mp(.share(session: s1, to: [macc, macc2], control: false, life: .end, granted: false))
+            == #"{"v":1,"op":"share","sid":"\#(s1)","to":["\#(macc)","\#(macc2)"],"on":false,"for":"end"}"#
+          && mp(.share(session: s1, to: [macc], control: true, life: .week, granted: true))
+            == #"{"v":1,"op":"share","sid":"\#(s1)","to":["\#(macc)"],"on":true,"for":"7d","g":"remote_share"}"#,
+          "MANAGE：共享给 Team 里的设备（给谁、能不能操作、多久都写着；同意了带 g）")
+    check(mp(.shareLink(session: s1, life: .halfHour, granted: false)) == #"{"v":1,"op":"share_link","sid":"\#(s1)","for":"30m"}"#
+          && mp(.shareLink(session: s1, life: .day, granted: true)) == #"{"v":1,"op":"share_link","sid":"\#(s1)","for":"1d","g":"remote_share"}"#,
+          "MANAGE：给 Team 外面的人一个链接（同意了带 g）")
+    let nine = (0..<9).map { "000000000000000\($0)" }
+    let bad: [ManageOp] = [
+        .shareList(session: "abababab"), .shareList(session: s1.uppercased()), .unshare(id: macc), .shareLink(session: "x", life: .hour, granted: false),
+        .shareLink(session: s1, life: .end, granted: true), .shareLink(session: s1, life: .week, granted: true),
+        .share(session: s1, to: [], control: false, life: .end, granted: false), .share(session: s1, to: nine, control: false, life: .end, granted: false),
+        .share(session: s1, to: [macc, macc], control: false, life: .end, granted: false),
+        .share(session: s1, to: ["home-mini"], control: false, life: .end, granted: false),
+        .share(session: s1, to: [macc], control: false, life: .halfHour, granted: false), .share(session: "x", to: [macc], control: true, life: .end, granted: true),
+    ]
+    check(bad.allSatisfy { $0.payload == nil } && mp(.share(session: s1, to: Array(nine.prefix(8)), control: false, life: .end, granted: false)) != nil,
+          "MANAGE：会话、设备、共享的编号样子不对的，一台都没说、重复、超过 8 台的，链接到会话结束、超过一天的都不发")
+    check(ManageWait.timeout(.share(session: s1, to: [macc], control: false, life: .end, granted: false)) == 90
+          && ManageWait.timeout(.shareLink(session: s1, life: .hour, granted: false)) == 90 && ManageWait.timeout(.shareList(session: s1)) == 30
+          && ManageWait.timeout(.unshare(id: s1)) == 30, "共享要问 Team 的服务器：多等一会儿")
+
+    let given: [String: Any] = ["id": s2, "kind": "team", "name": "home-mini", "access": "control", "state": "ok", "since_epoch": 1794000000,
+                                "until_epoch": NSNull(), "watching": true, "member": macc]
+    let open: [String: Any] = ["id": s1, "kind": "link", "name": "", "access": "view", "state": "waiting", "since_epoch": 1794000000,
+                               "until_epoch": 1794000600, "watching": false]
+    let mine = SessionShare(id: s2, outside: false, name: "home-mini", control: true, watching: true, member: macc)
+    let link = SessionShare(id: s1, outside: true, name: "", waiting: true, until: 1794000600)
+    let read = { (j: [String: Any]) in ShareReply.parse(Bytes(try! JSONSerialization.data(withJSONObject: j.merging(["v": 1]) { $1 }))) }
+    let said = { (j: [String: Any]) in read(j.merging(["ok": true]) { $1 }) }
+    let row = { (id: String, name: String, seen: Any) -> [String: Any] in ["id": id, "name": name, "seen_age": seen] }
+    check(said(["share": ["team": "Team A", "members": [row(macc, "home-mini", 12.5), row(macc2, " \u{7}", NSNull()), row("X", "编号不对的", 1)], "more": 2,
+                          "shares": [given, open, ["id": "x"]], "error": NSNull()] as [String: Any]])
+            == .list(SessionSharing(team: "Team A", members: [ShareMember(id: macc, name: "home-mini", seenAge: 12.5), ShareMember(id: macc2, name: macc2)],
+                                    more: 2, shares: [mine, link])),
+          "MANAGED：能共享给谁、现在共享给了谁（编号不对的不要，没有名字的拿编号当名字）")
+    check(said(["share": ["team": NSNull(), "members": NSNull(), "more": 0, "shares": [Any](), "error": " 服务器要\u{1b}更新 "] as [String: Any]])
+            == .list(SessionSharing(team: nil, members: nil, shares: [], error: "服务器要更新"))
+          && said(["share": ["team": "Team A", "members": [Any]()] as [String: Any]]) == nil && said(["share": 5]) == nil,
+          "MANAGED：没问到能共享给谁（原因清理过）；没说共享给了谁的不认")
+    let odd = SessionShare(json: ["id": s1, "kind": "guest", "name": "a\u{202e}b", "access": "control", "state": "ok", "until_epoch": -5, "member": macc] as [String: Any])
+    check(odd == SessionShare(id: s1, outside: true, name: "ab") && odd?.control == false && SessionShare(id: s1, outside: true, name: "", control: true).control == false,
+          "共享的一项：不说是 Team 里的都当外面的，外面的写着能操作也只能看")
+    check(said(["text": " 已经共享给「home-mini」（能操作）\u{7}", "shares": [given]]) == .done(text: "已经共享给「home-mini」（能操作）", shares: [mine], link: nil)
+          && said(["text": "已经停止共享"]) == .done(text: "已经停止共享", shares: nil, link: nil) && said(["pending": true]) == .pending,
+          "MANAGED：共享好了、停了（会话已经不在了的没有 shares）、一时没做完")
+    let links = v["links"] as? [[String: Any]] ?? []
+    let linked = { (share: Bool) in links.first { $0["share"] as? Bool == share }.flatMap { $0["link"] as? String } ?? "" }
+    let url = linked(true)
+    check(said(["text": "共享链接好了", "link": url, "id": s1, "until": 1794000600, "shares": [open]])
+            == .done(text: "共享链接好了", shares: [link], link: SharedLink(id: s1, url: url, until: 1794000600))
+          && !linked(false).isEmpty && said(["text": "", "link": linked(false), "id": s1, "shares": [Any]()]) == nil
+          && said(["text": "", "link": "https://example.com/", "id": s1, "shares": [Any]()]) == nil && said(["text": "", "link": url, "shares": [Any]()]) == nil,
+          "MANAGED：开好的链接；不是共享链接的（配对的、别的网址）、没有编号的不认")
+    let long = String(repeating: "长", count: 700)
+    let ask = { (item: String) in
+        read(["ok": false, "code": "consent", "item": item, "title": "共享给 Team 外面的人", "question": "给一个只能看的链接吗？", "detail": long, "text": "要先同意"])
+    }
+    check(ask("remote_share") == .consent(title: "共享给 Team 外面的人", question: "给一个只能看的链接吗？", detail: String(long.prefix(600)))
+          && ask("remote_pair") == .refused(code: "host_consent", text: ""), "MANAGED：要先同意的（说明最多 600 个字）；问的不是共享的不替它同意")
+    check(read(["ok": false, "code": "no_share", "text": "这个共享已经没有了：刷新一下"]) == .refused(code: "no_share", text: "这个共享已经没有了：刷新一下")
+          && ShareReply.parse(Bytes(utf8: "好了")) == nil, "MANAGED：没做的原因；样子不对的不认")
+
+    // 配对表：别人共享来的那几项和配对的分开，到点了的不算；没有 share 的旧文件照样读
+    let store = MemStore(), now = Date().timeIntervalSince1970
+    let server = ServerRef(url: "https://192.0.2.10:18443", pins: [])!, other = ServerRef(url: "https://192.0.2.11:18443", pins: [])!
+    let old = #"[{"pid":"\#(s1)","fp":"SHA256:a","name":"box","at":1794000000.5,"server":{"url":"https://192.0.2.10:18443","pins":[]}}]"#
+    try? store.setPeersData(Data(old.utf8))
+    let client = RemoteClient(store: store, deviceName: "x")
+    let box = Peer(pid: s1, fp: "SHA256:a", name: "box", at: 1794000000.5, server: server, team: nil)
+    check(client.peers() == [box] && client.shares().isEmpty, "以前的配对表（没有 share）照样读：都是配对的")
+    let lent = Peer(pid: s2, fp: "SHA256:b", name: "build-mac", at: now, server: other, team: "Team A", share: PeerShare(sid: s1, until: now + 600))
+    let over = Peer(pid: macc + macc, fp: "SHA256:b", name: "build-mac", at: now, server: other, team: "Team A", share: PeerShare(sid: s2, until: now - 1))
+    try? store.setPeersData(try! JSONEncoder().encode([lent, box, over]))
+    try? store.setSecret("p " + s1, Bytes(repeating: 1, count: 32))
+    try? store.setSecret("p " + s2, Bytes(repeating: 2, count: 32))
+    check(client.peers() == [box] && client.shares() == [lent] && client.servers() == [server] && client.noteKeys().map(\.pid) == [s1],
+          "别人共享来的会话不算配对的机器（不登记推送、不拿它的通知密钥）；到点了的不算")
+    let att = Attachment(client: client, peer: lent, sid: s1, cols: 80, rows: 24, readOnly: false)
+    let done = DispatchSemaphore(value: 0), why = Held<String>()
+    Task {
+        do {
+            _ = try await client.link(lent, sid: s2, cols: 80, rows: 24, readOnly: false, queue: DispatchQueue(label: "kit-tests.share"), events: Link.Events())
+        } catch { why.set((error as? RemoteFailure)?.code ?? "?") }
+        done.signal()
+    }
+    _ = done.wait(timeout: .now() + 10)
+    check(att.readOnly && why.value == "no_session", "别人共享来的：总是只看，只接得了那一个会话（别的不去问服务器）")
 }
 
 print("通过 \(passed)，失败 \(failed)")

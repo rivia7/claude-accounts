@@ -3,12 +3,15 @@
 //!
 //! 那台机器允许这台机器远程启动时（launch.rs），它的启动器也在里面：在服务器上登记成一个“会话”，说明用另一把密钥封
 //! （`crypto::launch_open`，server/README.md「启动器」），打开了是一份模板的清单（`FarLauncher`）。
+//!
+//! 共享给这台机器的会话（share.rs：不是配对过的机器，只有这一个会话）也从这里来：Team 里的设备共享的，问服务器时一起要（`shares`）；打开了链接的，
+//! 去链接里写着的那台服务器问。它们带着 `Loan`：改名、结束会话、评审的按钮、局域网直连都没有，经链接的只能看。
 
-use super::crypto;
 use super::local::{alias_text, topic_text, Meta, Review, SwarmTag, Turn};
 use super::peers::{self, Incoming, Peer};
 use super::relay::{self, Fault, Server};
-use crate::cmd::hub::HubKind;
+use super::{crypto, member, share};
+use crate::cmd::hub::{HubKind, TeamTag};
 use crate::cmd::presence::presence_aid;
 use crate::cmd::settings::home_tilde;
 use crate::core::model::parse_key;
@@ -16,7 +19,7 @@ use crate::core::tool::tools;
 use crate::dict;
 use crate::py::fs::load_quiet;
 use crate::py::obj::{Dict, List, V};
-use crate::py::time::strftime_local;
+use crate::py::time::{strftime_local, time};
 use crate::py::R;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddrV4;
@@ -63,6 +66,86 @@ pub struct Far {
     pub turn: Option<Turn>,
     /// 并行评审等着定交不交的意见（说明里的 `review`：只给能操作的配对；旧版的 cca、Claude Code 的会话没有）
     pub review: Option<Review>,
+    /// 共享给这台机器的（share.rs）；是配对过的机器上的是 None
+    pub loan: Option<Loan>,
+}
+
+/// 会话是共享给这台机器的：谁给的、什么时候到期
+#[derive(Clone, Debug, PartialEq)]
+pub struct Loan {
+    /// Team 里的设备共享的：接进去时要的那几样；打开链接来的是 None
+    pub from: Option<Lender>,
+    /// 什么时候到期；到会话结束为止的是 None
+    pub until: Option<f64>,
+}
+
+/// 共享会话的那台 Team 里的设备（服务器说的）：在哪个 Team、它的指纹和公钥、算密钥用的随机数
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lender {
+    pub hub: HubKind,
+    pub fp: String,
+    pub key: String,
+    seed: String,
+}
+
+impl Lender {
+    /// 共享的密钥（两头各自算：member.rs）；编号对不上（盐、公钥、随机数哪样不对）是 None
+    fn secret(&self, srv: &Server, pid: &str) -> Option<Vec<u8>> {
+        let p = member::share_secret(&srv.cfg().str("salt")?, &self.seed, &self.fp, &srv.fp)?;
+        (crypto::pid_of(&p) == pid && member::key_is(&self.key, &self.fp)).then(|| p.to_vec())
+    }
+}
+
+/// 怎么到别的机器上的一个会话：经哪台服务器、对方是谁、密钥
+pub struct Way {
+    pub srv: Server,
+    pub peer: Peer,
+    pub secret: Vec<u8>,
+    /// Team 里的设备共享的：对方那台设备的公钥，握手前先互相证明（member.rs）
+    pub member: Option<String>,
+}
+
+impl Far {
+    /// 怎么到这个会话（all：配对表）。Err：现在到不了的原因
+    pub fn way(&self, all: &[Peer]) -> R<Result<Way, String>> {
+        let lost = |what: &str| Ok(Err(format!("「{}」共享的这个会话{what}", self.peer)));
+        match &self.loan {
+            None => {
+                let Some(peer) = all.iter().find(|p| p.pid == self.pid) else {
+                    return Ok(Err(format!("这台机器上已经没有和「{}」的配对了", self.peer)));
+                };
+                let srv = match relay::server_of(peer.hub)? {
+                    Ok(srv) => srv,
+                    Err(why) => return Ok(Err(format!("和「{}」的配对记在的那台服务器现在用不了：{why}", self.peer))),
+                };
+                let Some(secret) = peers::secret(&self.pid) else {
+                    let again = "两边重新配对（cca remote pair / cca remote join）";
+                    return Ok(Err(format!("和「{}」配对的密钥读不到了：{again}", self.peer)));
+                };
+                Ok(Ok(Way { srv, peer: peer.clone(), secret, member: None }))
+            }
+            Some(Loan { from: Some(l), .. }) => {
+                let srv = match relay::server_of(l.hub)? {
+                    Ok(srv) => srv,
+                    Err(why) => return Ok(Err(why)),
+                };
+                let Some(secret) = l.secret(&srv, &self.pid) else {
+                    return lost("接不进去：密钥对不上（让对方重新共享一次）");
+                };
+                let peer = share::end(&self.pid, &l.fp, &self.peer, Incoming::None, l.hub);
+                Ok(Ok(Way { srv, peer, secret, member: Some(l.key.clone()) }))
+            }
+            Some(Loan { from: None, .. }) => {
+                let Some(t) = share::taken(&self.pid) else { return lost("已经去掉了") };
+                let srv = match t.server()? {
+                    Ok(srv) => srv,
+                    Err(why) => return Ok(Err(why)),
+                };
+                let Some(secret) = peers::secret(&t.id) else { return lost("的密钥读不到了：让对方再给一个链接") };
+                Ok(Ok(Way { srv, peer: t.peer(), secret, member: None }))
+            }
+        }
+    }
 }
 
 /// 别的机器上的启动器（远程启动：那台机器允许这台机器用它的模板新建会话，start.rs）
@@ -232,9 +315,9 @@ fn local_names(salt: &str) -> HashMap<(String, String), String> {
     out
 }
 
-/// 会话的说明里宿主记着、会变的那几样：内容简介、用户起的别名，和宿主的本事（认不认 `RENAME`、收不收图片：宿主的状态里说的，
+/// 会话的说明里宿主记着、会变的那几样：内容简介、用户起的别名，和宿主的本事（认不认 `RENAME`、收不收图片、能不能共享：宿主的状态里说的，
 /// 旧版的宿主不说）；转接进程在局域网里开着的地址（lan.rs 的 `Lan::addrs`，`IP:端口`）；协作的队员这一轮怎么样了（宿主说的 `TURN`）；
-/// 并行评审等着定的意见（宿主说的 `REVIEW`）
+/// 并行评审等着定的意见（宿主说的 `REVIEW`）；现在共享给了几个（转接进程照共享的表数）
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Said {
     pub topic: String,
@@ -246,6 +329,8 @@ pub struct Said {
     /// 协作的领队：看板最新一条的编号（0 是还没有；转接进程隔一会儿看一眼，手机看到变了再经 MANAGE `swarm_board` 要）
     pub board: i64,
     pub review: Option<Review>,
+    pub share: bool,
+    pub shared: usize,
 }
 
 impl Said {
@@ -259,6 +344,8 @@ impl Said {
             turn: st.turn.clone(),
             board: 0,
             review: st.review.clone(),
+            share: st.share,
+            shared: 0,
         }
     }
 }
@@ -302,6 +389,13 @@ pub fn dir_doc(meta: &Meta, said: &Said, access: Incoming, salt: Option<&str>) -
         if said.image {
             d.set("image", true);
         }
+        // 会话共享（share.rs）：能操作的配对看得出这个会话能不能共享（经远程管理）、现在共享给了几个
+        if said.share {
+            d.set("share", true);
+        }
+        if said.shared > 0 {
+            d.set("shared", said.shared);
+        }
     }
     // 多账号协作：领队、队员（App、手机把队员挂在领队下面），队员这一轮怎么样了（只看的也给：只是状态，通知里的话不给）
     if let Some(s) = &meta.swarm {
@@ -323,7 +417,13 @@ pub fn dir_doc(meta: &Meta, said: &Said, access: Incoming, salt: Option<&str>) -
 
 /// 列表里的一行（和这台机器上的会话一个样子，最后说在哪台机器上）
 pub fn row(f: &Far) -> String {
-    let mut note = format!("在「{}」上", f.peer);
+    let mut note = match &f.loan {
+        None => format!("在「{}」上", f.peer),
+        Some(l) => match l.until {
+            Some(t) => format!("「{}」共享的，到 {}", f.peer, strftime_local("%m-%d %H:%M", t)),
+            None => format!("「{}」共享的，到会话结束", f.peer),
+        },
+    };
     if f.view_only {
         note.push_str("，只能看");
     }
@@ -337,7 +437,9 @@ pub fn row(f: &Far) -> String {
     }
     let when = if f.since > 0.0 { format!("{} 开始  ", strftime_local("%m-%d %H:%M", f.since)) } else { String::new() };
     let review = review_tail(f.review.as_ref());
-    format!("{}  {}{}  {}  {}  {}{}{}", &f.sid[..8], alias_head(&f.alias), f.tool, f.name, f.cwd, when, note, review)
+    // 共享的不说文件夹，经链接的连账号也不说：空的不占地方
+    let what: Vec<&str> = [&f.tool, &f.name, &f.cwd].into_iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
+    format!("{}  {}{}  {}{}{}", &f.sid[..8], alias_head(&f.alias), what.join("  "), when, note, review)
 }
 
 /// 列表里一行的后面：并行评审有几条意见等着定交不交（`cca remote review 编号 pass|decline`）；没有是空的
@@ -360,6 +462,35 @@ pub struct Listing {
     pub known: HashSet<String>,
     /// 允许这台机器远程启动的那几台的启动器（一个配对最多一个：连着服务器的优先）
     pub launchers: Vec<FarLauncher>,
+    /// 这台机器经这台服务器共享出去、服务器还记着的（编号）；没问、旧版的服务器不说的是 None
+    pub given: Option<HashSet<String>>,
+    /// 共享给这台机器的是哪几个会话（编号）：那台机器这会儿没连着服务器、还没报上说明的也在里面
+    pub lent: HashSet<String>,
+}
+
+/// 服务器说的共享给这台机器的一个：对方是谁、密钥、是哪个会话
+struct Lent {
+    peer: Peer,
+    secret: Vec<u8>,
+    sid: String,
+    loan: Loan,
+}
+
+/// 服务器说 pid 是个共享（info 是 `peers` 里那一行，s 是里面的 `share`）。Team 里的设备共享的：照它给的公钥、随机数和这个 Team 的盐算得出同一个
+/// 编号才算；经链接的：这台机器打开过的（asked 里有、存着密钥）才算
+fn lent_of(srv: &Server, pid: &str, info: &Dict, s: &Dict, asked: &[Peer]) -> Option<Lent> {
+    let sid = s.str("sid").filter(|x| peers::hex32(x))?.to_string();
+    let left = s.get("left")?.as_num().filter(|l| l.is_finite() && *l >= 0.0)?;
+    let until = Some(time() + left);
+    let (Some(key), Some(seed)) = (s.str("key"), s.str("seed")) else {
+        let peer = asked.iter().find(|p| p.pid == pid)?.clone();
+        return Some(Lent { secret: peers::secret(pid)?, peer, sid, loan: Loan { from: None, until } });
+    };
+    let l = Lender { hub: srv.kind, fp: info.str("fp")?.to_string(), key: key.to_string(), seed: seed.to_string() };
+    let secret = l.secret(srv, pid)?;
+    let name = info.str("name").map(|n| clean(&n, 48).trim().to_string()).unwrap_or_default();
+    let peer = share::end(pid, &l.fp, &name, Incoming::None, srv.kind);
+    Some(Lent { peer, secret, sid, loan: Loan { from: Some(l), until } })
 }
 
 /// 打开了的启动器的说明（`launcher_of`）
@@ -444,37 +575,60 @@ fn lan_of(doc: &Dict) -> Vec<SocketAddrV4> {
     addrs.take(super::lan::MAX_ADDRS).collect()
 }
 
-/// 问服务器：配对过的各台机器上现在有哪些可以接入的会话。打不开的说明（不是那台机器用配对的密钥封的）不算
-pub fn fetch(srv: &Server, peers: &[Peer], timeout: i64) -> R<Result<Listing, Fault>> {
+/// 问服务器：配对过的各台机器上现在有哪些可以接入的会话。打不开的说明（不是那台机器用配对的密钥封的）不算。shares：连同 Team 里的设备共享给
+/// 这台机器的，和这台机器共享出去的还剩哪几个（`given`）；peers 里也可以是共享的（问的就是那一个）
+pub fn fetch(srv: &Server, peers: &[Peer], shares: bool, timeout: i64) -> R<Result<Listing, Fault>> {
     let pids = List::new();
     for p in peers.iter().take(16) {
         pids.push(p.pid.as_str());
     }
-    let j = match srv.post("relay_list", &dict! { "pids" => pids }, timeout)? {
+    let ask = dict! { "pids" => pids };
+    if shares {
+        ask.set("shares", true);
+    }
+    let j = match srv.post("relay_list", &ask, timeout)? {
         Ok(j) => j,
         Err(f) => return Ok(Err(f)),
     };
-    let known: HashSet<String> =
-        j.dict("peers").map(|d| d.items().into_iter().map(|(k, _)| k.to_string()).collect()).unwrap_or_default();
+    let infos = j.dict("peers").map(|d| d.items()).unwrap_or_default();
+    let known: HashSet<String> = infos.iter().map(|(k, _)| k.to_string()).collect();
+    let (mut given, mut lent) = (HashSet::new(), HashMap::new());
+    for (pid, info) in &infos {
+        let Some(info) = info.as_dict() else { continue };
+        let Some(s) = info.dict("share") else { continue };
+        if s.get("out").and_then(|v| v.as_bool()) == Some(true) {
+            given.insert(pid.to_string());
+        } else if let Some(l) = lent_of(srv, pid, &info, &s, peers) {
+            lent.insert(pid.to_string(), l);
+        }
+    }
+    let given = (j.get("shares").and_then(|v| v.as_bool()) == Some(true)).then_some(given);
+    let offered = lent.values().map(|l| l.sid.clone()).collect();
     let mut sessions = Vec::new();
     let mut launchers: Vec<FarLauncher> = Vec::new();
     for (pid, rows) in j.dict("sessions").map(|d| d.items()).unwrap_or_default() {
-        let Some(peer) = peers.iter().find(|p| *p.pid == *pid) else { continue };
+        let lent = lent.get(&*pid);
+        let Some(peer) = lent.map(|l| &l.peer).or_else(|| peers.iter().find(|p| *p.pid == *pid)) else { continue };
         let rows = rows.as_list().map(|l| l.items()).unwrap_or_default();
         if rows.is_empty() {
             continue;
         }
-        let Some(secret) = peers::secret(&peer.pid) else { continue };
+        let Some(secret) = lent.map(|l| l.secret.clone()).or_else(|| peers::secret(&peer.pid)) else { continue };
         for r in rows {
             let Some(r) = r.as_dict() else { continue };
             let Some(sid) = r.str("sid").filter(|s| peers::hex32(s)) else { continue };
+            // 共享的只有说好的那一个会话
+            if lent.is_some_and(|l| *l.sid != *sid) {
+                continue;
+            }
             let Some(blob) = r.get("blob") else { continue };
             // 服务器回的、对方写的都可能缺了哪一项：用 `get`（`at` 取不存在的键会崩）
             let online = r.get("online").and_then(|v| v.as_bool()).unwrap_or(false);
             let busy = online && r.get("busy").and_then(|v| v.as_bool()).unwrap_or(false);
             let Some(doc) = crypto::dir_open(&secret, &peer.pid, &sid, &blob) else {
                 // 会话的说明的密钥解不开的：可能是那台机器的启动器（另一把密钥封的），也解不开的不算
-                let opened = crypto::launch_open(&secret, &peer.pid, &sid, &blob).and_then(|d| launcher_of(&d));
+                let opened = crypto::launch_open(&secret, &peer.pid, &sid, &blob).filter(|_| lent.is_none());
+                let opened = opened.and_then(|d| launcher_of(&d));
                 if let Some(o) = opened {
                     let l = FarLauncher {
                         sid: sid.to_string(),
@@ -498,12 +652,19 @@ pub fn fetch(srv: &Server, peers: &[Peer], timeout: i64) -> R<Result<Listing, Fa
             };
             let text = |k: &str, max: usize| doc.str(k).map(|s| clean(&s, max)).unwrap_or_default();
             let name = text("name", 64);
-            let view_only = doc.str("access").as_deref() == Some("view");
-            let can = |k: &str| !view_only && doc.get(k).and_then(|v| v.as_bool()) == Some(true);
+            // 共享的：说了能操作的才能操作，经链接的一律只能看；改名、结束会话、评审、局域网直连都没有（那头也不认）
+            let view_only = match lent {
+                None => doc.str("access").as_deref() == Some("view"),
+                Some(l) => l.loan.from.is_none() || doc.str("access").as_deref() != Some("control"),
+            };
+            let yes = |k: &str| doc.get(k).and_then(|v| v.as_bool()) == Some(true);
+            let can = |k: &str| !view_only && yes(k);
+            let whole = yes("whole"); // 共享到会话结束为止（服务器给的期限只是它最多记多久）
+            let machine = Some(peer.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| text("machine", 48));
             sessions.push(Far {
                 sid: sid.to_string(),
                 pid: peer.pid.clone(),
-                peer: peer.name.clone(),
+                peer: machine,
                 tool: text("tool", 16),
                 host_name: name.clone(),
                 name,
@@ -516,18 +677,19 @@ pub fn fetch(srv: &Server, peers: &[Peer], timeout: i64) -> R<Result<Listing, Fa
                 view_only,
                 topic: doc.str("topic").map(|t| topic_text(&t)).unwrap_or_default(),
                 alias: doc.str("alias").map(|t| alias_text(&t)).unwrap_or_default(),
-                rename: can("rename"),
+                rename: lent.is_none() && can("rename"),
                 image: can("image"),
-                end: can("end"),
-                lan: lan_of(&doc),
+                end: lent.is_none() && can("end"),
+                lan: if lent.is_none() { lan_of(&doc) } else { Vec::new() },
                 swarm: doc.dict("swarm").and_then(|s| SwarmTag::from_dict(&s)),
                 turn: doc.dict("turn").and_then(|t| Turn::from_dict(&t)).map(|t| Turn { at: sane_time(t.at), ..t }),
-                review: doc.dict("review").filter(|_| !view_only).and_then(|r| Review::from_dict(&r)),
+                review: doc.dict("review").filter(|_| !view_only && lent.is_none()).and_then(|r| Review::from_dict(&r)),
+                loan: lent.map(|l| Loan { until: l.loan.until.filter(|_| !whole), ..l.loan.clone() }),
             });
         }
     }
     sessions.sort_by(|a, b| a.since.total_cmp(&b.since));
-    Ok(Ok(Listing { sessions, known, launchers }))
+    Ok(Ok(Listing { sessions, known, launchers, given, lent: offered }))
 }
 
 /// 各台服务器上问来的合在一起
@@ -541,36 +703,83 @@ pub struct Seen {
     pub asked: HashSet<String>,
     /// 没问到的服务器：是哪台、原因、服务器回的（没问出去的是 None）
     pub errors: Vec<(HubKind, String, Option<Fault>)>,
+    /// 这台机器共享出去的，各台服务器上还记着哪几个（问到了、认共享的才在里面）
+    pub given: Vec<(HubKind, HashSet<String>)>,
+    /// 这台机器打开的链接，服务器说已经没有了的（对方收回了、到期了）
+    pub gone: HashSet<String>,
 }
 
-/// 配对记在哪台服务器上就问哪台：每台只问它上面的那几个配对
-pub fn fetch_all(peers: &[Peer], timeout: i64) -> R<Seen> {
-    let mut seen =
-        Seen { sessions: Vec::new(), launchers: Vec::new(), known: HashSet::new(), asked: HashSet::new(), errors: Vec::new() };
+/// 配对记在哪台服务器上就问哪台：每台只问它上面的那几个配对。shares：共享给这台机器的也要——各个 Team 的服务器都问一声（没有配对的那几台没
+/// 问到不算一回事，不说、也不多等），打开了的链接去它们那台服务器问
+pub fn fetch_all(peers: &[Peer], shares: bool, timeout: i64) -> R<Seen> {
+    let mut seen = Seen {
+        sessions: Vec::new(),
+        launchers: Vec::new(),
+        known: HashSet::new(),
+        asked: HashSet::new(),
+        errors: Vec::new(),
+        given: Vec::new(),
+        gone: HashSet::new(),
+    };
     let mut hubs: Vec<HubKind> = Vec::new();
     for p in peers {
         if !hubs.contains(&p.hub) {
             hubs.push(p.hub);
         }
     }
+    if shares {
+        for s in relay::servers()? {
+            if !hubs.contains(&s.kind) {
+                hubs.push(s.kind);
+            }
+        }
+    }
     for hub in hubs {
         let group: Vec<Peer> = peers.iter().filter(|p| p.hub == hub).cloned().collect();
         let srv = match relay::server_of(hub)? {
             Ok(s) => s,
+            Err(_) if group.is_empty() => continue,
             Err(why) => {
                 seen.errors.push((hub, why, None));
                 continue;
             }
         };
-        match fetch(&srv, &group, timeout)? {
+        match fetch(&srv, &group, shares, if group.is_empty() { timeout.min(4) } else { timeout })? {
             Ok(mut l) => {
+                if let Some(g) = l.given.take() {
+                    seen.given.push((hub, g));
+                }
                 rename_here(hub, &mut l.sessions, &mut l.launchers);
                 seen.sessions.extend(l.sessions);
                 seen.launchers.extend(l.launchers);
                 seen.known.extend(l.known);
                 seen.asked.extend(group.iter().map(|p| p.pid.clone()));
             }
+            Err(_) if group.is_empty() => {}
             Err(f) => seen.errors.push((hub, f.text.clone(), Some(f))),
+        }
+    }
+    if shares {
+        for (srv, list) in share::taken_servers()? {
+            let ends: Vec<Peer> = list.iter().map(|t| t.peer()).collect();
+            let asked = match srv {
+                Ok(srv) => fetch(&srv, &ends, false, timeout)?.map_err(|f| (f.text.clone(), Some(f))),
+                Err(why) => Err((why, None)),
+            };
+            match asked {
+                Ok(l) => {
+                    for mut f in l.sessions {
+                        let Some(t) = list.iter().find(|t| t.id == f.pid && t.sid == f.sid) else { continue };
+                        // 服务器怎么说都一样：打开链接来的只能看、照链接说好的时间
+                        (f.view_only, f.loan) = (true, Some(Loan { from: None, until: Some(t.until) }));
+                        (f.rename, f.image, f.end, f.review, f.lan) = (false, false, false, None, Vec::new());
+                        seen.sessions.push(f);
+                    }
+                    seen.gone.extend(list.iter().filter(|t| !l.known.contains(&t.id)).map(|t| t.id.clone()));
+                }
+                Err((_, Some(f))) if f.unknown() => seen.gone.extend(list.iter().map(|t| t.id.clone())),
+                Err((why, fault)) => seen.errors.push((HubKind::Team(TeamTag::NONE), why, fault)),
+            }
         }
     }
     seen.sessions.sort_by(|a, b| a.since.total_cmp(&b.since));
@@ -645,6 +854,7 @@ mod tests {
             swarm: None,
             turn: None,
             review: None,
+            loan: None,
         };
         let r = row(&f);
         assert_eq!(
@@ -655,8 +865,50 @@ mod tests {
         assert!(r.starts_with("01234567  「前端」  claude  工作  "), "别名写在编号后面：{r}");
         let r = row(&Far { online: true, busy: true, viewers: 0, view_only: false, ..f.clone() });
         assert!(r.ends_with("在「服务器」上，那台机器没有回应"), "连着服务器、宿主没有回应：{r}");
+        let f2 = f.clone();
         let r = row(&Far { since: 1794000000.0, ..f });
         assert!(r.starts_with("01234567  claude  工作  ~/项目  ") && r.contains(" 开始  在「服务器」上"), "{r}");
+        // 共享给这台机器的：说是谁共享的、到什么时候；没说的（文件夹、账号）不留空
+        let lent = Loan { from: None, until: Some(1794000000.0) };
+        let g = Far { online: true, viewers: 0, name: String::new(), cwd: String::new(), loan: Some(lent.clone()), ..f2 };
+        let r = row(&g);
+        assert!(r.starts_with("01234567  claude  「服务器」共享的，到 ") && r.ends_with("，只能看"), "{r}");
+        let r = row(&Far { view_only: false, loan: Some(Loan { until: None, ..lent }), ..g });
+        assert_eq!(r, "01234567  claude  「服务器」共享的，到会话结束");
+    }
+
+    /// 服务器说的共享给这台机器的：Team 里的要照盐、公钥、随机数算得出同一个编号；经链接的要是这台机器打开过的
+    #[test]
+    fn what_counts_as_shared_with_this_machine() {
+        let hub = HubKind::Team(TeamTag::new(&"ab".repeat(16)).unwrap());
+        let key = |b: u8| {
+            let blob = [&[0, 0, 0, 11][..], b"ssh-ed25519", &[0, 0, 0, 32], &[b; 32]].concat();
+            let line = format!("ssh-ed25519 {}", crate::py::base64::b64encode(&blob));
+            (crate::server::sshsig::key_fp(&blob), line)
+        };
+        let ((host, host_key), (me, _), (_, other)) = (key(1), key(2), key(3));
+        let cfg = dict! { "url" => "https://192.0.2.10:18443", "fp" => me.as_str(), "salt" => "salt" };
+        let srv = Server::of(hub, cfg).unwrap();
+        let (sid, seed) = ("cd".repeat(16), "0f".repeat(16));
+        let p = member::share_secret("salt", &seed, &host, &me).unwrap();
+        let pid = crypto::pid_of(&p);
+        let info = dict! { "fp" => host.as_str(), "name" => "studio\u{202e}" };
+        let s = |seed: &str, key: &str| dict! { "sid" => sid.as_str(), "left" => 60, "seed" => seed, "key" => key };
+        let l = lent_of(&srv, &pid, &info, &s(&seed, &host_key), &[]).expect("共享给这台机器的");
+        assert_eq!((l.peer.name.as_str(), l.sid.as_str(), l.secret.as_slice()), ("studio", sid.as_str(), &p[..]));
+        assert!(l.peer.incoming == Incoming::None && !l.peer.launch && !l.peer.manage);
+        assert_eq!(l.loan.from.as_ref().map(|f| (f.key.as_str(), f.hub)), Some((host_key.as_str(), hub)));
+        assert!(l.loan.until.is_some_and(|t| (t - time() - 60.0).abs() < 5.0));
+        // 编号、随机数、公钥哪样对不上：不算
+        assert!(lent_of(&srv, &"ef".repeat(16), &info, &s(&seed, &host_key), &[]).is_none());
+        assert!(lent_of(&srv, &pid, &info, &s(&"0e".repeat(16), &host_key), &[]).is_none());
+        assert!(lent_of(&srv, &pid, &info, &s(&seed, &other), &[]).is_none(), "不是那台设备的公钥");
+        let bad = s(&seed, &host_key);
+        bad.set("sid", "../x");
+        assert!(lent_of(&srv, &pid, &info, &bad, &[]).is_none());
+        // 经链接的（没有公钥、随机数）：没问过它的不算
+        let link = dict! { "sid" => sid.as_str(), "left" => 60 };
+        assert!(lent_of(&srv, &pid, &info, &link, &[]).is_none());
     }
 
     #[test]
@@ -909,6 +1161,7 @@ mod tests {
             swarm: None,
             turn: None,
             review: None,
+            loan: None,
         };
         let names = HashMap::from([(("claude".to_string(), aid.clone()), "这边的名字".to_string())]);
         let mut s = vec![far(&aid, "claude"), far(&aid, "codex"), far("", "claude"), far(&"0".repeat(32), "claude")];

@@ -82,6 +82,8 @@ enum Sheet: Identifiable, Equatable {
     case swarmBoard(SwarmBoardModel)
     /// 判别器的偏好表（PROTOCOL 9.6）。
     case swarmRoute(SwarmRouteDraft)
+    /// 把一个会话共享给别人（PROTOCOL 9.7）。
+    case remoteShare(RemoteShareDraft)
 
     var id: String {
         switch self {
@@ -93,6 +95,7 @@ enum Sheet: Identifiable, Equatable {
         case .swarm(let d): return "swarm:" + d.id.uuidString
         case .swarmBoard(let b): return "swarm-board:" + b.id.uuidString
         case .swarmRoute(let d): return "swarm-route:" + d.id.uuidString
+        case .remoteShare(let d): return "remote-share:" + d.id.uuidString
         }
     }
 }
@@ -3482,6 +3485,7 @@ final class AppModel {
                 if !self.remoteReviewDecided.isEmpty {
                     self.remoteReviewDecided = self.remoteReviewDecided.filter { id, r in doc.session(id)?.review == r }
                 }
+                if case .remoteShare(let d)? = self.sheet { d.take(doc) }   // 开着的「共享…」：给了谁、谁打开了链接跟着换
                 if self.swarmsWanted(after: doc, manual: manual) { self.refreshSwarms() }
                 // 列表里说的模板个数和手里的对不上（还没查过、在终端里加过删过）：再查一次模板（正在查、上次没查成的不跟着列表一遍遍查）
                 if let n = doc.launcher?.templates, n != self.remoteTemplates.doc?.templates.count, !self.remoteTemplatesLoading,
@@ -3626,7 +3630,7 @@ final class AppModel {
     /// 输入配对码不用选，cca 自己找得到是哪台
     func pairRemote(show: Bool, hub: RemoteHub? = nil) {
         guard phase == .ready, remoteAvailable else { return }
-        run(show ? Handoff.remotePair.on(hub) : .remoteJoin)
+        run(show ? Handoff.remotePair.on(hub) : remoteShareAvailable ? .remoteJoinOrShare : .remoteJoin)
     }
 
     /// cca 有 `remote pair --web`（hello 的 `remote_web`）：才给「和手机配对…」
@@ -3636,6 +3640,116 @@ final class AppModel {
     func pairRemotePhone(hub: RemoteHub? = nil) {
         guard phase == .ready, remoteWebAvailable else { return }
         run(Handoff.remotePairWeb.on(hub))
+    }
+
+    // MARK: 会话共享（PROTOCOL 9.7）
+
+    /// cca 能共享会话（`hello.remote_share`；旧版 cca 没有：不给「共享…」，「输入配对码…」也不认共享链接）
+    var remoteShareAvailable: Bool { remoteAvailable && hello?.remoteShare == 1 }
+
+    /// 这个会话能从这里共享出去（cca 说的 `can_share`：这台 Mac 上的、走得了中转、宿主是新的）
+    func canShareRemote(_ session: RemoteSession) -> Bool { remoteShareAvailable && session.canShare }
+
+    /// 「共享…」：弹层里挑给谁、能做什么、多久。先弹出来，再去问 Team 里有哪些设备
+    func openRemoteShare(_ session: RemoteSession) {
+        guard phase == .ready, canShareRemote(session) else { return }
+        let d = RemoteShareDraft(session: session)
+        present(.remoteShare(d))
+        loadRemoteShare(d)
+    }
+
+    /// 要一次能共享给谁（`cca remote share <会话的 id> --json`：只读，要问 Team 的服务器）
+    func loadRemoteShare(_ d: RemoteShareDraft) {
+        guard phase == .ready, let client, !d.loading else { return }
+        d.loading = true
+        Task {
+            let (doc, r) = await client.document(.remoteShares(session: d.session.id), as: RemoteShareDoc.self, prompter: nil)
+            d.loading = false
+            if let doc {
+                d.take(doc)
+            } else if r.failure?.reason != .cancelled {
+                d.membersError = nonEmpty(r.failure?.message) ?? "无法获取 Team 里的设备"
+            }
+        }
+    }
+
+    /// 共享给挑中的几台：只能看的马上就好，能操作的 cca 先要同意（`consent.remote_share`，对话框里的话是 cca 给的）
+    func shareRemote(_ d: RemoteShareDraft) {
+        guard d.canShare else { return }
+        changeRemoteShare(d, .remoteShare(session: d.session.id, to: d.picked, life: d.life, control: d.control)) { d.shared() }
+    }
+
+    /// 停止其中一个共享：对方正接着的马上断开
+    func stopRemoteShare(_ d: RemoteShareDraft, _ share: RemoteShare) {
+        changeRemoteShare(d, .remoteUnshare(id: share.id)) {}
+    }
+
+    private func changeRemoteShare(_ d: RemoteShareDraft, _ command: CcaCommand, done: @escaping @MainActor () -> Void) {
+        guard phase == .ready, remoteShareAvailable, let client, !d.busy else { return }
+        d.busy = true
+        d.done = nil
+        d.error = nil
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(command, prompter: prompter)
+            d.busy = false
+            if r.isSuccess {
+                done()
+                d.done = nonEmpty(r.resultEvent?.message) ?? "已修改"
+            } else if let f = r.failure, f.reason != .cancelled {
+                d.error = nonEmpty(f.message) ?? "没能修改共享"
+            }
+            self?.reloadRemoteShares(d)   // 几台里有没成的，别的已经好了：都再看一遍
+        }
+    }
+
+    /// 给 Team 外面的人开一个只能看的链接（cca 先要同意）。链接里有一次性的配对码：只在内存里，关掉弹层就没有了
+    func makeRemoteShareLink(_ d: RemoteShareDraft) {
+        guard phase == .ready, remoteShareAvailable, let client, d.canMakeLink else { return }
+        d.busy = true
+        d.done = nil
+        d.error = nil
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let (doc, r) = await client.document(.remoteShareLink(session: d.session.id, life: d.linkLife), as: RemoteShareLinkDoc.self, prompter: prompter)
+            d.busy = false
+            if let doc, r.isSuccess {
+                d.made(doc)
+            } else if r.isSuccess || (r.failure.map { $0.reason != .cancelled } ?? false) {
+                d.error = nonEmpty(r.failure?.message) ?? "cca 没有给出共享链接"
+            }
+            self?.reloadRemoteShares(d)
+        }
+    }
+
+    /// 复制刚开好的链接：谁拿到谁就能看，照密钥那样放（剪贴板标成机密，60 秒后清掉）
+    func copyRemoteShareLink(_ d: RemoteShareDraft) {
+        guard let url = d.link?.url else { return }
+        hooks.copySecret(url)
+        d.done = "链接已复制（60 秒后从剪贴板清除）：只发给要看的那个人"
+    }
+
+    /// 改完以后先问这台 Mac 上的（不联网，马上就有），再整份查一次
+    private func reloadRemoteShares(_ d: RemoteShareDraft) {
+        guard phase == .ready, let client else { return }
+        Task { [weak self] in
+            let (doc, _) = await client.document(.remoteList(local: true, auto: false), as: RemoteDoc.self, prompter: nil)
+            if let doc { d.take(doc) }
+            self?.refreshRemote(manual: true)
+        }
+    }
+
+    /// 停止一个会话的全部共享（会话底下那一行的「停止共享」）：对方正接着的马上断开
+    func stopRemoteShares(_ session: RemoteSession) {
+        guard remoteShareAvailable, session.isLocal, !session.shares.isEmpty else { return }
+        runRemote(.remoteUnshare(id: session.id), failureTitle: "停止共享失败")
+    }
+
+    /// 别人共享给这台 Mac 的一个会话不再显示：这边开着的它的终端先关掉，共享也就没有了（对方那边看得到）
+    func hideSharedSession(_ session: RemoteSession) {
+        guard remoteShareAvailable, let s = session.shared, !remoteBusy else { return }
+        if let t = remoteTerminal(for: session) { closeRemoteTerminal(t) }
+        runRemote(.remoteUnshare(id: s.id), failureTitle: "没能去掉这个会话")
     }
 
     // MARK: 多账号协作（PROTOCOL 9.6）
@@ -4805,6 +4919,11 @@ final class AppModel {
             if case .swarmBoard(let b)? = sheet { loadSwarmBoard(b) }
             return
         }
+        // 共享给了谁变了（有人打开了链接、到期了、在终端里改了）：「远程会话」页看得见时再查一次列表（不读 state）
+        if t == .share {
+            if remoteVisible { refreshRemote(manual: false) }
+            return
+        }
         guard isVisible else {
             dirty = true
             if t == .hello { helloDirty = true }
@@ -4813,7 +4932,7 @@ final class AppModel {
         switch t {
         case .hello: Task { await connect() }
         case .state, .core, .live: refreshState()   // live：CcaWatcher 限过频率后交来的是 state，这里只为写全
-        case .swarm: break   // 上面处理了
+        case .swarm, .share: break   // 上面处理了
         }
     }
 

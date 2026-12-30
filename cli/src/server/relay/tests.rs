@@ -934,6 +934,43 @@ fn dropped_pairings_and_removed_devices_cut_their_connections() {
     assert_eq!(net.session(&sid), None);
 }
 
+/// 共享到期了：它正接着的当场断开（没有谁发请求也一样），配对的照旧；收回也是马上断
+#[test]
+fn an_expired_share_cuts_its_connections() {
+    let net = Net::new();
+    let (sid, edge, s1, s2) = (hex(50), net.pair(1, 2, 1), hex(2), hex(3));
+    let share = |to: u32, pid: &str, now: f64| {
+        let j = dict! { "sid" => &sid, "to" => fp(to), "pid" => pid, "seed" => hex(9), "ttl" => 60 };
+        assert_eq!(net.op_at("share_put", 1, j, now).0, 200);
+    };
+    share(3, &s1, time::time() - 57.0); // 还剩 3 秒
+    share(4, &s2, time::time());
+    let (mut host, key) = net.host(1, &sid, &[&edge, &s1, &s2]);
+    let (mut view, mut join) = net.attach(&mut host, &key, 2, &sid, &edge);
+    let (mut view3, mut join3) = net.attach(&mut host, &key, 3, &sid, &s1);
+    let (mut view4, mut join4) = net.attach(&mut host, &key, 4, &sid, &s2);
+    // 接着三处，两处是共享给的：各记着是哪一个（和配对过的分开限）
+    let lent = || {
+        let r = net.sh.lock();
+        let mut l = r.sessions.get(&sid).unwrap().lent.clone();
+        l.sort();
+        l
+    };
+    assert_eq!((net.session(&sid), lent()), (Some((3, true)), vec![s1.clone(), s2.clone()]));
+    view3.write_all(b"3").unwrap();
+    assert_eq!(read_n(&mut join3, 1), b"3");
+    assert!(closed(&mut view3) && closed(&mut join3), "到点断开");
+    assert!(!net.sh.lock().has_edge(&s1));
+    wait_for("记着的跟着少一个", || lent() == [s2.as_str()]);
+    view4.write_all(b"4").unwrap();
+    assert_eq!(read_n(&mut join4, 1), b"4", "没到期的照旧");
+    assert_eq!(net.op("pair_drop", 1, dict! { "pid" => &s2 }).0, 200);
+    assert!(closed(&mut view4) && closed(&mut join4), "收回了");
+    view.write_all(b"2").unwrap();
+    assert_eq!(read_n(&mut join, 1), b"2");
+    wait_for("剩一处", || net.session(&sid) == Some((1, true)) && lent().is_empty());
+}
+
 // ---------------------------------------------------------------- 网页端交进来的连接、连接数
 
 #[test]
