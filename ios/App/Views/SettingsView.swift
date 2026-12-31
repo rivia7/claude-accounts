@@ -5,7 +5,6 @@ import SwiftUI
 /// 「帮助」菜单）、关于。从这里打开的新手教程、更新说明弹在这一页上面
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
-    @State private var unpairing: Peer?
     private var push: Pusher { Pusher.shared }
 
     var body: some View {
@@ -34,39 +33,7 @@ struct SettingsView: View {
                         Text("暂无已配对的电脑").foregroundStyle(.secondary)
                     }
                     ForEach(model.peers) { p in
-                        HStack(spacing: 10) {
-                            Image(systemName: "desktopcomputer").foregroundStyle(.secondary).frame(width: 22)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(p.name).lineLimit(1)
-                                Text(Texts.peerDetail(p, now: Date().timeIntervalSince1970) + " · 经 " + p.server.host)
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                // 服务器有入口、这台手机现在经其中一个连它时说一句（直接连着的不说）
-                                if let line = Texts.peerEntry(model.backend.paths(on: p.server)) {
-                                    Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                                }
-                                // 那台电脑上 cca 的版本（有新版本时写上）、让不让这台手机操作（电脑放上来的账号状态里有：旧版的 cca 不放，这一行就没有）
-                                if let line = Texts.peerHost(model.status(p)) {
-                                    Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                                }
-                            }
-                            Spacer(minLength: 6)
-                            Button("取消配对") { unpairing = p }
-                                .buttonStyle(.borderless)
-                                .foregroundStyle(.red)
-                                .font(.callout)
-                                // 问的那一句从这一行的按钮弹出来
-                                .confirmationDialog("取消和「\(p.name)」的配对？",
-                                                    isPresented: Binding(get: { unpairing?.pid == p.pid }, set: { if !$0 { unpairing = nil } }),
-                                                    titleVisibility: .visible) {
-                                    Button("取消配对", role: .destructive) {
-                                        model.unpair(p)
-                                        unpairing = nil
-                                    }
-                                    Button("保留配对", role: .cancel) { unpairing = nil }
-                                } message: {
-                                    Text("取消后，这台手机将无法再接入那台电脑上的会话，正在接入的会断开；之后需要重新配对。")
-                                }
-                        }
+                        PairedRow(peer: p)
                     }
                     Button { model.showSettings = false; model.startPairing() } label: {
                         Label("和另一台电脑配对", systemImage: "qrcode.viewfinder")
@@ -88,7 +55,9 @@ struct SettingsView: View {
                     LabeledContent("推送", value: pushState)
                     if !model.isDemo {
                         Toggle("已关闭的会话也推送", isOn: Binding(get: { push.closedToo }, set: { push.closedToo = $0 }))
+                            .toggleStyle(.roomy)
                         Toggle("额度、SafeGuard 通知", isOn: Binding(get: { push.usageNotes }, set: { push.usageNotes = $0 }))
+                            .toggleStyle(.roomy)
                     }
                     if push.allowed == false, !model.isDemo, let u = URL(string: UIApplication.openNotificationSettingsURLString) {
                         Button("在系统设置里打开通知") { UIApplication.shared.open(u) }
@@ -204,5 +173,65 @@ private struct LicensesView: View {
         guard let url = Bundle.main.url(forResource: name, withExtension: "txt"),
               let s = try? String(contentsOf: url, encoding: .utf8) else { return "（未找到许可证原文）" }
         return s
+    }
+}
+
+/// 配对过的一台电脑：名字、什么时候配对的、经哪台服务器，那台电脑上 cca 的版本；右边是「取消配对」（字调大以后放到下面）
+private struct PairedRow: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var size
+    let peer: Peer
+    @State private var asking = false
+
+    var body: some View {
+        RoomFor(fixed: 58, text: 190) { tall in
+            if tall {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: size.isAccessibilitySize ? .top : .center, spacing: 10) { about }
+                    unpair.padding(.leading, icon + 10)
+                }
+            } else {
+                HStack(spacing: 10) {
+                    about
+                    Spacer(minLength: 6)
+                    unpair
+                }
+            }
+        }
+    }
+
+    /// 左边那个电脑图标占多宽
+    private var icon: CGFloat { 22 * min(size, .accessibility1).scale(.body) }
+
+    @ViewBuilder
+    private var about: some View {
+        Image(systemName: "desktopcomputer").font(.body).foregroundStyle(.secondary).cappedSize().frame(width: icon)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(peer.name).oneLine()
+            Text(Texts.peerDetail(peer, now: Date().timeIntervalSince1970) + " · 经 " + peer.server.host)
+                .font(.caption).foregroundStyle(.secondary).oneLine(4)
+            // 服务器有入口、这台手机现在经其中一个连它时说一句（直接连着的不说）
+            if let line = Texts.peerEntry(model.backend.paths(on: peer.server)) {
+                Text(line).font(.caption).foregroundStyle(.secondary).twoLines()
+            }
+            // 那台电脑上 cca 的版本（有新版本时写上）、让不让这台手机操作（电脑放上来的账号状态里有：旧版的 cca 不放，这一行就没有）
+            if let line = Texts.peerHost(model.status(peer)) {
+                Text(line).font(.caption).foregroundStyle(.secondary).twoLines()
+            }
+        }
+    }
+
+    private var unpair: some View {
+        Button("取消配对") { asking = true }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.red)
+            .font(.callout)
+            // 问的那一句从这一行的按钮弹出来
+            .confirmationDialog("取消和「\(peer.name)」的配对？", isPresented: $asking, titleVisibility: .visible) {
+                Button("取消配对", role: .destructive) { model.unpair(peer) }
+                Button("保留配对", role: .cancel) {}
+            } message: {
+                Text("取消后，这台手机将无法再接入那台电脑上的会话，正在接入的会断开；之后需要重新配对。")
+            }
     }
 }

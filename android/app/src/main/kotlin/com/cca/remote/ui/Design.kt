@@ -19,6 +19,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -62,6 +63,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -245,11 +247,15 @@ fun PageTitle(text: String, demo: Boolean, center: Boolean = false) {
     }
 }
 
+/** 小胶囊（标签、套餐、Team、筛选）的形状（iOS 的 PillShape）：系统的字号调大以后字可能折成两行，圆角照一行字的来，不跟着变高。half：平常一行时高的一半 */
+@Composable
+internal fun pillShape(half: Dp = 11.dp): Shape = if (bigText()) RoundedCornerShape(half * textScale(Type.caption)) else CircleShape
+
 /** 标签：浅灰的胶囊（iOS 的 Tag）。glyph 在字前面；color 是字前面的小圆点（有 glyph 时是图标的颜色） */
 @Composable
 fun Tag(text: String, glyph: Glyph? = null, color: Color? = null) {
     Row(
-        Modifier.background(palette.chip, CircleShape).padding(horizontal = 8.dp, vertical = 3.dp),
+        Modifier.background(palette.chip, pillShape()).padding(horizontal = 8.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -258,7 +264,7 @@ fun Tag(text: String, glyph: Glyph? = null, color: Color? = null) {
         } else if (color != null) {
             Box(Modifier.size(6.dp).background(color, CircleShape))
         }
-        Text(text, style = Type.caption.copy(fontWeight = FontWeight.Medium), color = if (color == null) palette.secondary else palette.primary, maxLines = 1)
+        Text(text, style = Type.caption.copy(fontWeight = FontWeight.Medium), color = if (color == null) palette.secondary else palette.primary, maxLines = oneLine(2))
     }
 }
 
@@ -296,7 +302,8 @@ fun Banner(glyph: Glyph, tint: Color, title: String, message: String = "", actio
                 if (message.isNotEmpty()) Text(message, style = Type.footnote, color = palette.secondary)
             }
         }
-        Row(Modifier.padding(start = 32.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), content = actions)
+        // 字调大以后一行放不下几个按钮时换行
+        FlowRow(Modifier.padding(start = 32.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { actions() }
     }
 }
 

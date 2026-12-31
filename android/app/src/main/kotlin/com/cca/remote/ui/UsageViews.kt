@@ -71,7 +71,7 @@ fun QuotaTile(title: String, window: UsageWindow?, now: Double, modifier: Modifi
         },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(title, style = Type.subheadline.copy(fontWeight = FontWeight.SemiBold), color = p.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(title, style = Type.subheadline.copy(fontWeight = FontWeight.SemiBold), color = p.secondary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis)
         if (pct != null && !reset) {
             val c = if (dim) p.secondary else if (pct < 70) p.primary else color
             Row {
@@ -174,16 +174,27 @@ fun UsageSection(model: AppModel, state: AppState, account: AccountStatus, now: 
         val rc = shown?.resetCredits
         if (rc != null && rc.availableCount != null) {
             val resettable = managed && (rc.availableCount ?: 0L) > 0 && account.tool == "codex" && account.login == "logged_in"
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val left = @Composable { m: Modifier ->
                 GlyphIcon(Glyph.Ticket, tint = p.secondary, size = 15.dp)
-                Text(Texts.resetCredits(rc, now), style = Type.footnote, color = p.secondary, modifier = if (resettable) Modifier.weight(1f) else Modifier)
-                if (resettable) {
-                    ManageAction(
-                        "重置额度…", "重置中…", Glyph.ResetArrow,
-                        busy = UsageSection.resetting(running, account),
-                        blocked = blocked,
-                        hint = "用掉 1 次重置，把 5 小时和本周的用量清零。会先问你；用量本来就是 0 时不扣次数。",
-                    ) { model.manage(ManageOp.Reset(account.id, false), peer) }
+                Text(Texts.resetCredits(rc, now), style = Type.footnote, color = p.secondary, modifier = m)
+            }
+            val reset = @Composable {
+                ManageAction(
+                    "重置额度…", "重置中…", Glyph.ResetArrow,
+                    busy = UsageSection.resetting(running, account),
+                    blocked = blocked,
+                    hint = "用掉 1 次重置，把 5 小时和本周的用量清零。会先问你；用量本来就是 0 时不扣次数。",
+                ) { model.manage(ManageOp.Reset(account.id, false), peer) }
+            }
+            // 字调大以后一行放不下时，按钮放到那一句下面
+            if (resettable && bigText()) {
+                BelowIfTight(spacing = 8.dp, below = 8.dp, left = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { left(Modifier) }
+                }) { reset() }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    left(if (resettable) Modifier.weight(1f) else Modifier)
+                    if (resettable) reset()
                 }
             }
         }
@@ -260,15 +271,14 @@ fun QuotaGroupsView(usage: AccountUsage, now: Double, dim: Boolean = false) {
             val tiles = QuotaGroupsView.tiles(g)
             val solo = QuotaGroupsView.solo(g)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(g.displayName, style = Type.callout.copy(fontWeight = FontWeight.SemiBold), color = p.primary)
+                TagLine(spacing = 8.dp) {
+                    Text(g.displayName, style = Type.callout.copy(fontWeight = FontWeight.SemiBold), color = p.primary, modifier = it)
                     solo?.let { Text(it, style = Type.callout, color = p.secondary) }
                 }
                 if (tiles.isNotEmpty()) TileRows(tiles) { t, m -> QuotaTile(t.first, t.second.used, now, m, dim = dim) }
                 if (solo == null) {
                     for ((title, value) in QuotaGroupsView.minor(g)) {
-                        Row(Modifier.fillMaxWidth()) {
-                            Text(title, style = Type.footnote, color = p.secondary, modifier = Modifier.weight(1f))
+                        SideOrBelow(spacing = 0.dp, below = 2.dp, left = { Text(title, style = Type.footnote, color = p.secondary, modifier = it) }) {
                             Text(value, style = Type.footnote, color = p.primary)
                         }
                     }
@@ -345,15 +355,17 @@ private fun MiniUsageLine(usage: AccountUsage, r: MiniUsage.Row, now: Double) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
+        // 留给模型名、百分比的宽跟着字放大
+        val big = textScale(Type.caption2)
         val labelStyle = Type.caption2.copy(color = p.secondary, textAlign = TextAlign.End)
         BasicText(
-            r.label, if (r.named) Modifier.widthIn(max = 44.dp) else Modifier, style = labelStyle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            r.label, if (r.named) Modifier.widthIn(max = 44.dp * big) else Modifier, style = labelStyle, maxLines = 1, overflow = TextOverflow.Ellipsis,
             autoSize = if (r.named) TextAutoSize.StepBased(minFontSize = 7.7.sp, maxFontSize = 11.sp) else null,
         )
         Meter(if (reset) 0.0 else (pct ?: 0.0) / 100, p.usage(pct ?: 0.0), Modifier.width(30.dp), height = 4.dp, dim = usage.stale)
         Text(
             value, style = Type.caption2.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = Type.digits), color = color, maxLines = 1,
-            softWrap = false, textAlign = TextAlign.End, modifier = Modifier.widthIn(min = 34.dp),
+            softWrap = false, textAlign = TextAlign.End, modifier = Modifier.widthIn(min = 34.dp * big),
         )
     }
 }

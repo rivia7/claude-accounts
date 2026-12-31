@@ -228,26 +228,40 @@ private fun ReviewLegend() {
 @Composable
 private fun ReviewerLine(model: AppModel, state: AppState, peer: Peer, host: HostStatus, named: Boolean) {
     val p = palette
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(Modifier.weight(1f).semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    val words: @Composable (Modifier) -> Unit = { m ->
+        Row(m.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             GlyphIcon(
                 if (host.reviewerOn) Glyph.CheckCircle else Glyph.CircleDashed,
                 tint = p.secondary, size = 18.dp, modifier = Modifier.padding(top = 1.dp),
             )
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (named) {
-                    Text(peer.name, style = Type.callout, fontWeight = FontWeight.Medium, color = p.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(peer.name, style = Type.callout, fontWeight = FontWeight.Medium, color = p.primary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis)
                 }
                 for (line in ReviewMap.reviewerLines(host)) {
                     Text(line, style = if (named) Type.caption else Type.callout, color = if (named) p.secondary else p.primary)
                 }
             }
         }
-        if (state.manageable(peer) && MachineMenu.offersReviewer(host)) ReviewerButton(model, state, peer, host)
+    }
+    val change = state.manageable(peer) && MachineMenu.offersReviewer(host)
+    // 字调大以后，「更换」放到几句话的下面
+    RoomFor(74.dp, 230.dp) { tall ->
+        if (tall) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                words(Modifier)
+                if (change) Box(Modifier.padding(start = 28.dp)) { ReviewerButton(model, state, peer, host) }
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                words(Modifier.weight(1f))
+                if (change) ReviewerButton(model, state, peer, host)
+            }
+        }
     }
 }
 
@@ -531,35 +545,50 @@ private fun ReviewSessionCard(model: AppModel, state: AppState, item: ReviewedIt
     val title = r.topic ?: Texts.sessionUntitled
     val line = ReviewMap.sessionLine(item, machine)
     val time = "最后评审 " + Texts.costSessionTime(r.atEpoch, now)
-    Row(
-        Modifier.reviewCard().padding(horizontal = Branch.inset, vertical = Branch.top),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
+    val words: @Composable (Modifier) -> Unit = { m ->
         Row(
-            Modifier.weight(1f)
-                .clearAndSetSemantics { contentDescription = Texts.reviewerFor(r.tool) + "：" + listOf(title, line, time).joinToString("，") },
+            m.clearAndSetSemantics { contentDescription = Texts.reviewerFor(r.tool) + "：" + listOf(title, line, time).joinToString("，") },
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             ReviewAvatar(ReviewMap.account(item.host.accounts, r.tool, r.account))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     title, style = Type.callout, fontWeight = FontWeight.Medium, color = if (r.topic == null) p.secondary else p.primary,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    maxLines = twoLines(), overflow = TextOverflow.Ellipsis,
                 )
-                Text(line, style = Type.caption, color = p.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(time, style = Type.caption.copy(fontFeatureSettings = Type.digits), color = p.secondary, maxLines = 1)
+                Text(line, style = Type.caption, color = p.secondary, maxLines = twoLines(), overflow = TextOverflow.Ellipsis)
+                Text(time, style = Type.caption.copy(fontFeatureSettings = Type.digits), color = p.secondary, maxLines = oneLine())
             }
         }
-        r.resume?.let { again ->
-            val past = PastSession(item.peer, r.tool, again, r.topic, r.dir)
+    }
+    val again: @Composable () -> Unit = {
+        r.resume?.let { resume ->
+            val past = PastSession(item.peer, r.tool, resume, r.topic, r.dir)
             val mine = state.resumeAccount(past)
             ResumeMenu(
                 model, state, past, mine,
-                busy = state.resuming[item.peer.pid] == again.id,
+                busy = state.resuming[item.peer.pid] == resume.id,
                 blocked = if (state.resumeReady(past)) null else SessionResume.note(state, past, mine) ?: Texts.resuming,
                 hint = "续接「" + title + "」",
             )
+        }
+    }
+    // 字调大以后，「续接」放到下面
+    RoomFor(80.dp, if (r.resume == null) 0.dp else 200.dp) { tall ->
+        if (tall) {
+            Column(Modifier.reviewCard().padding(horizontal = Branch.inset, vertical = Branch.top), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                words(Modifier.fillMaxWidth())
+                if (r.resume != null) Box(Modifier.padding(start = Branch.avatar + 10.dp)) { again() }
+            }
+        } else {
+            Row(
+                Modifier.reviewCard().padding(horizontal = Branch.inset, vertical = Branch.top),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                words(Modifier.weight(1f))
+                again()
+            }
         }
     }
 }
@@ -586,15 +615,21 @@ private fun ReviewTalkCard(t: HostReviewTalk, by: AccountStatus?, accounts: List
     ) {
         ReviewAvatar(by)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    name, style = Type.callout, fontWeight = FontWeight.Medium, color = p.primary,
-                    maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f),
-                )
-                newest.firstOrNull()?.let { Text(Texts.pastTime(it.atEpoch, now), style = digits, color = p.secondary, maxLines = 1) }
-                GlyphIcon(Glyph.Chevron, tint = p.tertiary, size = 13.dp, modifier = Modifier.rotate(if (shown) 90f else 0f))
+            val last: @Composable () -> Unit = {
+                newest.firstOrNull()?.let { Text(Texts.pastTime(it.atEpoch, now), style = digits, color = p.secondary, maxLines = oneLine()) }
             }
-            Text(Texts.reviewTalkLine(t), style = Type.caption, color = p.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // 字调大以后，最后一次是什么时候写到名字下面
+            RoomFor(28.dp, 155.dp) { tall ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(name, style = Type.callout, fontWeight = FontWeight.Medium, color = p.primary, maxLines = oneLine(), overflow = middleCut())
+                        if (tall) last()
+                    }
+                    if (!tall) last()
+                    GlyphIcon(Glyph.Chevron, tint = p.tertiary, size = 13.dp, modifier = Modifier.rotate(if (shown) 90f else 0f))
+                }
+            }
+            Text(Texts.reviewTalkLine(t), style = Type.caption, color = p.secondary, maxLines = twoLines(), overflow = TextOverflow.Ellipsis)
             // 最后几次的结果（先评的在左边）和一共几次：放不下时少画几个圆点
             val count = Texts.reviewCount(t.count, t.found)
             fun dots(n: Int): @Composable () -> Unit = {
@@ -604,7 +639,7 @@ private fun ReviewTalkCard(t: HostReviewTalk, by: AccountStatus?, accounts: List
                 }
             }
             FirstThatFits(
-                Modifier, dots(8), dots(5), { Text(count, style = digits, color = p.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                Modifier, dots(8), dots(5), { Text(count, style = digits, color = p.secondary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis) },
             )
             if (shown) {
                 HorizontalDivider(Modifier.padding(vertical = 2.dp), thickness = 0.5.dp, color = p.hairline)

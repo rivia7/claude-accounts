@@ -551,17 +551,19 @@ internal fun StatusBar(model: AppModel, t: TerminalSession, ui: TermUi, closable
     val code = ui.exitCode
     val exit = if (closed?.why == "ended" && !ui.ending && code != null && code != 0) Texts.exited(code) else null
     val fg = Color.White.copy(alpha = 0.85f)
-    Row(
-        Modifier.fillMaxWidth().background(Color.White.copy(alpha = 0.08f)).padding(horizontal = 14.dp, vertical = 9.dp).semantics(mergeDescendants = true) {},
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (ui.state == Attachment.State.Connecting || ui.state == Attachment.State.Retrying) {
-            CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
-        } else {
-            GlyphIcon(Glyph.Info, tint = fg, size = 18.dp)
+    val look = Modifier.fillMaxWidth().background(Color.White.copy(alpha = 0.08f)).padding(horizontal = 14.dp, vertical = 9.dp).semantics(mergeDescendants = true) {}
+    val gap = Arrangement.spacedBy(10.dp)
+    val words: @Composable (Modifier) -> Unit = { m ->
+        Row(m, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap) {
+            if (ui.state == Attachment.State.Connecting || ui.state == Attachment.State.Retrying) {
+                CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+            } else {
+                GlyphIcon(Glyph.Info, tint = fg, size = 18.dp)
+            }
+            Text(exit ?: text, style = Type.footnote, color = fg, modifier = Modifier.weight(1f, fill = false))
         }
-        Text(exit ?: text, style = Type.footnote, color = fg, modifier = Modifier.weight(1f))
+    }
+    val pills: @Composable () -> Unit = {
         if (closed != null && closed.why !in NO_RECONNECT) {
             PillButton("重新接入") {
                 val s = t.terminalSize
@@ -569,6 +571,15 @@ internal fun StatusBar(model: AppModel, t: TerminalSession, ui: TermUi, closable
             }
         }
         if (closable && closed != null) PillButton("关闭") { model.closeTerminal(t) }
+    }
+    if (bigText()) {
+        // 字调大以后一行放不下时，按钮放到那一句下面
+        BelowIfTight(look, spacing = 10.dp, below = 8.dp, left = { words(Modifier) }) { Row(horizontalArrangement = gap) { pills() } }
+    } else {
+        Row(look, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap) {
+            words(Modifier.weight(1f))
+            pills()
+        }
     }
 }
 
@@ -629,7 +640,7 @@ internal fun ReviewStrip(t: TerminalSession, ui: TermUi) {
             if (first != null) Text("：" + first, style = Type.footnote, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Box(Modifier.clearAndSetSemantics {}) {
-            if (first != null) Text(first, style = Type.footnote, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (first != null) Text(first, style = Type.footnote, color = dim, maxLines = oneLine(2), overflow = TextOverflow.Ellipsis)
         }
         Box {
             if (decide) {
@@ -645,7 +656,8 @@ internal fun ReviewStrip(t: TerminalSession, ui: TermUi) {
 /**
  * ReviewStrip 等着定的那一排怎么排（iPhone 的 ViewThatFits）：content 依次是说明（图标和字）、一行时接在后面的第一条、两行时的第一条、按钮，
  * 四样都要有（没有的放空的 Box）。宽的放得下就一行（说明、第一条至少 80 点宽、按钮靠右；第一条放不下的截掉），放不下的两行（第二行是第一条和
- * 按钮，第一条对着说明的字）。平板分栏的一格先问它多高（PaneColumn 的 minIntrinsicHeight），所以不用 BoxWithConstraints，问的照同样的规矩答
+ * 按钮，第一条对着说明的字），字调大了、按钮旁边剩不下 80 点的再把按钮放到下面一行。平板分栏的一格先问它多高（PaneColumn 的 minIntrinsicHeight），
+ * 所以不用 BoxWithConstraints，问的照同样的规矩答
  */
 @Composable
 private fun StripRows(modifier: Modifier, content: @Composable () -> Unit) {
@@ -654,13 +666,16 @@ private fun StripRows(modifier: Modifier, content: @Composable () -> Unit) {
     Layout(content, modifier, policy)
 }
 
-private class StripRowsPolicy(private val gap: Int, private val minFirst: Int, private val indent: Int, private val rowGap: Int) : MeasurePolicy {
+internal class StripRowsPolicy(private val gap: Int, private val minFirst: Int, private val indent: Int, private val rowGap: Int) : MeasurePolicy {
     /** 一行放得下：说明、第一条至少 minFirst、按钮（有的话） */
     private fun fits(head: Int, buttons: Int, width: Int): Boolean = head + gap + minFirst + (if (buttons > 0) gap + buttons else 0) <= width
 
     /** 第一条能用多宽：一行时是说明和按钮剩下的，两行时是空出说明的图标、按钮剩下的 */
     private fun room(oneRow: Boolean, head: Int, buttons: Int, width: Int): Int =
         (width - (if (oneRow) head else indent) - (if (buttons > 0) gap + buttons else 0)).coerceAtLeast(0)
+
+    /** 两行时按钮旁边剩给第一条的不到 minFirst：第一条、按钮各占一行 */
+    private fun apart(first: Int, buttons: Int, width: Int): Boolean = first > 0 && buttons > 0 && room(false, 0, buttons, width) < minFirst
 
     override fun MeasureScope.measure(measurables: List<Measurable>, constraints: Constraints): MeasureResult {
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
@@ -669,6 +684,15 @@ private class StripRowsPolicy(private val gap: Int, private val minFirst: Int, p
         val width = if (constraints.hasBoundedWidth) constraints.maxWidth else headWidth + gap + minFirst + gap + b.width
         val oneRow = fits(headWidth, b.width, width)
         val h = measurables[0].measure(loose.copy(maxWidth = width))
+        if (!oneRow && apart(measurables[2].maxIntrinsicWidth(Constraints.Infinity), b.width, width)) {
+            val f = measurables[2].measure(loose.copy(maxWidth = (width - indent).coerceAtLeast(0)))
+            val y = h.height + rowGap
+            return layout(width, y + f.height + rowGap + b.height) {
+                h.place(0, 0)
+                f.place(indent, y)
+                b.place(minOf(indent, width - b.width).coerceAtLeast(0), y + f.height + rowGap)
+            }
+        }
         val f = measurables[if (oneRow) 1 else 2].measure(loose.copy(maxWidth = room(oneRow, h.width, b.width, width)))
         if (oneRow) {
             val height = maxOf(h.height, f.height, b.height)
@@ -695,8 +719,12 @@ private class StripRowsPolicy(private val gap: Int, private val minFirst: Int, p
         if (fits(hw, bw, width)) {
             return maxOf(measurables[0].minIntrinsicHeight(hw), measurables[1].minIntrinsicHeight(room(true, hw, bw, width)), bh)
         }
+        val head = measurables[0].minIntrinsicHeight(width)
+        if (apart(measurables[2].maxIntrinsicWidth(Constraints.Infinity), bw, width)) {
+            return head + rowGap + measurables[2].minIntrinsicHeight((width - indent).coerceAtLeast(0)) + rowGap + bh
+        }
         val second = maxOf(measurables[2].minIntrinsicHeight(room(false, hw, bw, width)), bh)
-        return measurables[0].minIntrinsicHeight(width) + (if (second > 0) rowGap + second else 0)
+        return head + (if (second > 0) rowGap + second else 0)
     }
 
     override fun IntrinsicMeasureScope.maxIntrinsicHeight(measurables: List<IntrinsicMeasurable>, width: Int): Int = minIntrinsicHeight(measurables, width)

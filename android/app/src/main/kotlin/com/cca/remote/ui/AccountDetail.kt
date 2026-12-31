@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -387,7 +386,7 @@ private fun DroppedSection(model: AppModel, state: AppState, peer: Peer, a: Acco
             if (busy) Spinner(16.dp)
         }
         Text(Texts.droppedNote(dropped), style = Type.caption, color = palette.secondary)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        TagLine(spacing = 10.dp) {
             val enabled = blocked == null && !busy
             // 醒目的放在后面（和 iPhone、Mac 一样）：能删除时是「保留」（不丢东西的那一个），还不能删除时是「移出账号列表」
             if (dropped.canDelete) {
@@ -423,8 +422,7 @@ private fun FingerprintSection(model: AppModel, state: AppState, peer: Peer, a: 
     val wait = if (busy == null && asked != null) "这个账号正在检测" else Texts.fingerprintWait(a.fingerprint, busy, now)
     val threshold = state.status(peer)?.fpThreshold?.percent(a.tool)
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SectionTitle("模型检测", Modifier.weight(1f))
+        SideOrBelow(left = { SectionTitle("模型检测", it) }) {
             if (canRun) {
                 ManageAction(
                     if (busy?.queued == true) "排队中…" else if (asked != null || busy != null) "检测中…" else "检测模型", "请求中…", Glyph.Brain,
@@ -445,8 +443,8 @@ private fun FingerprintSection(model: AppModel, state: AppState, peer: Peer, a: 
                 for (m in f.models) {
                     // 一个系列读屏念成一句（iPhone 的 accessibilityElement(children: .combine)）
                     Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(m.label, style = Type.callout.copy(fontWeight = FontWeight.Medium), color = p.primary)
+                        TagLine(spacing = 8.dp) {
+                            Text(m.label, style = Type.callout.copy(fontWeight = FontWeight.Medium), color = p.primary, modifier = it)
                             Tag(Texts.fingerprintLabel(m), color = p.fingerprint(m.shownVerdict))
                         }
                         val detail = Texts.fingerprintDetail(m)
@@ -634,9 +632,7 @@ private fun ExitTzSection(model: AppModel, state: AppState, peer: Peer, a: Accou
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("时区跟出口", style = Type.callout, color = if (blocked == null) palette.primary else palette.secondary)
-            if (pending != null) Spinner(14.dp)
-            Spacer(Modifier.weight(1f))
+            SwitchLabel("时区跟出口", blocked == null, pending = pending != null)
             Switch(
                 checked = on,
                 onCheckedChange = null,
@@ -854,8 +850,7 @@ private fun NetSection(a: AccountStatus, net: AccountNet, now: Double) {
     // 旧结果（过时、换了节点）是灰的：它说的不是现在的出口（和 Mac App 一样）
     val dim = net.stale || !net.applies
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SectionTitle("网络出口", Modifier.weight(1f))
+        SideOrBelow(left = { SectionTitle("网络出口", it) }) {
             if (net.checked) Tag(Texts.healthResult(net.result, net.region), color = if (dim) SystemGray else p.health(net.result))
         }
         Column(Modifier.fillMaxWidth().tile(p.tile).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -883,7 +878,7 @@ private fun NetSection(a: AccountStatus, net: AccountNet, now: Double) {
                     )
                 }
                 net.why?.let { Text("原因：" + it + "。", style = Type.callout, color = p.secondary) }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TagLine(spacing = 8.dp) {
                     net.checkedEpoch?.let { Text(Texts.agoPhrase(now - it) + (if (net.atLaunch) "启动时检测" else "检测"), style = Type.caption, color = p.secondary) }
                     if (net.stale) InfoLabel("结果已经过时", Glyph.ClockAlert, tint = p.orange)
                 }

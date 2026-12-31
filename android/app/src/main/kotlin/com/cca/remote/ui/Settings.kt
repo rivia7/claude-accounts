@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -29,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -118,14 +120,18 @@ fun Settings(model: AppModel, pusher: Pusher, back: () -> Unit, openLicenses: ()
                 Column(Modifier.widthIn(max = PageColumn.inner)) {
                     GroupHeader("外观")
                     Group {
-                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(12.dp)) {
-                            Appearance.entries.forEachIndexed { i, a ->
-                                SegmentedButton(
-                                    selected = state.appearance == a,
-                                    onClick = { model.setAppearance(a) },
-                                    shape = SegmentedButtonDefaults.itemShape(i, Appearance.entries.size),
-                                    icon = {},
-                                ) { Text(a.title) }
+                        Box(Modifier.padding(12.dp)) {
+                            SegmentsFit(Appearance.entries.map { it.title }, MaterialTheme.typography.labelLarge) { style ->
+                                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                                    Appearance.entries.forEachIndexed { i, a ->
+                                        SegmentedButton(
+                                            selected = state.appearance == a,
+                                            onClick = { model.setAppearance(a) },
+                                            shape = SegmentedButtonDefaults.itemShape(i, Appearance.entries.size),
+                                            icon = {},
+                                        ) { Text(a.title, style = style, maxLines = 1, softWrap = false) }
+                                    }
+                                }
                             }
                         }
                     }
@@ -285,8 +291,7 @@ fun Settings(model: AppModel, pusher: Pusher, back: () -> Unit, openLicenses: ()
 /** 设置里左边一个名字、右边它的值（iPhone 的 LabeledContent） */
 @Composable
 private fun ValueRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) {
-        Text(label, style = Type.body, color = palette.primary, modifier = Modifier.weight(1f))
+    SideOrBelow(Modifier.padding(horizontal = 16.dp, vertical = 13.dp), below = 2.dp, left = { Text(label, style = Type.body, color = palette.primary) }) {
         Text(value, style = Type.body, color = palette.secondary)
     }
 }
@@ -315,26 +320,35 @@ private fun open(launcher: ManagedActivityResultLauncher<Intent, ActivityResult>
         false
     }
 
-/** 配对过的一台电脑：名字、什么时候配的、经哪台服务器（entry：这台手机现在经它的哪个入口连），那台电脑上 cca 的版本和这台手机能做什么；右边「取消配对」 */
+/**
+ * 配对过的一台电脑：名字、什么时候配的、经哪台服务器（entry：这台手机现在经它的哪个入口连），那台电脑上 cca 的版本和这台手机能做什么；右边是
+ * 「取消配对」（字调大以后放到下面）
+ */
 @Composable
 private fun PeerRow(p: Peer, host: String?, entry: String?, onUnpair: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        GlyphIcon(Glyph.Computer, tint = palette.secondary, size = 22.dp)
-        Column(Modifier.weight(1f).padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(p.name, style = Type.body, color = palette.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                Texts.peerDetail(p, nowEpoch()) + " · 经 " + p.server.host,
-                style = Type.caption,
-                color = palette.secondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            // 服务器有入口、这台手机现在经其中一个连它时说一句（直接连着的不说）
-            entry?.let { Text(it, style = Type.caption, color = palette.secondary, maxLines = 2) }
-            // 那台电脑上 cca 的版本（有新版本时写上）、让不让这台手机操作（旧版的 cca 不放，这一行就没有）
-            host?.let { Text(it, style = Type.caption, color = palette.secondary, maxLines = 2) }
+    val unpair: @Composable () -> Unit = { TextButton(onClick = onUnpair) { Text("取消配对", style = Type.callout, color = palette.red) } }
+    RoomFor(76.dp, 190.dp) { tall ->
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlyphIcon(Glyph.Computer, tint = palette.secondary, size = 22.dp)
+            Column(Modifier.weight(1f)) {
+                Column(Modifier.padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(p.name, style = Type.body, color = palette.primary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis)
+                    Text(
+                        Texts.peerDetail(p, nowEpoch()) + " · 经 " + p.server.host,
+                        style = Type.caption,
+                        color = palette.secondary,
+                        maxLines = oneLine(4),
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    // 服务器有入口、这台手机现在经其中一个连它时说一句（直接连着的不说）
+                    entry?.let { Text(it, style = Type.caption, color = palette.secondary, maxLines = twoLines(), overflow = TextOverflow.Ellipsis) }
+                    // 那台电脑上 cca 的版本（有新版本时写上）、让不让这台手机操作（旧版的 cca 不放，这一行就没有）
+                    host?.let { Text(it, style = Type.caption, color = palette.secondary, maxLines = twoLines(), overflow = TextOverflow.Ellipsis) }
+                }
+                if (tall) unpair()
+            }
+            if (!tall) unpair()
         }
-        TextButton(onClick = onUnpair) { Text("取消配对", style = Type.callout, color = palette.red) }
     }
 }
 

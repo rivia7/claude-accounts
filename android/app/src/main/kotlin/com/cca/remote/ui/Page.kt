@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -31,6 +32,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -43,6 +45,7 @@ import androidx.compose.ui.layout.MeasurePolicy
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -183,20 +186,18 @@ fun AppUpdateBanner(model: AppModel, version: String) {
  */
 @Composable
 fun MachineTitle(p: Peer, tier: String?, modifier: Modifier = Modifier, viewOnly: Boolean = false) {
-    Row(
-        modifier.semantics(mergeDescendants = true) { heading() },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        GlyphIcon(Glyph.Computer, tint = palette.secondary, size = 18.dp)
-        Text(
-            p.name,
-            style = Type.subheadline.copy(fontWeight = FontWeight.SemiBold),
-            color = palette.primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
+    TagLine(modifier.semantics(mergeDescendants = true) { heading() }, spacing = 8.dp) { name ->
+        Row(name, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GlyphIcon(Glyph.Computer, tint = palette.secondary, size = 18.dp)
+            Text(
+                p.name,
+                style = Type.subheadline.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.primary,
+                maxLines = oneLine(),
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
         p.team?.let { TeamTag(it, tier) }
         if (viewOnly) Tag("只看", Glyph.Eye)
     }
@@ -226,6 +227,15 @@ fun Querying() {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Spinner(16.dp)
         Text("正在查询…", style = Type.callout, color = palette.secondary)
+    }
+}
+
+/** 开关左边的字，pending 时后面转着圈（正在请电脑改）：占满开关以外的宽，系统的字号调大以后折行，不把右边的开关挤到卡片外面 */
+@Composable
+internal fun RowScope.SwitchLabel(text: String, enabled: Boolean, pending: Boolean) {
+    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(text, style = Type.callout, color = if (enabled) palette.primary else palette.secondary, modifier = Modifier.weight(1f, fill = false))
+        if (pending) Spinner(14.dp)
     }
 }
 
@@ -282,6 +292,137 @@ private object FoldingPolicy : MeasurePolicy {
     override fun IntrinsicMeasureScope.minIntrinsicWidth(measurables: List<IntrinsicMeasurable>, height: Int): Int = 0
 
     override fun IntrinsicMeasureScope.maxIntrinsicWidth(measurables: List<IntrinsicMeasurable>, height: Int): Int = 0
+}
+
+/** 系统的字号调大了（Android 14 起大的字放大得少一些，照正文下面的小字算） */
+@Composable
+internal fun bigText(): Boolean = textScale(Type.caption) > 1f
+
+/**
+ * 平常最多写 usual 行、写不下就省略的：系统的字号调大以后一行写不了几个字，改成最多 big 行（iPhone 的同名几个）。省略中间的（MiddleEllipsis）
+ * 只有一行时才行，所以跟它一起用的 overflow 是 middleCut
+ */
+@Composable
+internal fun lines(usual: Int, big: Int): Int = if (bigText()) big else usual
+
+/** 平常只写一行的（名字、一行说明） */
+@Composable
+internal fun oneLine(big: Int = 3): Int = lines(1, big)
+
+/** 平常最多两行的（现在怎么样、内容简介） */
+@Composable
+internal fun twoLines(big: Int = 5): Int = lines(2, big)
+
+/** 字大到一行只有几个字了（iPhone 上是「辅助功能」里的那几档，isAccessibilitySize）：右边的状态、按钮也写到下面 */
+@Composable
+internal fun fewWords(): Boolean = textScale(Type.caption) >= 1.8f
+
+@Composable
+internal fun middleCut(): TextOverflow = if (bigText()) TextOverflow.Ellipsis else TextOverflow.MiddleEllipsis
+
+/**
+ * 名字后面跟着几样标签的一行（iPhone 的 TagLine）：平常是一行，标签先占着，名字写不下就省略；系统的字号调大以后一行放不下的换到下一行，
+ * 名字不再被标签挤成「工…」。name：里面要让着别的那一样（名字）带上它。外面先问它多高的（IntrinsicSize 的那几行卡片、PaneColumn）别用：
+ * FlowRow 照每样最窄能有多窄算，中文是一个字，折成两行也只答一行的高
+ */
+@Composable
+fun TagLine(modifier: Modifier = Modifier, spacing: Dp = 6.dp, content: @Composable (name: Modifier) -> Unit) {
+    if (bigText()) {
+        FlowRow(
+            modifier,
+            horizontalArrangement = Arrangement.spacedBy(spacing),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) { content(Modifier) }
+    } else {
+        Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing)) {
+            content(Modifier.weight(1f, fill = false))
+        }
+    }
+}
+
+/**
+ * 左边是名字（和标签），右边是一个数、一个标签、一个按钮的一行（iPhone 的 SideOrBelow）：平常照旧一行；系统的字号调大以后一行放不下时，右边的写到
+ * 下面，左边的放不下也换行。name：左边那几样里要让着别的那一样带上它（同 TagLine）
+ */
+@Composable
+fun SideOrBelow(
+    modifier: Modifier = Modifier,
+    spacing: Dp = 8.dp,
+    below: Dp = 6.dp,
+    left: @Composable (name: Modifier) -> Unit,
+    right: @Composable () -> Unit,
+) {
+    if (bigText()) {
+        BelowIfTight(modifier, spacing, below, left = { TagLine(spacing = spacing, content = left) }) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing)) { right() }
+        }
+    } else {
+        Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing)) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing)) {
+                left(Modifier.weight(1f, fill = false))
+            }
+            right()
+        }
+    }
+}
+
+/**
+ * 左右两样（iPhone 的 ViewThatFits）：一行放得下时左边的在左、右边的靠右，放不下时左边的占满一行（可以折行）、右边的在下面。和 FirstThatFits
+ * 不同，两样都只组合一份：里面开着的菜单、转着的圈不会有两个
+ */
+@Composable
+internal fun BelowIfTight(modifier: Modifier = Modifier, spacing: Dp, below: Dp, left: @Composable () -> Unit, right: @Composable () -> Unit) {
+    val d = LocalDensity.current
+    Layout(
+        content = {
+            Box { left() }
+            Box { right() }
+        },
+        modifier = modifier.fillMaxWidth(),
+        measurePolicy = remember(d, spacing, below) { BelowIfTightPolicy(with(d) { spacing.roundToPx() }, with(d) { below.roundToPx() }) },
+    )
+}
+
+/**
+ * BelowIfTight 怎么排。先问它多高的（平板分栏的一格在动画里问断了时那一句：TerminalDeck.kt 的 PaneColumn）也照同样的规矩答：不写的话系统拿
+ * measure 去试，试的时候右边的总是占满一行宽，回回答的都是上下排的高
+ */
+internal class BelowIfTightPolicy(private val spacing: Int, private val below: Int) : MeasurePolicy {
+    /** 右边的占掉多宽，连它前面的空；没有东西的不留空 */
+    private fun taken(right: Int): Int = if (right > 0) spacing + right else 0
+
+    override fun MeasureScope.measure(measurables: List<Measurable>, constraints: Constraints): MeasureResult {
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val r = measurables[1].measure(loose)
+        val want = measurables[0].maxIntrinsicWidth(constraints.maxHeight) + taken(r.width)
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else want
+        if (want <= width) {
+            val l = measurables[0].measure(Constraints(maxWidth = width - taken(r.width)))
+            val h = maxOf(l.height, r.height)
+            return layout(width, h) {
+                l.placeRelative(0, (h - l.height) / 2)
+                r.placeRelative(width - r.width, (h - r.height) / 2)
+            }
+        }
+        val l = measurables[0].measure(loose)
+        val v = if (r.height > 0) below else 0
+        return layout(width, l.height + v + r.height) {
+            l.placeRelative(0, 0)
+            r.placeRelative(0, l.height + v)
+        }
+    }
+
+    override fun IntrinsicMeasureScope.minIntrinsicHeight(measurables: List<IntrinsicMeasurable>, width: Int): Int {
+        val rw = minOf(measurables[1].maxIntrinsicWidth(Constraints.Infinity), width)
+        val rh = measurables[1].minIntrinsicHeight(rw)
+        if (measurables[0].maxIntrinsicWidth(Constraints.Infinity) + taken(rw) <= width) {
+            return maxOf(measurables[0].minIntrinsicHeight(width - taken(rw)), rh)
+        }
+        return measurables[0].minIntrinsicHeight(width) + (if (rh > 0) below else 0) + rh
+    }
+
+    override fun IntrinsicMeasureScope.maxIntrinsicHeight(measurables: List<IntrinsicMeasurable>, width: Int): Int = minIntrinsicHeight(measurables, width)
 }
 
 /**

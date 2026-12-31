@@ -1021,11 +1021,16 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		sleep 4
 		shot "$d-bigtext"
 		# 还是 2 倍时再看几页：按钮、套餐徽章、表头、终端上面那一排和按键条的字，下沿都没有被切掉；用量统计、折合金额的名字、金额没有被挤成
-		# 省略号，图下面的日期不碰到一起（docs/dev/android.md「App」）
-		for s in account account-cost stats cost browsers; do
+		# 省略号，图下面的日期不碰到一起；账号风控、墓碑、新建会话的名字、徽章写全了，开关、按钮换到了下面；小组件的名字没有挤掉（docs/dev/android.md「App」）
+		for s in account account-cost stats cost browsers risk launch widgets; do
 			page "$d" "$s" --es tips off
 			shot "$d-bigtext-$s"
 		done
+		page "$d" cemetery --es tips off --es scroll tombs
+		shot "$d-bigtext-cemetery"
+		# 会话列表：每个会话的名字、目录、内容简介都写得下
+		app --ez demo true --es screen sessions
+		shot "$d-bigtext-sessions"
 		# 账号页往下一屏：额度一块占一行
 		page "$d" account --es tips off
 		emu shell input swipe 540 1700 540 700 600

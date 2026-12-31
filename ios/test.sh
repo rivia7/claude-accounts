@@ -167,7 +167,7 @@ shot() {   # 文件名 启动参数…（都在演示模式里，在 SIM 那台�
 	# 看板要展开一条的全文：再进一次启动器（同一台手机两次要隔 3.2 秒）
 	case "$1" in
 	# 会话共享：share-control 停在电脑上的 cca 问的那一句（进两次启动器），share-link 是同意了、链接开好了（进三次）
-	terminal | terminal-full | terminal-keys | terminal-review | ipad-deck | ipad-deck-full | ipad-deck-keys | swarm-board | share-control) wait=7 ;;
+	terminal | terminal-full | terminal-keys | terminal-review | terminal-review-bigtext | ipad-deck | ipad-deck-full | ipad-deck-keys | swarm-board | share-control) wait=7 ;;
 	share-link) wait=12 ;;
 	cemetery* | ipad-cemetery) wait=5 ;;   # 夜景一打开从左到右长出来，等它画完
 	esac
@@ -252,11 +252,13 @@ for mode in light dark; do
 done
 # 系统的字号调到最大（「辅助功能」里的）：胶囊、套餐徽章、改别名的圆按钮跟着长大，字没有被切掉、没有戳出来（docs/dev/ios.md「App」）。截完调回来。
 # 折合金额（合计、账号页上的）看的是金额、「刷新」没有挤成省略号，图下面的日期不碰到一起。用量统计看的是表头（日期不叠在一起）和各行（名字没有挤掉，
-# 数写在名字下面），最大一档时落到标签栏下面了，用小三档的
+# 数写在名字下面），最大一档时落到标签栏下面了，用小三档的。会话列表、账号风控、墓碑、新建会话看的是名字、徽章写全了，开关、按钮、勾换到了下面，
+# 整页不比屏幕宽；小组件看的是名字没有挤掉（放不下时少放几个账号）；终端看的是上面、下面那两排；打开共享链接的那一步看的是标题写全了（放不下时能滚）
 mode=light
 xcrun simctl ui "$UDID" appearance light
 xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
-for screen in accounts account cost account-cost; do shot "$screen-bigtext" -screen "$screen" -tips off; done
+for screen in list accounts account cost account-cost risk launch widgets terminal-review shared-ask; do shot "$screen-bigtext" -screen "$screen" -tips off; done
+shot cemetery-bigtext -screen cemetery -scroll tombs -tips off
 xcrun simctl ui "$UDID" content_size accessibility-large
 shot stats-bigtext -screen stats -tips off
 xcrun simctl ui "$UDID" content_size large

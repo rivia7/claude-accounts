@@ -146,8 +146,10 @@ private struct AccountHeader: View {
                     VStack(alignment: .leading, spacing: 6) {
                         // 字大了长的别名折行；下面两排放不下一行的（字大、名字长）换到下一行，不挤成「…」
                         Text(Texts.nonEmpty(a.name) ?? "账号").font(.title2.weight(.semibold)).lineLimit(size > .large ? 3 : 1)
-                        ChipFlow(spacing: 6) { tags(a, m) }
-                        if !size.isAccessibilitySize { place }
+                        if !size.isAccessibilitySize {
+                            ChipFlow(spacing: 6) { tags(a, m) }
+                            place
+                        }
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -176,8 +178,14 @@ private struct AccountHeader: View {
                     }
                 }
             }
-            // 「辅助功能」里的那几档：头像和笔的中间太窄，写在它们下面
-            if size.isAccessibilitySize { place }
+            // 「辅助功能」里的那几档：头像和笔的中间太窄（「ChatGPT」都要拆成两行），写在它们下面
+            if size.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    ChipFlow(spacing: 6) { tags(a, m) }
+                    place
+                }
+                .accessibilityElement(children: .combine)
+            }
             if m.busy {
                 // 绿只表示在用（和 Mac App 的「在用」标签一样）
                 Label(Texts.working(a, now: now), systemImage: "bolt.circle.fill")
@@ -463,7 +471,7 @@ private struct DroppedSection: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 10) {
+            TagLine(spacing: 10) {
                 // 醒目的放在后面（和 Mac App 一样）：能删除时是「保留」（不丢东西的那一个；「删除…」是红字、不醒目，点了先问），
                 // 还不能删除时是「移出账号列表」
                 if dropped.canDelete {
@@ -505,9 +513,9 @@ struct BrowserSection: View {
         let blocked = model.manageBlocked(peer)
         let working = Self.working(model.managingOp(on: peer), account: a.id)
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
+            SideOrBelow(spacing: nil, gap: 8, alignment: .firstTextBaseline) {
                 Text(Texts.browserTitle).font(.headline)
-                Spacer(minLength: 8)
+            } right: {
                 BrowserMenu(peer: peer, account: a, browser: b, now: now, blocked: blocked, working: working)
             }
             VStack(alignment: .leading, spacing: 12) {
@@ -559,6 +567,7 @@ private struct BrowserLine<Action: View>: View {
     var note: String?
     let systemImage: String
     @ViewBuilder let action: Action
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         Label {
@@ -568,7 +577,7 @@ private struct BrowserLine<Action: View>: View {
                 action
             }
         } icon: {
-            Image(systemName: systemImage).foregroundStyle(.secondary).frame(width: 22)
+            Image(systemName: systemImage).foregroundStyle(.secondary).cappedSize().frame(width: 22 * min(size, .accessibility1).scale(.callout))
         }
     }
 }
@@ -668,7 +677,7 @@ struct BrowserMenu: View {
                 } else {
                     Image(systemName: "ellipsis")
                 }
-                Text(working ?? "更多").lineLimit(1)
+                Text(working ?? "更多").oneLine(2)
             }
             .font(.caption.weight(.medium))
         }
@@ -705,6 +714,7 @@ private struct ExitTzSection: View {
                     if pending != nil { ProgressView().controlSize(.small) }
                 }
             }
+            .toggleStyle(.roomy)
             .disabled(blocked != nil)
             .accessibilityHint(blocked ?? "请电脑切换这个账号的浏览器和 App 用不用出口所在地的时区")
             Text(Texts.exitTzNote)
@@ -750,9 +760,9 @@ private struct FingerprintSection: View {
         let wait = busy == nil && asked != nil ? "这个账号正在检测" : Texts.fingerprintWait(a.fingerprint, busy: busy, now: now)
         let threshold = model.status(peer)?.fpThreshold?.percent(a.tool)
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
+            SideOrBelow(spacing: nil, gap: 8, alignment: .firstTextBaseline) {
                 Text("模型检测").font(.headline)
-                Spacer(minLength: 8)
+            } right: {
                 if canRun {
                     ManageAction(title: busy?.queued == true ? "排队中…" : asked != nil || busy != nil ? "检测中…" : "检测模型", busyTitle: "请求中…",
                                  systemImage: "brain.head.profile",
@@ -770,7 +780,7 @@ private struct FingerprintSection: View {
                 if let f = a.fingerprint {
                     ForEach(f.models) { m in
                         VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 8) {
+                            TagLine(spacing: 8) {
                                 Text(m.label).font(.callout.weight(.medium))
                                 Tag(text: Texts.fingerprintLabel(m), color: Palette.fingerprint(m.shownVerdict))
                             }
@@ -817,9 +827,9 @@ private struct NetSection: View {
         // 旧结果（过时、换了节点）是灰的：它说的不是现在的出口（和 Mac App 一样）
         let dim = net.stale || !net.applies
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            SideOrBelow(gap: 6, alignment: .firstTextBaseline) {
                 Text("网络出口").font(.headline)
-                Spacer(minLength: 6)
+            } right: {
                 if net.checked {
                     Tag(text: Texts.healthResult(net.result, region: net.region), color: dim ? .gray : Palette.health(net.result))
                 }
@@ -836,15 +846,15 @@ private struct NetSection: View {
                     if !a.isAPI, net.trust != nil || net.dns != nil || net.webrtc != nil {
                         // 一行放不下时纯净度单独一行、DNS 和 WebRTC 一行，再放不下才一个一行
                         ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 6) { trustTag(dim); leakTags(dim) }
-                            VStack(alignment: .leading, spacing: 6) { trustTag(dim); HStack(spacing: 6) { leakTags(dim) } }
+                            HStack(spacing: 6) { trustTag(dim); leakTags(dim) }.ownWidth()
+                            VStack(alignment: .leading, spacing: 6) { trustTag(dim); HStack(spacing: 6) { leakTags(dim) } }.ownWidth()
                             VStack(alignment: .leading, spacing: 6) { trustTag(dim); leakTags(dim) }
                         }
                     }
                     if let why = net.why {
                         Text("原因：\(why)。").foregroundStyle(.secondary)
                     }
-                    HStack(spacing: 8) {
+                    TagLine(spacing: 8) {
                         if let at = net.checkedEpoch {
                             Text(Texts.agoPhrase(now - at) + (net.atLaunch ? "启动时检测" : "检测"))
                         }

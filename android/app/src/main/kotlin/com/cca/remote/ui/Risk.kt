@@ -161,9 +161,7 @@ private fun RiskPolicyCard(model: AppModel, state: AppState, peer: Peer, setting
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(Texts.riskInterceptLabel, style = Type.callout, color = if (blocked == null) palette.primary else palette.secondary)
-                    if (pendingIntercept != null) Spinner(14.dp)
-                    Spacer(Modifier.weight(1f))
+                    SwitchLabel(Texts.riskInterceptLabel, blocked == null, pending = pendingIntercept != null)
                     Switch(
                         checked = on,
                         onCheckedChange = null,
@@ -189,8 +187,7 @@ private fun RiskPolicyCard(model: AppModel, state: AppState, peer: Peer, setting
 @Composable
 private fun RiskKnobRow(model: AppModel, peer: Peer, key: String, item: HostRiskSettings.IntItem, blocked: String?) {
     var open by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(Texts.riskKnobShortLabel(key), style = Type.callout, color = palette.primary, modifier = Modifier.weight(1f))
+    SideOrBelow(left = { Text(Texts.riskKnobShortLabel(key), style = Type.callout, color = palette.primary) }) {
         Box {
             FilterChipLabel(
                 Texts.riskKnobChoice(key, item.value, item.defaultValue),
@@ -233,12 +230,13 @@ private fun RiskToolGroup(
     val blocked = state.manageBlocked(peer)
     val watched = settings?.watches(tool) ?: true
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        SideOrBelow(left = { name ->
+            Column(name, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(Texts.toolName(tool) + " 账号", style = Type.title3, color = p.primary, modifier = Modifier.semantics { heading() })
                 val c = report?.customItems ?: 0
                 if (c > 0) Text("共用 $c 个自定义 MCP / 插件 / 技能", style = Type.caption, color = p.secondary)
             }
+        }) {
             if (canManage && settings?.watch?.containsKey(tool) == true) RiskWatchSwitch(model, state, peer, tool, watched, blocked)
         }
         if (!watched) Text(Texts.riskWatchOff, style = Type.callout, color = p.secondary)
@@ -249,9 +247,10 @@ private fun RiskToolGroup(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     for (tb in tombs) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SideOrBelow(left = { name ->
                                 Tag("#" + tb.shortID, color = p.red)
-                                Text("「${tb.hint}」", style = Type.callout.copy(fontWeight = FontWeight.Medium), color = p.primary, modifier = Modifier.weight(1f))
+                                Text("「${tb.hint}」", style = Type.callout.copy(fontWeight = FontWeight.Medium), color = p.primary, modifier = name)
+                            }) {
                                 if (canManage) {
                                     SmallButton("撤销", onClick = { model.manage(ManageOp.RiskUnbanTomb(tool, tb.id), peer) }, enabled = blocked == null)
                                 }
@@ -268,11 +267,12 @@ private fun RiskToolGroup(
             Tile("关联度过高的账号（≥ 70%）", Glyph.People) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (cl in clusters) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(Modifier.size(7.dp).background(p.red, CircleShape))
-                            Text(cl.names.joinToString(" ↔ "), style = Type.callout.copy(fontWeight = FontWeight.SemiBold), color = p.primary, modifier = Modifier.weight(1f))
-                            Tag("${cl.names.size} 个互相关联", color = p.red)
-                        }
+                        SideOrBelow(left = { name ->
+                            Row(name, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(Modifier.size(7.dp).background(p.red, CircleShape))
+                                Text(cl.names.joinToString(" ↔ "), style = Type.callout.copy(fontWeight = FontWeight.SemiBold), color = p.primary)
+                            }
+                        }) { Tag("${cl.names.size} 个互相关联", color = p.red) }
                     }
                     Text("其中一个被封，其他的也容易受牵连。建议给每个账号换成独立的静态 IP，并改用独立浏览器 CCA-Chromium。", style = Type.caption, color = p.secondary)
                 }
@@ -299,8 +299,8 @@ private fun RiskToolGroup(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     for (e in edges.take(12)) {
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("${e.aName} ↔ ${e.bName}", style = Type.callout.copy(fontWeight = FontWeight.Medium), color = p.primary)
+                            TagLine(spacing = 8.dp) { name ->
+                                Text("${e.aName} ↔ ${e.bName}", style = Type.callout.copy(fontWeight = FontWeight.Medium), color = p.primary, modifier = name)
                                 Tag("关联度 ${e.pct}%", color = if (e.high) p.red else if (e.pct >= 40) p.orange else null)
                             }
                             if (e.reasons.isNotEmpty()) {
@@ -317,8 +317,9 @@ private fun RiskToolGroup(
             Tile("不再提醒的项目", Glyph.Bell) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (m in muted) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(m.label, style = Type.callout, color = p.primary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        SideOrBelow(left = { name ->
+                            Text(m.label, style = Type.callout, color = p.primary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis, modifier = name)
+                        }) {
                             if (canManage) {
                                 SmallButton("恢复提醒", onClick = { model.manage(ManageOp.RiskUnmute(tool, m.repo), peer) }, enabled = blocked == null)
                             }
@@ -383,24 +384,22 @@ private fun RiskAccountRow(
         ) {
             AccountAvatar(a, 32.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SideOrBelow(spacing = 6.dp, below = 4.dp, left = { name ->
                     Text(
                         Texts.nonEmpty(a.name) ?: "账号",
                         style = Type.callout.copy(fontWeight = FontWeight.SemiBold),
                         color = p.primary,
-                        maxLines = 1,
+                        maxLines = oneLine(),
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        modifier = name,
                     )
                     if (a.plan.isNotEmpty()) PlanBadge(a.plan, a.tier)
-                    Spacer(Modifier.weight(1f))
-                    if (rk != null) Tag(Texts.riskBadgeText(rk), color = p.risk(rk))
-                }
-                Text(riskRowSummary(rk), style = Type.caption, color = p.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }) { if (rk != null) Tag(Texts.riskBadgeText(rk), color = p.risk(rk)) }
+                Text(riskRowSummary(rk), style = Type.caption, color = p.secondary, maxLines = twoLines(6), overflow = TextOverflow.Ellipsis)
             }
         }
         if (canManage && rk != null && rk.suspect != null && !rk.banned) {
-            Row(Modifier.padding(start = 44.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TagLine(Modifier.padding(start = 44.dp), spacing = 8.dp) {
                 SmallButton("误报", onClick = { model.manage(ManageOp.RiskUnbanAccount(a.id), peer) }, enabled = blocked == null)
                 SmallButton("确认被封…", onClick = onConfirmBan, color = p.red, prominent = true, enabled = blocked == null)
             }
@@ -431,10 +430,10 @@ fun AccountRiskSection(model: AppModel, state: AppState, peer: Peer, account: Ac
     var confirmingBan by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SideOrBelow(left = {
             SectionTitle(Texts.riskTitle)
             Tag(Texts.riskBadgeText(rk), color = p.risk(rk))
-            Spacer(Modifier.weight(1f))
+        }) {
             if (state.hasRiskCheck(peer) || canManage) {
                 Box {
                     ManageAction("更多", "更多", Glyph.Ellipsis, busy = false, blocked = null, hint = "查看全部账号或标记为已封号") {
@@ -492,12 +491,25 @@ fun AccountRiskSection(model: AppModel, state: AppState, peer: Peer, account: Ac
             if (rk.factors.isEmpty()) {
                 Text("没有发现风险：出口、使用频率、和其他账号的关联都正常。", style = Type.callout, color = p.secondary)
             } else {
+                // 字大到一行只有几个字时，扣几分的标签放到上面
+                val above = fewWords()
                 for (f in rk.factors) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Tag("+${f.points} 分", color = if (f.hard || f.points >= 25) p.red else p.orange)
+                    val points: @Composable () -> Unit = { Tag("+${f.points} 分", color = if (f.hard || f.points >= 25) p.red else p.orange) }
+                    val words: @Composable () -> Unit = {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(f.title, style = Type.callout.copy(fontWeight = FontWeight.Medium), color = p.primary)
                             if (f.advice.isNotEmpty()) Text(f.advice, style = Type.caption, color = p.secondary)
+                        }
+                    }
+                    if (above) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            points()
+                            words()
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            points()
+                            words()
                         }
                     }
                 }
@@ -509,21 +521,23 @@ fun AccountRiskSection(model: AppModel, state: AppState, peer: Peer, account: Ac
                     Text("关联的账号（最高 ${rk.maxLinkPct}%）", style = Type.caption.copy(fontWeight = FontWeight.SemiBold), color = p.secondary)
                     for (item in rk.linked) {
                         val target = hostAccounts.firstOrNull { it.tool == account.tool && !it.isAPI && it.name == item.name }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(Modifier.size(6.dp).background(if (item.high) p.red else if (item.pct >= 40) p.orange else p.secondary, CircleShape))
-                            if (target != null) {
-                                Text(
-                                    item.name,
-                                    style = Type.callout.copy(fontWeight = FontWeight.Medium),
-                                    color = p.accent,
-                                    modifier = Modifier.clickable(role = Role.Button) { model.push(tab, PageRoute.Account(AccountRef(peer.pid, target.id))) },
-                                )
-                            } else {
-                                Text(item.name, style = Type.callout.copy(fontWeight = FontWeight.Medium), color = p.primary)
+                        TagLine(spacing = 8.dp) { rest ->
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(Modifier.size(6.dp).background(if (item.high) p.red else if (item.pct >= 40) p.orange else p.secondary, CircleShape))
+                                if (target != null) {
+                                    Text(
+                                        item.name,
+                                        style = Type.callout.copy(fontWeight = FontWeight.Medium),
+                                        color = p.accent,
+                                        modifier = Modifier.clickable(role = Role.Button) { model.push(tab, PageRoute.Account(AccountRef(peer.pid, target.id))) },
+                                    )
+                                } else {
+                                    Text(item.name, style = Type.callout.copy(fontWeight = FontWeight.Medium), color = p.primary)
+                                }
                             }
                             Text("关联度 ${item.pct}%", style = Type.caption.copy(fontWeight = FontWeight.Medium), color = if (item.high) p.red else p.secondary)
                             if (item.summary.isNotEmpty()) {
-                                Text("· ${item.summary}", style = Type.caption, color = p.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("· ${item.summary}", style = Type.caption, color = p.secondary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis, modifier = rest)
                             }
                         }
                     }

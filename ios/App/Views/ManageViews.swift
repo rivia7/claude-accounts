@@ -25,7 +25,7 @@ struct ManageAction: View {
                 } else {
                     Image(systemName: systemImage)
                 }
-                if !compact { Text(busy ? busyTitle : title).lineLimit(1) }
+                if !compact { Text(busy ? busyTitle : title).oneLine(2) }
             }
             .font(.caption.weight(.medium))
         }
@@ -211,6 +211,8 @@ struct MachineMenu: View {
             }
             .font(.body)
             .frame(minWidth: 32, minHeight: 32)
+            // 字调大以后图标比 32 宽：一排里挤的时候也按图标的宽算，不戳到页边外面
+            .fixedSize()
             .contentShape(Rectangle())
         }
         .accessibilityLabel("管理「\(peer.name)」")
@@ -317,12 +319,14 @@ struct ReorderSheet: View {
     private func row(_ a: AccountStatus) -> some View {
         HStack(spacing: 12) {
             AccountAvatar(account: a, size: 30)
-            Text(Texts.nonEmpty(a.name) ?? "账号").lineLimit(1)
-            Spacer(minLength: 6)
-            if a.isAPI {
-                if let m = a.model { Text(m).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-            } else if !a.plan.isEmpty {
-                PlanBadge(plan: a.plan, tier: a.tier)
+            SideOrBelow(spacing: 12, gap: 6, below: 4) {
+                Text(Texts.nonEmpty(a.name) ?? "账号").oneLine()
+            } right: {
+                if a.isAPI {
+                    if let m = a.model { Text(m).font(.caption).foregroundStyle(.secondary).oneLine() }
+                } else if !a.plan.isEmpty {
+                    PlanBadge(plan: a.plan, tier: a.tier)
+                }
             }
         }
         .accessibilityElement(children: .combine)

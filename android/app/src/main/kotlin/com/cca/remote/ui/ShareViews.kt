@@ -217,13 +217,13 @@ private fun MemberRow(m: ShareMember, current: SessionShare?, picked: Boolean, e
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             // 名字太长时省略中间的：几台名字一样时，编号写在最后面
-            Text(m.name, style = Type.body.copy(fontWeight = FontWeight.Medium), color = palette.primary, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            Text(m.name, style = Type.body.copy(fontWeight = FontWeight.Medium), color = palette.primary, maxLines = oneLine(), overflow = middleCut())
             // 已共享的写在第二行：放在名字后面，长一点的名字就看不全了
             Text(
                 Texts.shareSeen(m.seenAge) + (current?.let { " · 已共享，" + Texts.shareAccess(it.control) } ?: ""),
                 style = Type.caption,
                 color = palette.secondary,
-                maxLines = 1,
+                maxLines = oneLine(),
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -274,7 +274,7 @@ private fun ShareOutside(model: AppModel, page: SharePage, now: Double) {
                     )
                     Text(Texts.shareLinkState(s, now), style = Type.callout.copy(fontFeatureSettings = Type.digits), color = palette.primary)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TagLine(spacing = 10.dp) {
                     if (s?.waiting == true) {
                         SmallButton("复制链接", onClick = {
                             copyLink(context, link)
@@ -344,7 +344,7 @@ private fun ShareGiven(model: AppModel, page: SharePage, now: Double) {
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(Texts.shareName(s), style = Type.body.copy(fontWeight = FontWeight.Medium), color = palette.primary, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                    Text(Texts.shareName(s), style = Type.body.copy(fontWeight = FontWeight.Medium), color = palette.primary, maxLines = oneLine(), overflow = middleCut())
                     Text(Texts.shareDetail(s, now), style = Type.caption.copy(fontFeatureSettings = Type.digits), color = palette.secondary)
                 }
                 SmallButton(
@@ -430,6 +430,9 @@ internal fun SharedRow(model: AppModel, state: AppState, p: Peer, now: Double) {
         s.busy -> "对方的电脑没有回应（可能已休眠）"
         else -> "对方的电脑离线"
     }
+    // 接不进去的说一声；字大到一行只有几个字时写到下面（同 SessionRow）
+    val stateWords = if (attachable || l == null || failure != null) null else if (s?.busy == true) "无响应" else "离线"
+    val below = fewWords()
     val sorting = state.sorting
     var menu by remember(p.pid) { mutableStateOf(false) }
     // 左滑：露出右边橙色的「不再显示」（滑过一半放手停在露出来，不然缩回去），点这一行先缩回去
@@ -511,17 +514,17 @@ internal fun SharedRow(model: AppModel, state: AppState, p: Peer, now: Double) {
             StatusDot(if (s == null) Dot.Pending else if (attachable) Dot.On else if (s.busy) Dot.Busy else Dot.Off)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TagLine { name ->
                     Text(
                         s?.let { Texts.sessionName(it) } ?: Texts.sharedSession,
                         style = Type.body.copy(fontWeight = FontWeight.Medium),
                         color = palette.primary,
-                        maxLines = 1,
+                        maxLines = oneLine(),
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        modifier = name,
                     )
                     s?.let { Texts.sessionAside(it) }?.let {
-                        Text(it, style = Type.subheadline, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        Text(it, style = Type.subheadline, color = palette.secondary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis, modifier = name)
                     }
                     Tag("只看", Glyph.Eye)
                     if (open != null) Tag("已接入", color = palette.green)
@@ -530,16 +533,17 @@ internal fun SharedRow(model: AppModel, state: AppState, p: Peer, now: Double) {
                     Texts.sharedDetail(p, now),
                     style = Type.caption.copy(fontFeatureSettings = Type.digits),
                     color = palette.secondary,
-                    maxLines = 1,
+                    maxLines = oneLine(4),
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (failure != null) Text(Texts.listFailure(failure.code), style = Type.caption, color = palette.orange)
+                if (below) stateWords?.let { Text(it, style = Type.caption, color = palette.secondary) }
             }
             Spacer(Modifier.width(6.dp))
             when {
                 attachable -> GlyphIcon(Glyph.Chevron, tint = palette.tertiary, size = 14.dp)
                 l == null -> Spinner(14.dp)
-                failure == null -> Text(if (s?.busy == true) "无响应" else "离线", style = Type.caption, color = palette.secondary)
+                !below -> stateWords?.let { Text(it, style = Type.caption, color = palette.secondary) }
             }
         }
         DropdownMenu(menu, onDismissRequest = { menu = false }, offset = DpOffset(16.dp, 0.dp)) {

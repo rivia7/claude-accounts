@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 struct ShareSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var size
     @Bindable var page: SharePage
 
     var body: some View {
@@ -133,7 +134,7 @@ struct ShareSheet: View {
                         Text(Texts.shareLinkState(s, now: now)).fixedSize(horizontal: false, vertical: true).monospacedDigit()
                     }
                     .font(.callout)
-                    HStack(spacing: 10) {
+                    TagLine(spacing: 10) {
                         if s?.waiting == true {
                             action("复制链接", systemImage: "doc.on.doc") { copy(link) }
                         }
@@ -166,17 +167,27 @@ struct ShareSheet: View {
     private func sharing(_ now: Double) -> some View {
         Section {
             ForEach(page.shares) { s in
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(Texts.shareName(s)).font(.body.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                        Text(Texts.shareDetail(s, now: now)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                let who = VStack(alignment: .leading, spacing: 3) {
+                    Text(Texts.shareName(s)).font(.body.weight(.medium)).oneLine().truncationMode(.middle)
+                    Text(Texts.shareDetail(s, now: now)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+                .accessibilityElement(children: .combine)
+                let stop = Button(Texts.shareStop) { model.stopShare(page, s) }
+                    .buttonStyle(.borderless)
+                    .disabled(page.busy)
+                    .accessibilityHint(s.waiting ? "链接马上作废" : "对方马上就看不到了")
+                // 字大到一行只有几个字时，按钮写在下面
+                if size.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        who
+                        stop
                     }
-                    .accessibilityElement(children: .combine)
-                    Spacer(minLength: 6)
-                    Button(Texts.shareStop) { model.stopShare(page, s) }
-                        .buttonStyle(.borderless)
-                        .disabled(page.busy)
-                        .accessibilityHint(s.waiting ? "链接马上作废" : "对方马上就看不到了")
+                } else {
+                    HStack(spacing: 12) {
+                        who
+                        Spacer(minLength: 6)
+                        stop
+                    }
                 }
             }
         } header: {
@@ -227,6 +238,7 @@ struct ShareSheet: View {
                 .disabled(page.outside ? !page.canMakeLink : !page.canShare)
             }
         }
+        .cappedSize()
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
         .pageColumn()
@@ -241,14 +253,31 @@ struct ShareSheet: View {
         .accessibilityElement(children: .combine)
     }
 
+    @ViewBuilder
     private func lasting(_ all: [ShareLife], _ life: Binding<ShareLife>, note: String?) -> some View {
-        Picker(selection: life) {
-            ForEach(all, id: \.self) { Text(Texts.shareLife($0)).tag($0) }
-        } label: {
-            Text("共享多久")
-            if let note { Text(note) }
+        let choices = ForEach(all, id: \.self) { Text(Texts.shareLife($0)).tag($0) }
+        if size.isAccessibilitySize {
+            // 系统的那一行照一行字留高，「到会话结束」折成两行时上下各切掉一截：自己排
+            VStack(alignment: .leading, spacing: 6) {
+                Text("共享多久")
+                if let note { Text(note).font(.subheadline).foregroundStyle(.secondary) }
+                Menu {
+                    Picker("共享多久", selection: life) { choices }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(Texts.shareLife(life.wrappedValue)).multilineTextAlignment(.leading)
+                        Image(systemName: "chevron.up.chevron.down").font(.body).imageScale(.small).cappedSize()
+                    }
+                }
+                .accessibilityLabel("共享多久，" + Texts.shareLife(life.wrappedValue))
+            }
+        } else {
+            Picker(selection: life) { choices } label: {
+                Text("共享多久")
+                if let note { Text(note) }
+            }
+            .pickerStyle(.menu)
         }
-        .pickerStyle(.menu)
     }
 }
 
@@ -272,15 +301,13 @@ private struct MemberRow: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     // 名字太长时省略中间的：几台名字一样时，编号写在最后面
-                    Text(member.name).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(1).truncationMode(.middle)
+                    Text(member.name).font(.body.weight(.medium)).foregroundStyle(.primary).oneLine().truncationMode(.middle)
                     // 已共享的写在第二行：放在名字后面，长一点的名字就看不全了
                     Text(Texts.shareSeen(member.seenAge) + (current.map { " · 已共享，" + Texts.shareAccess(control: $0.control) } ?? ""))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        .font(.caption).foregroundStyle(.secondary).oneLine()
                 }
                 Spacer(minLength: 6)
-                Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(.tint)
-                    .opacity(picked ? 1 : 0)
-                    .accessibilityHidden(true)
+                PickMark(picked: picked)
             }
             .contentShape(Rectangle())
         }
@@ -323,6 +350,7 @@ private struct ShareCode: View {
 struct SharedRow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.editMode) private var editMode
+    @Environment(\.dynamicTypeSize) private var size
     let peer: Peer
     /// 最近一次查到的（nil 是还没查到）
     let listing: PeerListing?
@@ -332,33 +360,37 @@ struct SharedRow: View {
         let session = listing?.sessions.first { $0.sid == peer.share?.sid }
         let open = peer.share.flatMap { model.openTerminal(for: $0.sid, on: peer.pid) }.flatMap { $0.isClosed ? nil : $0 }
         let attachable = session?.attachable == true
+        // 接不进去的说一声；字大到一行只有几个字时写到下面（同 SessionRow）
+        let state = attachable || listing == nil || listing?.failure != nil ? nil : session?.busy == true ? "无响应" : "离线"
+        let below = size.isAccessibilitySize
         Button {
             guard let session, editMode?.wrappedValue.isEditing != true else { return }
             model.attach(session, on: peer, readOnly: true)
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: below ? 6 : 12) {
                 StatusDot(kind: session.map { $0.attachable ? .on : $0.busy ? .busy : .off } ?? .pending)
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(session.map(Texts.sessionName) ?? Texts.sharedSession).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
+                    TagLine {
+                        Text(session.map(Texts.sessionName) ?? Texts.sharedSession).font(.body.weight(.medium)).foregroundStyle(.primary).oneLine()
                         if let aside = session.flatMap(Texts.sessionAside) {
-                            Text(aside).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                            Text(aside).font(.subheadline).foregroundStyle(.secondary).oneLine()
                         }
                         Tag(text: "只看", systemImage: "eye")
                         if open != nil { Tag(text: "已接入", color: .green) }
                     }
-                    Text(Texts.sharedDetail(peer, now: now)).font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
+                    Text(Texts.sharedDetail(peer, now: now)).font(.caption).foregroundStyle(.secondary).oneLine(4).monospacedDigit()
                     if let f = listing?.failure {
                         Text(Texts.listFailure(f.code)).font(.caption).foregroundStyle(.orange)
                     }
+                    if below, let state { Text(state).font(.caption).foregroundStyle(.secondary) }
                 }
-                Spacer(minLength: 6)
+                Spacer(minLength: below ? 0 : 6)
                 if attachable {
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).cappedSize()
                 } else if listing == nil {
                     ProgressView().controlSize(.small)
-                } else if listing?.failure == nil {
-                    Text(session?.busy == true ? "无响应" : "离线").font(.caption).foregroundStyle(.secondary)
+                } else if !below, let state {
+                    Text(state).font(.caption).foregroundStyle(.secondary)
                 }
             }
             .contentShape(Rectangle())

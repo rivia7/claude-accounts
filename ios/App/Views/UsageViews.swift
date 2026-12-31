@@ -11,6 +11,8 @@ struct QuotaTile: View {
     let now: Double
     var dim = false
     var note: String?
+    /// 大数字也跟着系统的字号
+    @ScaledMetric(relativeTo: .title2) private var unit: CGFloat = 1
 
     var body: some View {
         let reset = window?.isReset(now: now) ?? false
@@ -18,19 +20,19 @@ struct QuotaTile: View {
         let color = Palette.usage(percent: pct ?? 0)
         let resetText = reset ? nil : window?.resetsEpoch.map { Texts.resetText(epoch: $0, now: now) }
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).oneLine()
             Group {
                 if let pct, !reset {
                     HStack(alignment: .firstTextBaseline, spacing: 1) {
-                        Text("\(Int(pct.rounded()))").font(.system(size: 28, weight: .semibold).monospacedDigit())
-                        Text("%").font(.system(size: 15, weight: .semibold))
+                        Text("\(Int(pct.rounded()))").font(.system(size: 28 * unit, weight: .semibold).monospacedDigit())
+                        Text("%").font(.system(size: 15 * unit, weight: .semibold))
                     }
                     .foregroundStyle(dim ? AnyShapeStyle(.secondary) : pct < 70 ? AnyShapeStyle(.primary) : AnyShapeStyle(color))
                 } else {
                     Text(reset ? "已重置" : "—")
-                        .font(.system(size: 20, weight: .semibold))
+                        .font(.system(size: 20 * unit, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .frame(height: 34, alignment: .bottom)
+                        .frame(minHeight: 34 * unit, alignment: .bottom)
                 }
             }
             Meter(fraction: reset ? 0 : (pct ?? 0) / 100, color: color, height: 6, dim: dim)
@@ -118,8 +120,8 @@ struct UsageSection: View {
         HStack(alignment: .firstTextBaseline) {
             Text("用量").font(.headline)
             Spacer(minLength: 8)
-            if let u { freshness(u).lineLimit(1) }
-            refresh
+            if let u { freshness(u).lineLimit(1).ownWidth() }
+            refresh.ownWidth()
         }
     }
 
@@ -182,10 +184,10 @@ struct UsageSection: View {
     @ViewBuilder
     private var rows: some View {
         if let u = shown, let rc = u.resetCredits, let count = rc.availableCount {
-            HStack(alignment: .center, spacing: 8) {
+            SideOrBelow(spacing: 8, gap: 6, below: 8) {
                 Label(Texts.resetCredits(rc, now: now), systemImage: "ticket").font(.footnote).foregroundStyle(.secondary)
+            } right: {
                 if let peer, count > 0, account.tool == "codex", account.login == "logged_in", model.manageable(peer) {
-                    Spacer(minLength: 6)
                     ManageAction(title: "重置额度…", busyTitle: "重置中…", systemImage: "arrow.counterclockwise",
                                  busy: Self.resetting(model.managingOp(on: peer), account), blocked: model.manageBlocked(peer),
                                  hint: "用掉 1 次重置，把 5 小时和本周的用量清零。会先问你；用量本来就是 0 时不扣次数。") {
@@ -250,7 +252,7 @@ struct QuotaGroupsView: View {
                 let tiles = Self.tiles(g)
                 let solo = Self.solo(g)
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
+                    TagLine(spacing: 8) {
                         Text(g.displayName).font(.callout.weight(.semibold))
                         if let solo { Text(solo).font(.callout).foregroundStyle(.secondary) }
                     }
@@ -259,9 +261,9 @@ struct QuotaGroupsView: View {
                     }
                     if solo == nil {
                         ForEach(Array(Self.minor(g).enumerated()), id: \.offset) { _, m in
-                            HStack {
+                            SideOrBelow(spacing: nil, gap: 8, below: 2) {
                                 Text(m.title).foregroundStyle(.secondary)
-                                Spacer()
+                            } right: {
                                 Text(m.value)
                             }
                             .font(.footnote)
@@ -318,6 +320,7 @@ struct QuotaGroupsView: View {
 struct MiniUsage: View {
     let usage: AccountUsage
     let now: Double
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
@@ -337,15 +340,18 @@ struct MiniUsage: View {
         }()
         // 分模型的额度和本周总额度的关系、是哪一组：过了重置时间就不说（那是旧的）
         let note = reset ? nil : r.note
+        let scale = size.scale(.caption2)
         return HStack(spacing: 5) {
             Text(r.label).font(.caption2).foregroundStyle(.secondary)
                 .lineLimit(1).minimumScaleFactor(0.7)
-                .frame(maxWidth: r.named ? 44 : nil, alignment: .trailing)
+                .frame(maxWidth: r.named ? 44 * scale : nil, alignment: .trailing)
             Meter(fraction: reset ? 0 : (pct ?? 0) / 100, color: Palette.usage(percent: pct ?? 0), height: 4, dim: usage.stale)
                 .frame(width: 30)
             Text(value).font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(style).fixedSize()
-                .frame(minWidth: 34, alignment: .trailing)
+                .frame(minWidth: 34 * scale, alignment: .trailing)
         }
+        // 卡片一排几张一样高：竖着均分时一行分到的比要的矮，名字能缩小，就照那么矮缩（百分比不缩，行还是原来那么高）
+        .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(r.spoken)
         .accessibilityValue((pct == nil ? "暂无数据" : value) + (note.map { "，" + $0 } ?? ""))
@@ -411,9 +417,9 @@ struct WeeklySection: View {
             // 字大了一行放不下时，从什么时候开始记的写在标题下面
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline) {
-                    name
+                    name.ownWidth()
                     Spacer(minLength: 8)
-                    since
+                    since.ownWidth()
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     name

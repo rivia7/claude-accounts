@@ -50,6 +50,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -67,6 +68,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -78,6 +80,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -244,7 +247,11 @@ private fun CardPageView(p: CardPage) {
         Box(
             Modifier.fillMaxWidth().height(188.dp).background(palette.tile, RoundedCornerShape(18.dp)).clearAndSetSemantics {},
             contentAlignment = Alignment.Center,
-        ) { CardArtView(p.art) }
+        ) {
+            // 示意的小图，高是定死的：里面的字不跟着字号放大
+            val d = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(d.density, minOf(d.fontScale, 1f))) { CardArtView(p.art) }
+        }
         Column(Modifier.padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(p.caption, style = Type.caption.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = Type.digits), color = palette.secondary)
@@ -262,56 +269,55 @@ private fun CardPageView(p: CardPage) {
     }
 }
 
-/** 教程最下面的按钮：第一张能跳过，最后一张能从头再看、开始使用；放不下（字放大了）时不要「上一步」（点上面的点、往右划也能回去） */
+/** 教程最下面的按钮：第一张能跳过，最后一张能从头再看、开始使用 */
 @Composable
 private fun TutorialFooter(model: AppModel, i: Int, count: Int, go: (Int) -> Unit) {
     val last = i == count - 1
-    val lead: @Composable () -> Unit = {
-        if (last) SheetButton("从头再看") { go(0) } else if (i == 0) SheetButton("跳过") { model.guide.finishTutorial() }
-    }
-    val back: @Composable () -> Unit = { SheetButton("上一步") { go(i - 1) } }
-    val next: @Composable () -> Unit = { SheetButton(if (last) "开始使用" else "下一步", prominent = true) { if (last) model.guide.finishTutorial() else go(i + 1) } }
-    FirstThatFits(
-        Modifier.fillMaxWidth(),
-        {
-            FooterRow {
-                lead()
-                if (i > 0) back()
-                Spacer(Modifier.weight(1f))
-                next()
-            }
-        },
-        {
-            FooterRow {
-                if (last || i == 0) lead() else back()
-                Spacer(Modifier.weight(1f))
-                next()
-            }
-        },
+    CardButtons(
+        lead = if (last) CardButton("从头再看") { go(0) } else if (i == 0) CardButton("跳过") { model.guide.finishTutorial() } else null,
+        back = if (i > 0) CardButton("上一步") { go(i - 1) } else null,
+        next = if (last) CardButton("开始使用") { model.guide.finishTutorial() } else CardButton("下一步") { go(i + 1) },
     )
 }
 
-/** 更新说明最下面的按钮：一次更新一张（最新的在前），最后一张「知道了」；放不下时不要「上一张」 */
+/** 更新说明最下面的按钮：一次更新一张（最新的在前），最后一张「知道了」 */
 @Composable
 private fun NotesFooter(model: AppModel, i: Int, count: Int, go: (Int) -> Unit) {
     val last = i == count - 1
-    val close: @Composable () -> Unit = { if (!last) SheetButton("关闭") { model.guide.dismissSheet() } }
-    val next: @Composable () -> Unit = { SheetButton(if (last) "知道了" else "更早的版本", prominent = true) { if (last) model.guide.dismissSheet() else go(i + 1) } }
+    CardButtons(
+        lead = if (last) null else CardButton("关闭") { model.guide.dismissSheet() },
+        back = if (i > 0) CardButton("上一张") { go(i - 1) } else null,
+        next = if (last) CardButton("知道了") { model.guide.dismissSheet() } else CardButton("更早的版本") { go(i + 1) },
+    )
+}
+
+private class CardButton(val title: String, val action: () -> Unit)
+
+/** 卡片最下面的按钮（iPhone 的 CardButtons）：一行；放不下（字放大了）时不要「上一步」「上一张」（点上面的点、往右划也能回去），再放不下就上下排 */
+@Composable
+private fun CardButtons(lead: CardButton?, back: CardButton?, next: CardButton) {
+    val first = lead ?: back
     FirstThatFits(
         Modifier.fillMaxWidth(),
         {
             FooterRow {
-                close()
-                if (i > 0) SheetButton("上一张") { go(i - 1) }
+                lead?.let { SheetButton(it.title, onClick = it.action) }
+                back?.let { SheetButton(it.title, onClick = it.action) }
                 Spacer(Modifier.weight(1f))
-                next()
+                SheetButton(next.title, prominent = true, onClick = next.action)
             }
         },
         {
             FooterRow {
-                close()
+                first?.let { SheetButton(it.title, onClick = it.action) }
                 Spacer(Modifier.weight(1f))
-                next()
+                SheetButton(next.title, prominent = true, onClick = next.action)
+            }
+        },
+        {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SheetButton(next.title, prominent = true, onClick = next.action)
+                first?.let { SheetButton(it.title, onClick = it.action) }
             }
         },
     )
@@ -548,10 +554,9 @@ private fun TipCard(title: String, message: String, modifier: Modifier, dismiss:
         GlyphIcon(Glyph.Lightbulb, Modifier.width(24.dp), tint = accent, size = 22.dp)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             // 手机窄：「知道了」放在标题那一行的右边，说明占满整个宽度（Mac 上是最右边一栏）
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(title, style = Type.callout.copy(fontWeight = FontWeight.SemiBold), color = palette.primary, modifier = Modifier.weight(1f).semantics { heading() })
-                SmallButton("知道了", onClick = dismiss, hint = "不再显示这张提示")
-            }
+            SideOrBelow(left = { name ->
+                Text(title, style = Type.callout.copy(fontWeight = FontWeight.SemiBold), color = palette.primary, modifier = name.semantics { heading() })
+            }) { SmallButton("知道了", onClick = dismiss, hint = "不再显示这张提示") }
             Text(message, style = Type.callout.copy(lineHeight = 23.sp), color = palette.secondary)
         }
     }

@@ -72,7 +72,7 @@ struct FilterChipLabel: View {
     var body: some View {
         HStack(spacing: 4) {
             if let seal { TierSeal(tier: seal, size: 15) } else if let systemImage { Image(systemName: systemImage).imageScale(.small) }
-            Text(title).lineLimit(1).truncationMode(.middle)
+            Text(title).oneLine(2).truncationMode(.middle)
             Image(systemName: "chevron.up.chevron.down").imageScale(.small).foregroundStyle(.secondary)
         }
         .font(.footnote.weight(on ? .semibold : .medium))
@@ -93,10 +93,11 @@ extension View {
 
 private struct ChipBackground: ViewModifier {
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var size
     let on: Bool
 
     func body(content: Content) -> some View {
-        let shape = Capsule()
+        let shape = PillShape(size, half: 15)
         content
             .background(shape.fill(on ? Surface.wash(.primary, 0.12, contrast) : Surface.tile))
             .overlay(shape.strokeBorder(on ? Surface.edge(.primary, 0.28, contrast) : Surface.hairline,
@@ -283,14 +284,14 @@ struct TeamTag: View {
     var body: some View {
         HStack(spacing: 4) {
             if let tier { TierSeal(tier: tier, size: 13) } else { Image(systemName: "person.3").imageScale(.small) }
-            Text(name).lineLimit(1)
+            Text(name).oneLine(2)
         }
         .font(.caption.weight(.medium))
         .foregroundStyle(.secondary)
         .padding(.leading, tier == nil ? 8 : 5)
         .padding(.trailing, 8)
         .padding(.vertical, 3)
-        .background(Capsule().fill(.quaternary.opacity(0.7)))
+        .pill()
         .accessibilityElement(children: .combine)
     }
 }
@@ -350,11 +351,11 @@ struct PlanBadge: View {
             if ["entry", "standard", "advanced", "premium"].contains(tier) {
                 TierMark(tier: tier, size: 9)
             }
-            Text(plan).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+            Text(plan).font(.caption.weight(.medium)).foregroundStyle(.secondary).oneLine(2)
         }
         .padding(.horizontal, 7)
         .frame(minHeight: 18)
-        .background(Capsule().fill(.quaternary.opacity(0.7)))
+        .pill()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Texts.planName(plan))
     }
@@ -538,10 +539,10 @@ struct Tag: View {
             Text(text).foregroundStyle(color == nil ? Color.secondary : Color.primary)
         }
         .font(.caption.weight(.medium))
-        .lineLimit(1)
+        .oneLine(2)
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
-        .background(Capsule().fill(.quaternary.opacity(0.7)))
+        .pill()
         .accessibilityElement(children: .combine)
     }
 }
@@ -580,7 +581,7 @@ struct Banner<Actions: View>: View {
                 }
                 Spacer(minLength: 0)
             }
-            HStack(spacing: 8) { actions }
+            TagLine(spacing: 8) { actions }
                 .controlSize(.small)
                 .padding(.leading, 32)
         }
@@ -610,6 +611,7 @@ struct EntryTile<Content: View>: View {
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.tertiary)
+                .cappedSize()
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -679,6 +681,174 @@ extension View {
     /// 内容的版心：iPad、横屏时不铺满整个宽度
     func pageColumn() -> some View {
         frame(maxWidth: 640).frame(maxWidth: .infinity)
+    }
+}
+
+extension View {
+    /// 平常最多写 usual 行、写不下就省略的：系统的字号调大以后一行写不了几个字，改成最多 big 行（Android 的同名一个）；「辅助功能」里的那几档
+    /// 字到平常的两三倍、一行只有三五个字，再多一倍
+    func lines(_ usual: Int, big: Int) -> some View { modifier(Lines(usual: usual, big: big)) }
+
+    /// 平常只写一行的（名字、一行说明）
+    func oneLine(_ big: Int = 3) -> some View { lines(1, big: big) }
+
+    /// 平常最多两行的（现在怎么样、内容简介）
+    func twoLines(_ big: Int = 5) -> some View { lines(2, big: big) }
+
+    /// 小胶囊的底（标签、套餐、Team）
+    func pill() -> some View { modifier(Pill()) }
+
+    /// 只跟着字大到「辅助功能」的第一档为止：名字、说明旁边的小图标（电脑、箭头、打勾：再跟下去一个图标占掉三四个字的地方，「MacBook」从中间断开），
+    /// 固定在屏幕底下的那一块（再跟下去它自己就盖住大半屏；系统的标题栏、标签栏也不跟到底）
+    func cappedSize() -> some View { dynamicTypeSize(...DynamicTypeSize.accessibility1) }
+
+    /// 要多宽就给多宽，不让旁边的挤窄：ViewThatFits 挑中的「一行放得下」的排法里，各样都带上它。不带的话 HStack 先让最不能伸缩的那一样挑，最多给它平分的
+    /// 那么宽：带着图标、字又短的（套餐的胶囊、「刷新」），后面明明空着也挤成「M…」
+    func ownWidth() -> some View { fixedSize(horizontal: true, vertical: false) }
+}
+
+/// 一台电脑、一组的小标题前面的图标：平常照小标题的字号，「辅助功能」里的那几档只跟到第一档（同 cappedSize；列表的小标题给里面的是已经放大好的字号，
+/// 得写明是哪一种字才收得小）
+struct HeadIcon: View {
+    let systemName: String
+    @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.font) private var font
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(size.isAccessibilitySize ? .body : font)
+            .foregroundStyle(.secondary)
+            .cappedSize()
+            .accessibilityHidden(true)
+    }
+}
+
+/// 一页里的开关：平常照系统的，字在左、开关靠右；「辅助功能」里的那几档字号下，一行放不下时开关写到字下面（不然它占掉一截，「SafeGuard」
+/// 从中间断开）。菜单里的开关不用它
+struct RoomySwitch: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View { Arranged(configuration: configuration) }
+
+    private struct Arranged: View {
+        let configuration: Configuration
+        @Environment(\.dynamicTypeSize) private var size
+
+        var body: some View {
+            if size.isAccessibilitySize {
+                SideOrBelow(below: 8) {
+                    configuration.label.accessibilityHidden(true)
+                } right: {
+                    Toggle(configuration).labelsHidden()
+                }
+            } else {
+                Toggle(configuration)
+            }
+        }
+    }
+}
+
+extension ToggleStyle where Self == RoomySwitch {
+    static var roomy: RoomySwitch { RoomySwitch() }
+}
+
+/// 能挑的一行里挑中了的勾（没挑中的也占着地方，挑的时候字不挪）
+struct PickMark: View {
+    let picked: Bool
+
+    var body: some View {
+        Image(systemName: "checkmark")
+            .font(.body.weight(.semibold))
+            .foregroundStyle(.tint)
+            .cappedSize()
+            .opacity(picked ? 1 : 0)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct Lines: ViewModifier {
+    let usual: Int
+    let big: Int
+    @Environment(\.dynamicTypeSize) private var size
+
+    func body(content: Content) -> some View { content.lineLimit(size <= .large ? usual : size.isAccessibilitySize ? big * 2 : big) }
+}
+
+private struct Pill: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var size
+
+    func body(content: Content) -> some View { content.background(PillShape(size).fill(.quaternary.opacity(0.7))) }
+}
+
+/// 小胶囊的形状。字号调大以后里面的字可能折成两行：圆角照一行的高（half 是平常一行时高的一半），不然两头的字压在圆角外面
+struct PillShape: InsettableShape {
+    private let radius: CGFloat?
+    private var inset: CGFloat = 0
+
+    init(_ size: DynamicTypeSize, half: CGFloat = 11) {
+        radius = size > .large ? half * size.scale(.caption1) : nil
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let r = rect.insetBy(dx: inset, dy: inset)
+        guard let radius else { return Capsule().path(in: r) }
+        return RoundedRectangle(cornerRadius: max(radius - inset, 0), style: .continuous).path(in: r)
+    }
+
+    func inset(by amount: CGFloat) -> PillShape {
+        var s = self
+        s.inset += amount
+        return s
+    }
+}
+
+/// 一行里挨着的几样（名字、后面的标签）：平常排一行；系统的字号调大以后，放不下的那一样换到下一行（Android 的同名一个）
+struct TagLine<Content: View>: View {
+    var spacing: CGFloat = 6
+    @ViewBuilder let content: Content
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        if size > .large {
+            ChipFlow(spacing: spacing, lines: 4) { content }
+        } else {
+            HStack(spacing: spacing) { content }
+        }
+    }
+}
+
+/// 左边是字（可以有几样）、右边是一个按钮、开关、标签的一行：平常排一行，right 靠右；系统的字号调大以后一行放不下，right 写到下面，left 里的
+/// 几样也各自换行（Android 的同名一个）
+struct SideOrBelow<Left: View, Right: View>: View {
+    var spacing: CGFloat? = 8
+    /// 平常 left 和 right 之间至少空多少
+    var gap: CGFloat = 4
+    var below: CGFloat = 6
+    var alignment: VerticalAlignment = .center
+    @ViewBuilder let left: Left
+    @ViewBuilder let right: Right
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        if size > .large {
+            ViewThatFits(in: .horizontal) {
+                // 一行放得下才用它，所以各照自己要的宽：不然放得下的「更多」也会折成两行
+                HStack(alignment: alignment, spacing: spacing) {
+                    left.ownWidth()
+                    Spacer(minLength: gap)
+                    right.ownWidth()
+                }
+                VStack(alignment: .leading, spacing: below) {
+                    ChipFlow(spacing: spacing ?? 8, lines: 4) { left }
+                    right
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            HStack(alignment: alignment, spacing: spacing) {
+                left
+                Spacer(minLength: gap)
+                right
+            }
+        }
     }
 }
 

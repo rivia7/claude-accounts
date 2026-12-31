@@ -331,6 +331,7 @@ struct FullScreenControls: View {
 /// 不画框、不上色：和断了时那一句一个样子
 struct ReviewStrip: View {
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var size
     let session: TerminalSession
 
     var body: some View {
@@ -343,10 +344,29 @@ struct ReviewStrip: View {
             .modifier(StripLook(contrast: contrast))
             .accessibilityElement(children: .combine)
         } else if let r = session.review, r.pending, session.isOpen {
-            waiting(r)
-                .modifier(StripLook(contrast: contrast))
-                .accessibilityElement(children: .contain)
+            Group {
+                if size.isAccessibilitySize { stacked(r) } else { waiting(r) }
+            }
+            .modifier(StripLook(contrast: contrast))
+            .accessibilityElement(children: .contain)
         }
+    }
+
+    /// 字大到两个按钮并排就占满一行时：说明、第一条、按钮各占一行，按钮放不下再换行
+    private func stacked(_ r: Review) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                icon
+                Text(Texts.reviewWaiting(r.n, to: r.to))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(said(r))
+            }
+            if let first = r.items.lazy.map(\.text).first(where: { !$0.isEmpty }) {
+                Text(first).foregroundStyle(.white.opacity(0.6)).lineLimit(2).accessibilityHidden(true)
+            }
+            if session.canDecideReview { TagLine(spacing: 8) { choices(r) } }
+        }
+        .font(.footnote)
     }
 
     /// 等着定的：宽的一行放得下就一行（说明、第一条、两个按钮；第一条放不下的截掉，至少留 80 点宽），放不下的两行（第二行是第一条和按钮）
@@ -393,19 +413,22 @@ struct ReviewStrip: View {
                         Spacer(minLength: 8)
                         buttons(r)
                     }
-                    .padding(.leading, 26)
+                    .padding(.leading, mark + 10)
                 }
             }
         }
     }
 
+    /// 前面的图标占多宽
+    private var mark: CGFloat { 16 * min(size, .accessibility1).scale(.body) }
+
     /// 等宿主回话时是转圈
     @ViewBuilder
     private var icon: some View {
         if session.reviewDeciding {
-            ProgressView().controlSize(.small).tint(.white).frame(width: 16)
+            ProgressView().controlSize(.small).tint(.white).frame(width: mark)
         } else {
-            Image(systemName: "text.bubble").frame(width: 16).accessibilityHidden(true)
+            Image(systemName: "text.bubble").cappedSize().frame(width: mark).accessibilityHidden(true)
         }
     }
 
@@ -418,18 +441,20 @@ struct ReviewStrip: View {
     /// 「交给 ChatGPT」「不交」：和断了时那一句的「重新接入」一个样子（手机窄，不带图标）
     @ViewBuilder
     private func buttons(_ r: Review) -> some View {
-        if session.canDecideReview {
-            HStack(spacing: 8) {
-                Button(Texts.reviewPass(r.to)) { session.decideReview(send: true) }
-                    .accessibilityHint(Texts.reviewPassHelp(r.to))
-                Button(Texts.reviewDecline) { session.decideReview(send: false) }
-                    .accessibilityHint(Texts.reviewDeclineHelp(r.to))
-            }
-            .buttonStyle(.glass)
-            .controlSize(.small)
-            .disabled(session.reviewDeciding)
-            .fixedSize()
+        if session.canDecideReview { HStack(spacing: 8) { choices(r) } }
+    }
+
+    private func choices(_ r: Review) -> some View {
+        Group {
+            Button(Texts.reviewPass(r.to)) { session.decideReview(send: true) }
+                .accessibilityHint(Texts.reviewPassHelp(r.to))
+            Button(Texts.reviewDecline) { session.decideReview(send: false) }
+                .accessibilityHint(Texts.reviewDeclineHelp(r.to))
         }
+        .buttonStyle(.glass)
+        .controlSize(.small)
+        .disabled(session.reviewDeciding)
+        .fixedSize()
     }
 }
 
@@ -452,32 +477,27 @@ private struct StripLook: ViewModifier {
 struct TerminalStatusBar: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var size
     let session: TerminalSession
     /// 全屏的整页终端（右上角的菜单收起来了）：断了、结束了的另有「关闭」，和 Mac App 全屏时终端上面那一行一样
     var closable = false
 
     var body: some View {
         if let text = Texts.linkState(session.state), !session.quietlyReconnecting {
-            HStack(spacing: 10) {
-                if session.state == .connecting || session.state == .retrying {
-                    ProgressView().controlSize(.small).tint(.white)
-                } else {
-                    Image(systemName: "info.circle")
-                }
-                Text(exitText ?? text).font(.footnote).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                if session.isClosed, canReconnect {
-                    Button("重新接入") {
-                        let s = session.terminalSize
-                        session.reconnect(cols: s.cols, rows: s.rows)
+            Group {
+                if size > .large {
+                    // 字调大以后一行放不下时，按钮放到那一句下面
+                    SideOrBelow(spacing: 10, gap: 8, below: 8) {
+                        HStack(spacing: 10) { words(text) }
+                    } right: {
+                        if session.isClosed, canReconnect || closable { TagLine(spacing: 10) { buttons } }
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
-                }
-                if closable, session.isClosed {
-                    Button("关闭") { model.closeTerminal(session) }
-                        .buttonStyle(.glass)
-                        .controlSize(.small)
+                } else {
+                    HStack(spacing: 10) {
+                        words(text)
+                        Spacer(minLength: 8)
+                        buttons
+                    }
                 }
             }
             .foregroundStyle(.white.opacity(0.85))
@@ -486,6 +506,33 @@ struct TerminalStatusBar: View {
             // 开了「增强对比度」时这一条底色亮一倍，和终端分得开
             .background(.white.opacity(contrast == .increased ? 0.16 : 0.08))
             .accessibilityElement(children: .combine)
+        }
+    }
+
+    @ViewBuilder
+    private func words(_ text: String) -> some View {
+        if session.state == .connecting || session.state == .retrying {
+            ProgressView().controlSize(.small).tint(.white)
+        } else {
+            Image(systemName: "info.circle").cappedSize()
+        }
+        Text(exitText ?? text).font(.footnote).fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        if session.isClosed, canReconnect {
+            Button("重新接入") {
+                let s = session.terminalSize
+                session.reconnect(cols: s.cols, rows: s.rows)
+            }
+            .buttonStyle(.glass)
+            .controlSize(.small)
+        }
+        if closable, session.isClosed {
+            Button("关闭") { model.closeTerminal(session) }
+                .buttonStyle(.glass)
+                .controlSize(.small)
         }
     }
 

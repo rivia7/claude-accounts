@@ -244,41 +244,50 @@ private fun CostSessionRow(model: AppModel, state: AppState, item: CostSessionIt
             addAll(notes)
         }
     }.joinToString("；")
+    // 折合多少、什么时候最后用过。一周以前的只写日期（几点在展开以后的「时间」里）：右边这一列窄些，左边的目录才排得下
+    val money: @Composable () -> Unit = {
+        Text(
+            Texts.costSessionMoney(s),
+            style = Type.callout.copy(fontFeatureSettings = Type.digits),
+            fontWeight = FontWeight.SemiBold,
+            color = p.primary,
+            maxLines = oneLine(2),
+        )
+        Text(Texts.pastTime(s.lastEpoch, now), style = Type.caption.copy(fontFeatureSettings = Type.digits), color = p.secondary, maxLines = oneLine(2))
+    }
     Column(Modifier.fillMaxWidth().animateContentSize()) {
-        Row(
-            Modifier.fillMaxWidth()
-                .clickable(onClickLabel = if (open) "收起这个会话的细节" else "展开这个会话的细节", role = Role.Button, onClick = toggle)
-                .clearAndSetSemantics {
-                    contentDescription = title
-                    stateDescription = spoken
+        // 字调大以后，金额和时间写到标题下面
+        RoomFor(82.dp, 190.dp) { tall ->
+            Row(
+                Modifier.fillMaxWidth()
+                    .clickable(onClickLabel = if (open) "收起这个会话的细节" else "展开这个会话的细节", role = Role.Button, onClick = toggle)
+                    .clearAndSetSemantics {
+                        contentDescription = title
+                        stateDescription = spoken
+                    }
+                    .padding(horizontal = StatsColumns.inset, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // 不画在用的绿点：说的是这个会话，不是账号现在在不在用
+                item.account?.let { AccountAvatar(it, StatsColumns.avatar, dot = false) } ?: QuestionAvatar()
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        title, style = Type.body, fontWeight = FontWeight.Medium, color = if (title == Texts.sessionUntitled) p.secondary else p.primary,
+                        maxLines = twoLines(), overflow = TextOverflow.Ellipsis,
+                    )
+                    val line = Texts.costSessionLine(item, machines)
+                    if (line.isNotEmpty()) Text(line, style = Type.caption, color = p.secondary, maxLines = twoLines(), overflow = TextOverflow.Ellipsis)
+                    s.reviewed?.let { Box(Modifier.padding(top = 2.dp)) { Tag(Texts.reviewedMark(it), color = p.review(it.last)) } }
+                    if (tall) {
+                        FlowRow(
+                            Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically,
+                        ) { money() }
+                    }
                 }
-                .padding(horizontal = StatsColumns.inset, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            // 不画在用的绿点：说的是这个会话，不是账号现在在不在用
-            item.account?.let { AccountAvatar(it, StatsColumns.avatar, dot = false) } ?: QuestionAvatar()
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    title, style = Type.body, fontWeight = FontWeight.Medium, color = if (title == Texts.sessionUntitled) p.secondary else p.primary,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
-                val line = Texts.costSessionLine(item, machines)
-                if (line.isNotEmpty()) Text(line, style = Type.caption, color = p.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                s.reviewed?.let { Box(Modifier.padding(top = 2.dp)) { Tag(Texts.reviewedMark(it), color = p.review(it.last)) } }
+                if (!tall) Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) { money() }
+                GlyphIcon(Glyph.Chevron, tint = p.tertiary, size = 14.dp, modifier = Modifier.rotate(if (open) 90f else 0f))
             }
-            // 一周以前的只写日期（几点在展开以后的「时间」里）：右边这一列窄些，左边的目录才排得下
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    Texts.costSessionMoney(s),
-                    style = Type.callout.copy(fontFeatureSettings = Type.digits),
-                    fontWeight = FontWeight.SemiBold,
-                    color = p.primary,
-                    maxLines = 1,
-                )
-                Text(Texts.pastTime(s.lastEpoch, now), style = Type.caption.copy(fontFeatureSettings = Type.digits), color = p.secondary, maxLines = 1)
-            }
-            GlyphIcon(Glyph.Chevron, tint = p.tertiary, size = 14.dp, modifier = Modifier.rotate(if (open) 90f else 0f))
         }
         if (open) {
             Column(
@@ -290,12 +299,15 @@ private fun CostSessionRow(model: AppModel, state: AppState, item: CostSessionIt
                     Modifier.fillMaxWidth().clickable(onClick = toggle).clearAndSetSemantics {},
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    // 字大到一行只有几个字时，说明写在数的上面
+                    val above = fewWords()
                     FigureGrid(
-                        lines.map { (k, v) ->
-                            listOf<@Composable () -> Unit>(
+                        lines.flatMap { (k, v) ->
+                            val cells = listOf<@Composable () -> Unit>(
                                 { Text(k, style = Type.caption, color = p.secondary) },
                                 { Text(v, style = Type.caption.copy(fontFeatureSettings = Type.digits), color = p.primary) },
                             )
+                            if (above) cells.map { listOf(it) } else listOf(cells)
                         },
                         gap = 10.dp,
                         lineGap = 5.dp,

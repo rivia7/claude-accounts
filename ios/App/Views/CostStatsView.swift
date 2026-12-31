@@ -409,7 +409,7 @@ private struct FigureList: View {
         let value = FigureValue(text: v, label: label, big: big)
         if stacked {
             ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) { title; value }
+                HStack(alignment: .firstTextBaseline, spacing: 10) { title; value }.ownWidth()
                 VStack(alignment: .leading, spacing: 0) { title; value }
             }
         } else {

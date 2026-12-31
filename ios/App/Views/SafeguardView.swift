@@ -75,24 +75,34 @@ private struct SafeguardCaption: View {
 /// 今天、本周、本月、历史四个数，一样宽；是 0 的淡一点：一眼看到有数的
 private struct SafeguardFigures: View {
     let counts: SafeguardCounts
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            ForEach(Array(zip(Texts.safeguardColumns, [counts.today, counts.week, counts.month, counts.total])), id: \.0) { name, n in
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(name).font(.caption).foregroundStyle(.secondary)
-                    Text("\(n) 次")
-                        .font(.callout.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(n == 0 ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
-                }
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        Group {
+            if size > .large {
+                // 字号调大以后一行放不下四个：两个一行
+                EvenGrid(minWidth: 36 * size.scale(.caption1), spacing: 8, full: true) { figures }
+            } else {
+                HStack(alignment: .top, spacing: 8) { figures }
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Texts.safeguardCounts(counts))
+    }
+
+    private var figures: some View {
+        ForEach(Array(zip(Texts.safeguardColumns, [counts.today, counts.week, counts.month, counts.total])), id: \.0) { name, n in
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name).font(.caption).foregroundStyle(.secondary)
+                Text("\(n) 次")
+                    .font(.callout.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(n == 0 ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 
@@ -126,8 +136,8 @@ private struct SafeguardRow: View {
             HStack(alignment: .top, spacing: 12) {
                 AccountAvatar(account: a, size: 32)
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Text(Texts.nonEmpty(a.name) ?? "账号").font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                    TagLine {
+                        Text(Texts.nonEmpty(a.name) ?? "账号").font(.callout.weight(.semibold)).oneLine().truncationMode(.middle)
                         if !a.plan.isEmpty { PlanBadge(plan: a.plan, tier: a.tier) }
                         if a.isAPI { Text("第三方 API").font(.caption).foregroundStyle(.secondary) }
                     }
@@ -175,6 +185,7 @@ private struct SafeguardWarnCard: View {
                             if pending != nil { ProgressView().controlSize(.small) }
                         }
                     }
+                    .toggleStyle(.roomy)
                     .disabled(model.manageBlocked(peer) != nil)
                 } else {
                     Text(Texts.safeguardWarnNow(on)).font(.callout.weight(.medium))
@@ -196,9 +207,9 @@ struct SafeguardSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            SideOrBelow(alignment: .firstTextBaseline) {
                 Text(Texts.safeguardTitle).font(.headline)
-                Spacer(minLength: 4)
+            } right: {
                 Button("查看全部账号") { model.openRisk(on: peer, .safeguard) }
                     .font(.caption.weight(.medium))
                     .buttonStyle(.bordered)

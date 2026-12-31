@@ -40,9 +40,9 @@ private struct RelayRows: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+            SideOrBelow(gap: 8) {
                 Text(Texts.relayPlace(relay.place)).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                Spacer(minLength: 8)
+            } right: {
                 if manage, !relay.allAway {
                     ManageAction(title: "测延迟", busyTitle: "测试中…", systemImage: "arrow.clockwise",
                                  busy: running == .relayTest(place: relay.place), blocked: blocked, hint: Texts.relayTestHelp) {
@@ -54,9 +54,9 @@ private struct RelayRows: View {
                 // 一行放不下（节点的名字长、字号大）时选单在下面
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
-                        Text(Texts.relayLabel(relay)).lineLimit(1)
+                        Text(Texts.relayLabel(relay)).ownWidth()
                         Spacer(minLength: 8)
-                        choice
+                        choice.ownWidth()
                     }
                     VStack(alignment: .leading, spacing: 8) {
                         Text(Texts.relayLabel(relay)).fixedSize(horizontal: false, vertical: true)
@@ -159,7 +159,7 @@ private struct RelayRows: View {
                         }
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle").font(.body).frame(minWidth: 32, minHeight: 32).contentShape(Rectangle())
+                    Image(systemName: "ellipsis.circle").font(.body).frame(minWidth: 32, minHeight: 32).fixedSize().contentShape(Rectangle())
                 }
                 .disabled(blocked != nil)
                 .accessibilityLabel(Texts.relayIPsTitle(h))

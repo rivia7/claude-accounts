@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -135,30 +136,28 @@ private fun BoardRow(model: AppModel, page: SwarmBoardPage, e: BoardEntry) {
     val fetching = e.n in page.fetching
     val rule = palette.hairline
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        SideOrBelow(spacing = 6.dp, below = 4.dp, left = { name ->
+            Text(
+                Texts.swarmBoardWho(e),
+                style = Type.subheadline.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.primary,
+                maxLines = oneLine(),
+                overflow = TextOverflow.Ellipsis,
+                modifier = name,
+            )
+            Tag(Texts.swarmBoardKind(e.kind))
+            if (e.to.isNotEmpty()) {
                 Text(
-                    Texts.swarmBoardWho(e),
-                    style = Type.subheadline.copy(fontWeight = FontWeight.SemiBold),
-                    color = palette.primary,
-                    maxLines = 1,
+                    "→ " + Texts.swarmBoardTo(e.to),
+                    style = Type.subheadline,
+                    color = palette.secondary,
+                    maxLines = oneLine(),
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = name,
                 )
-                Tag(Texts.swarmBoardKind(e.kind))
-                if (e.to.isNotEmpty()) {
-                    Text(
-                        "→ " + Texts.swarmBoardTo(e.to),
-                        style = Type.subheadline,
-                        color = palette.secondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                }
             }
-            Spacer(Modifier.width(6.dp))
-            Text("#" + e.n + " · " + UsageText.clock(e.at), style = Type.caption.copy(fontFeatureSettings = Type.digits), color = palette.secondary, maxLines = 1)
+        }) {
+            Text("#" + e.n + " · " + UsageText.clock(e.at), style = Type.caption.copy(fontFeatureSettings = Type.digits), color = palette.secondary, maxLines = oneLine())
         }
         SelectionContainer { Text(e.text, style = Type.callout, color = palette.primary) }
         if (full != null) {
@@ -227,10 +226,9 @@ fun SwarmRouteScreen(model: AppModel, state: AppState, page: SwarmRoutePage) {
                 Group {
                     var first = true
                     if (r != null) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("偏好表", style = Type.body, color = palette.primary, modifier = Modifier.weight(1f))
-                            Text(Texts.swarmRouteWhose(r), style = Type.body, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                        SideOrBelow(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), spacing = 0.dp, below = 2.dp, left = {
+                            Text("偏好表", style = Type.body, color = palette.primary)
+                        }) { Text(Texts.swarmRouteWhose(r), style = Type.body, color = palette.secondary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis) }
                         first = false
                         if (r.custom) {
                             RowDivider()
@@ -283,10 +281,12 @@ private fun RouteKindRows(model: AppModel, page: SwarmRoutePage, kind: SwarmRout
     val picked = page.picked
     picked.forEachIndexed { i, c ->
         if (i > 0) RowDivider()
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text((i + 1).toString() + ".", style = Type.body.copy(fontFeatureSettings = Type.digits), color = palette.secondary)
-            Spacer(Modifier.width(14.dp))
-            Text(c.label, style = Type.body, color = palette.primary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        SideOrBelow(Modifier.padding(start = 16.dp, end = 4.dp), spacing = 0.dp, below = 0.dp, left = { name ->
+            Row(name.padding(vertical = if (bigText()) 6.dp else 0.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text((i + 1).toString() + ".", style = Type.body.copy(fontFeatureSettings = Type.digits), color = palette.secondary)
+                Text(c.label, style = Type.body, color = palette.primary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis)
+            }
+        }) {
             IconButton(
                 onClick = { model.updateRoute(page.key) { it.move(c, -1) } },
                 enabled = i > 0,
@@ -351,7 +351,9 @@ private fun RouteKindRows(model: AppModel, page: SwarmRoutePage, kind: SwarmRout
 internal fun SheetTitle(title: String, sub: String) {
     Column(Modifier.semantics(mergeDescendants = true) {}, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(title, style = Type.headline, maxLines = 1)
-        Text(sub, style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // 页头多高是定死的：系统的字号调大以后一行写不下时缩小，最小到平常那么大
+        val shrink = if (bigText()) TextAutoSize.StepBased(minFontSize = Type.caption.fontSize / textScale(Type.caption), maxFontSize = Type.caption.fontSize) else null
+        Text(sub, style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, autoSize = shrink)
     }
 }
 

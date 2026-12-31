@@ -208,6 +208,7 @@ private struct CemeteryGroupMark: View {
 private struct CemeteryCompare: View {
     @Environment(AppModel.self) private var model
     @Environment(\.motion) private var motion
+    @Environment(\.dynamicTypeSize) private var size
     let cemetery: HostCemetery
     /// 全部账号的那一张：横轴和碑的大小照它
     let whole: CemeteryScene
@@ -221,12 +222,12 @@ private struct CemeteryCompare: View {
         let axis = model.cemeteryAxis, all = cemetery.groups(axis), none = HostCemetery.unmarked
         let unmarked = all.first { $0.id == none }?.stats.totalAccounts ?? 0
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
+            SideOrBelow(gap: 8, below: 10) {
                 Text(Texts.cemeteryCompare)
                     .font(.title3.weight(.semibold))
-                    .lineLimit(1)
+                    .oneLine()
                     .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 8)
+            } right: {
                 Picker(Texts.cemeteryCompare, selection: Binding(get: { axis }, set: { a in withAnimation(motion(.snappy)) { model.cemeteryAxis = a } })) {
                     ForEach(HostCemetery.Axis.allCases, id: \.self) { Text(Texts.cemeteryAxisLabel($0)).tag($0) }
                 }
@@ -237,7 +238,8 @@ private struct CemeteryCompare: View {
             if axis == .source && unmarked == cemetery.stats.totalAccounts {
                 CemeteryNote(Texts.cemeteryNoSource(markable: markable))
             } else {
-                EvenGrid(minWidth: 230, spacing: 12, full: true) {   // 再窄的话小图下面那四个百分数挤在一起
+                // 再窄的话小图下面那四个百分数挤在一起；字调大以后一张要宽些
+                EvenGrid(minWidth: 130 + 100 * size.scale(.caption1), spacing: 12, full: true) {
                     ForEach(all.filter { $0.id != none }) { g in
                         CemeteryGroupCard(axis: axis, group: g, scene: CemeteryScene(cemetery.only(g, by: axis), now: now), longest: whole.longest, most: whole.most,
                                           on: group?.id == g.id) { pick(g.id) }
@@ -276,9 +278,9 @@ private struct CemeteryGroupCard: View {
             VStack(alignment: .leading, spacing: 9) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
-                        name
+                        name.ownWidth()
                         Spacer(minLength: 8)
-                        counts(s)
+                        counts(s).ownWidth()
                     }
                     .frame(minWidth: Self.wide)
                     VStack(alignment: .leading, spacing: 5) {
@@ -311,12 +313,12 @@ private struct CemeteryGroupCard: View {
     private var name: some View {
         HStack(spacing: 6) {
             CemeteryGroupMark(axis: axis, id: group.id, size: 12)
-            Text(group.label).font(.headline).lineLimit(1)
+            Text(group.label).font(.headline).oneLine()
         }
     }
 
     private func counts(_ s: HostCemetery.Stats) -> some View {
-        Text(Texts.cemeteryGroupCounts(s)).font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+        Text(Texts.cemeteryGroupCounts(s)).font(.caption).foregroundStyle(.secondary).monospacedDigit().oneLine()
     }
 
     /// 四处的存活率，写在小图上那四个点的下面
@@ -337,7 +339,7 @@ private struct CemeteryGroupCard: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
                     ForEach(facts, id: \.0) { f in
-                        fact(f)
+                        fact(f).ownWidth()
                         if f.0 != facts.last?.0 { Spacer(minLength: 0) }
                     }
                 }
@@ -348,7 +350,7 @@ private struct CemeteryGroupCard: View {
     }
 
     private func fact(_ f: (String, String)) -> some View {
-        Text("\(Text(f.0).foregroundStyle(.secondary)) \(Text(f.1).fontWeight(.semibold).monospacedDigit())").font(.caption).lineLimit(1)
+        Text("\(Text(f.0).foregroundStyle(.secondary)) \(Text(f.1).fontWeight(.semibold).monospacedDigit())").font(.caption).oneLine()
     }
 }
 
@@ -512,11 +514,11 @@ private struct CemeteryTombsSection: View {
     var body: some View {
         let sorted = cemetery.sortedTombs(by: order), n = cemetery.stats.bannedAccounts
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
+            SideOrBelow(spacing: nil, gap: 8, alignment: .firstTextBaseline) {
                 Text(n == 0 ? "已封号" : "已封号（\(n)）")
                     .font(.title3.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 8)
+            } right: {
                 if sorted.count > 1 {
                     Menu {
                         Picker("排序", selection: $order) {
@@ -577,13 +579,12 @@ private struct CemeteryGoneRow: View {
     var body: some View {
         let banned = item.status == "banned", able = model.manageable(peer)
         VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .top, spacing: 6) {
+            CemeteryRowTop(name: item.name, cents: item.cents, requests: item.requests) {
                 CemeteryRowIcon(kind: banned ? .stone : .gone, tier: item.planTier)
-                CemeteryRowHead(name: item.name) {
-                    CemeteryMarks(peer: peer, account: item.id, plan: item.plan, tier: item.planTier, planGroup: item.planGroup, planMarked: item.planMarked,
-                                  planMarkable: true, source: item.source, team: item.team, markable: markable)
-                }
-                CemeteryAmount(cents: item.cents, requests: item.requests)
+            } marks: {
+                CemeteryMarks(peer: peer, account: item.id, plan: item.plan, tier: item.planTier, planGroup: item.planGroup, planMarked: item.planMarked,
+                              planMarkable: true, source: item.source, team: item.team, markable: markable)
+            } last: {
                 if able, let undo = item.tombstoneID { more(undo) }
             }
             CemeteryLife(secs: item.lifespanSecs, longest: longest, color: banned ? .red : .secondary)
@@ -593,9 +594,9 @@ private struct CemeteryGoneRow: View {
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
             if item.protected || (able && !banned) {
-                HStack(spacing: 8) {
+                SideOrBelow {
                     if item.protected { Tag(text: "30 天保护期内", color: .orange) }
-                    Spacer(minLength: 4)
+                } right: {
                     if able && !banned {
                         Button("标记为已封号…") { marking = true }
                             .buttonStyle(.bordered)
@@ -661,20 +662,20 @@ private struct CemeteryActiveRow: View {
     var body: some View {
         let open = { model.showAccount(AccountRef(pid: peer.pid, id: item.id)) }
         VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .top, spacing: 6) {
+            CemeteryRowTop(name: item.name, cents: item.cents, requests: item.requests) {
                 if let account {
                     AccountAvatar(account: account, size: 32)
                 } else {
                     Circle().fill(Color.secondary.opacity(0.2)).frame(width: 32, height: 32)
                 }
-                CemeteryRowHead(name: item.name) {
-                    CemeteryMarks(peer: peer, account: item.id, plan: item.plan, tier: item.planTier, planGroup: item.planGroup, planMarked: item.planMarked,
-                                  planMarkable: item.planMarkable, source: item.source, markable: markable)
-                }
-                CemeteryAmount(cents: item.cents, requests: item.requests)
+            } marks: {
+                CemeteryMarks(peer: peer, account: item.id, plan: item.plan, tier: item.planTier, planGroup: item.planGroup, planMarked: item.planMarked,
+                              planMarkable: item.planMarkable, source: item.source, markable: markable)
+            } last: {
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.tertiary)
+                    .cappedSize()
                     .frame(width: 24, height: 24)
                     .accessibilityHidden(true)
             }
@@ -708,18 +709,31 @@ private struct CemeteryRowIcon: View {
     }
 }
 
-/// 名字，下面是套餐、来源、属于哪个 Team：一行排不下的换行
-private struct CemeteryRowHead<Marks: View>: View {
+/// 一行的上半：图标；名字，下面是套餐、来源、属于哪个 Team（一行排不下的换行）；花了多少；最右边的「⋯」、箭头。系统的字号调大以后，
+/// 花了多少写到名字下面
+private struct CemeteryRowTop<Icon: View, Marks: View, Last: View>: View {
     let name: String
+    let cents: Int
+    let requests: Int
+    @ViewBuilder let icon: Icon
     @ViewBuilder let marks: Marks
+    @ViewBuilder let last: Last
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-            ChipFlow(spacing: 6) { marks }
+        RoomFor(fixed: 80, text: 200) { tall in
+            HStack(alignment: .top, spacing: 6) {
+                icon
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(name).font(.callout.weight(.semibold)).oneLine().truncationMode(.middle)
+                    ChipFlow(spacing: 6) { marks }
+                    if tall { CemeteryAmount(cents: cents, requests: requests, below: true) }
+                }
+                .padding(.leading, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if !tall { CemeteryAmount(cents: cents, requests: requests) }
+                last
+            }
         }
-        .padding(.leading, 4)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -728,6 +742,7 @@ private struct CemeteryLife: View {
     let secs: Int?
     let longest: Double
     let color: Color
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         HStack(spacing: 10) {
@@ -736,7 +751,7 @@ private struct CemeteryLife: View {
                 .monospacedDigit()
                 .lineLimit(1)
                 .foregroundStyle(secs == nil ? .secondary : .primary)
-                .frame(minWidth: 58, alignment: .leading)
+                .frame(minWidth: 58 * size.scale(.callout), alignment: .leading)
             CemeterySpanBar(secs: secs.map(Double.init), longest: longest, color: color, gap: 3, least: 5).frame(height: 6)
         }
         .accessibilityElement(children: .ignore)
@@ -748,10 +763,12 @@ private struct CemeteryLife: View {
 private struct CemeteryAmount: View {
     let cents: Int
     let requests: Int
+    /// 写在名字下面：靠左，比这一块宽的缩小一点
+    var below = false
 
     var body: some View {
         if requests > 0 {
-            VStack(alignment: .trailing, spacing: 3) {
+            VStack(alignment: below ? .leading : .trailing, spacing: 3) {
                 Text(Texts.money(cents: cents))
                     .font(.callout.weight(.semibold))
                     .monospacedDigit()
@@ -761,7 +778,8 @@ private struct CemeteryAmount: View {
                     .monospacedDigit()
             }
             .lineLimit(1)
-            .fixedSize()
+            .minimumScaleFactor(below ? 0.6 : 1)
+            .fixedSize(horizontal: !below, vertical: true)
         }
     }
 }
@@ -850,6 +868,7 @@ private struct CemeteryChip: View {
     let text: String
     var empty = false
     var menu = false
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         HStack(spacing: 4) {
@@ -860,16 +879,16 @@ private struct CemeteryChip: View {
                     Image(systemName: "person.2.fill").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)
                 }
             }
-            Text(text).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+            Text(text).font(.caption.weight(.medium)).foregroundStyle(.secondary).oneLine(2)
             if menu { Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).foregroundStyle(.tertiary) }
         }
         .padding(.horizontal, 7)
         .frame(minHeight: 18)
         .background {
             if empty {
-                Capsule().strokeBorder(Color.secondary.opacity(0.55), style: StrokeStyle(lineWidth: 0.8, dash: [3, 2]))
+                PillShape(size).strokeBorder(Color.secondary.opacity(0.55), style: StrokeStyle(lineWidth: 0.8, dash: [3, 2]))
             } else {
-                Capsule().fill(.quaternary.opacity(0.7))
+                PillShape(size).fill(.quaternary.opacity(0.7))
             }
         }
         .accessibilityElement(children: .combine)

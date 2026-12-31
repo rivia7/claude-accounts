@@ -368,7 +368,7 @@ private fun CemeteryGroupMark(axis: HostCemetery.Axis, id: String, size: Dp, tin
 /** 对比用的小图多高（dp） */
 private const val HILL = 84f
 
-/** 分组对比的几张小卡片：一张至少这么宽（再窄的话小图下面那四个百分数挤在一起）、隔多远（dp） */
+/** 分组对比的几张小卡片：一张至少这么宽（再窄的话小图下面那四个百分数挤在一起；字调大以后要宽些：cemeteryColumns）、隔多远（dp） */
 private const val CARD = 230f
 private const val CARD_GAP = 12f
 
@@ -376,8 +376,9 @@ private const val CARD_GAP = 12f
 private const val CARD_WIDE = 300
 
 /** n 张卡片一行放几张：放得下几张就几张，每行都排得满（三张在只放得下两张的地方一行一张，不空出一格；iPhone 的 EvenGrid） */
-internal fun cemeteryColumns(width: Float, n: Int): Int {
-    val fit = ((width + CARD_GAP) / (CARD + CARD_GAP)).toInt().coerceIn(1, max(n, 1))
+internal fun cemeteryColumns(width: Float, n: Int, big: Float = 1f): Int {
+    val card = CARD + 100 * (big - 1)
+    val fit = ((width + CARD_GAP) / (card + CARD_GAP)).toInt().coerceIn(1, max(n, 1))
     return (fit downTo 1).first { n % it == 0 }
 }
 
@@ -409,7 +410,7 @@ private fun CemeteryCompare(
         }
         val cards = groups.filter { it.id != none }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val n = cemeteryColumns(maxWidth.value, cards.size)
+            val n = cemeteryColumns(maxWidth.value, cards.size, textScale(Type.caption))
             val cell = (maxWidth.value - CARD_GAP * (n - 1)) / n
             Column(verticalArrangement = Arrangement.spacedBy(CARD_GAP.dp)) {
                 for (row in cards.chunked(n)) {
@@ -489,13 +490,13 @@ private fun RowScope.CemeteryGroupCard(
 private fun CemeteryGroupName(axis: HostCemetery.Axis, g: HostCemetery.Group) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         CemeteryGroupMark(axis, g.id, 12.dp)
-        Text(g.label, style = Type.headline, color = palette.primary, maxLines = 1)
+        Text(g.label, style = Type.headline, color = palette.primary, maxLines = oneLine())
     }
 }
 
 @Composable
 private fun CemeteryCounts(s: HostCemetery.Stats) =
-    Text(Texts.cemeteryGroupCounts(s), style = Type.caption.copy(fontFeatureSettings = Type.digits), color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(Texts.cemeteryGroupCounts(s), style = Type.caption.copy(fontFeatureSettings = Type.digits), color = palette.secondary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis)
 
 /** 四处的存活率，写在小图上那四个点的下面 */
 @Composable
@@ -541,7 +542,7 @@ private fun CemeteryFact(f: Pair<String, String>) {
             withStyle(SpanStyle(color = p.secondary)) { append(f.first + " ") }
             withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontFeatureSettings = Type.digits)) { append(f.second) }
         },
-        style = Type.caption, color = p.primary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        style = Type.caption, color = p.primary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -581,10 +582,7 @@ private fun CemeteryNote(text: String) = Text(text, style = Type.callout, color 
 /** 一节的标题，右边可能有排序、切换 */
 @Composable
 private fun CemeteryHead(title: String, action: @Composable () -> Unit = {}) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, style = Type.title3, color = palette.primary, modifier = Modifier.weight(1f).semantics { heading() })
-        action()
-    }
+    SideOrBelow(below = 10.dp, left = { name -> Text(title, style = Type.title3, color = palette.primary, modifier = name.semantics { heading() }) }, right = action)
 }
 
 /** 「已封号」：能换先后，没有时说怎么记；whole：是全部账号的，不是选中的一组的；teamless：几个要选属于哪个 Team */
@@ -641,18 +639,17 @@ private fun CemeteryGoneRow(model: AppModel, state: AppState, peer: Peer, item: 
         Modifier.fillMaxWidth().background(p.accent.copy(alpha = glow)).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            CemeteryRowIcon(if (banned) CemeteryPainter.Glyph.Stone else CemeteryPainter.Glyph.Gone, item.planTier)
-            CemeteryRowHead(item.name) { CemeteryMarks(model, state, peer, Marked(item), now, markable) }
-            CemeteryAmount(item.cents, item.requests)
+        CemeteryRowTop(
+            item.name, item.cents, item.requests,
+            icon = { CemeteryRowIcon(if (banned) CemeteryPainter.Glyph.Stone else CemeteryPainter.Glyph.Gone, item.planTier) },
+            marks = { CemeteryMarks(model, state, peer, Marked(item), now, markable) },
+        ) {
             item.tombstoneID?.takeIf { able }?.let { tomb -> CemeteryMore(free) { model.manage(ManageOp.RiskUnbanTomb("claude", tomb), peer) } }
         }
         CemeteryLife(item.lifespanSecs, longest, if (banned) p.red else p.secondary)
         Text(Texts.cemeteryGone(item, now), style = Type.caption.copy(fontFeatureSettings = Type.digits), color = p.secondary)
         if (item.protected || (able && !banned)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (item.protected) Tag("30 天保护期内", color = p.orange)
-                Spacer(Modifier.weight(1f))
+            SideOrBelow(left = { if (item.protected) Tag("30 天保护期内", color = p.orange) }) {
                 if (able && !banned) SmallButton("标记为已封号…", onClick = { marking = true }, enabled = free)
             }
         }
@@ -709,10 +706,11 @@ private fun CemeteryActiveRow(
         Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "打开账号", onClick = open).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (account != null) AccountAvatar(account, 32.dp) else Box(Modifier.size(32.dp).background(p.chip, CircleShape))
-            CemeteryRowHead(item.name) { CemeteryMarks(model, state, peer, Marked(item), now, markable) }
-            CemeteryAmount(item.cents, item.requests)
+        CemeteryRowTop(
+            item.name, item.cents, item.requests,
+            icon = { if (account != null) AccountAvatar(account, 32.dp) else Box(Modifier.size(32.dp).background(p.chip, CircleShape)) },
+            marks = { CemeteryMarks(model, state, peer, Marked(item), now, markable) },
+        ) {
             Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) { GlyphIcon(Glyph.Chevron, tint = p.tertiary, size = 14.dp) }
         }
         CemeteryLife(item.bornEpoch?.let { max(now - it, 0.0).toInt() }, longest, p.green)
@@ -730,13 +728,29 @@ private fun CemeteryRowIcon(kind: CemeteryPainter.Glyph, tier: String) {
     ) { CemeteryGlyph(kind, if (stone) 25f else 21f, Modifier.offset(y = (if (stone) 2.5f else 0f).dp), tier) }
 }
 
-/** 名字，下面是套餐、来源、属于哪个 Team：一行排不下的换行 */
+/**
+ * 一行的上半：图标；名字，下面是套餐、来源、属于哪个 Team（一行排不下的换行）；花了多少；最右边的「⋯」、箭头。系统的字号调大以后，花了多少写到
+ * 名字下面
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RowScope.CemeteryRowHead(name: String, marks: @Composable () -> Unit) {
-    Column(Modifier.weight(1f).padding(start = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(name, style = Type.callout.copy(fontWeight = FontWeight.SemiBold), color = palette.primary, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { marks() }
+private fun CemeteryRowTop(
+    name: String,
+    cents: Int,
+    requests: Int,
+    icon: @Composable () -> Unit,
+    marks: @Composable () -> Unit,
+    last: @Composable () -> Unit,
+) = RoomFor(80.dp, 200.dp) { tall ->
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        icon()
+        Column(Modifier.weight(1f).padding(start = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(name, style = Type.callout.copy(fontWeight = FontWeight.SemiBold), color = palette.primary, maxLines = oneLine(), overflow = middleCut())
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { marks() }
+            if (tall) CemeteryAmount(cents, requests, below = true)
+        }
+        if (!tall) CemeteryAmount(cents, requests)
+        last()
     }
 }
 
@@ -755,7 +769,7 @@ private fun CemeteryLife(secs: Int?, longest: Double, color: Color) {
             style = Type.callout.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = Type.digits),
             color = if (secs == null) p.secondary else p.primary,
             maxLines = 1,
-            modifier = Modifier.widthIn(min = 58.dp),
+            modifier = Modifier.widthIn(min = 58.dp * textScale(Type.callout)),
         )
         Canvas(Modifier.weight(1f).height(6.dp)) {
             val gap = 3.dp.toPx()
@@ -771,11 +785,11 @@ private fun CemeteryLife(secs: Int?, longest: Double, color: Color) {
     }
 }
 
-/** 花了多少、几次请求；没有用量记录的不写 */
+/** 花了多少、几次请求；没有用量记录的不写。below：写在名字下面（靠左） */
 @Composable
-private fun CemeteryAmount(cents: Int, requests: Int) {
+private fun CemeteryAmount(cents: Int, requests: Int, below: Boolean = false) {
     if (requests == 0) return
-    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(horizontalAlignment = if (below) Alignment.Start else Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(Texts.money(cents.toLong()), style = Type.callout.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = Type.digits), color = palette.primary, maxLines = 1)
         Text("${Texts.grouped(requests.toLong())} 次请求", style = Type.caption2.copy(fontFeatureSettings = Type.digits), color = palette.secondary, maxLines = 1)
     }
@@ -852,7 +866,7 @@ private fun CemeteryMarkMenu(
     Box {
         CemeteryChip(
             item, id, shown.ifEmpty { ask }, empty = shown.isEmpty(), menu = true,
-            modifier = Modifier.clip(CircleShape).clickable(state.canMark(peer), role = Role.Button) { open = true }
+            modifier = Modifier.clip(pillShape()).clickable(state.canMark(peer), role = Role.Button) { open = true }
                 .semantics { contentDescription = if (shown.isEmpty()) ask else "$ask，现在是$shown" },
         )
         DropdownMenu(open, onDismissRequest = { open = false }) {
@@ -873,13 +887,15 @@ private fun CemeteryMarkMenu(
 @Composable
 private fun CemeteryChip(item: HostCemetery.MarkItem, id: String, text: String, modifier: Modifier = Modifier, empty: Boolean = false, menu: Boolean = false) {
     val p = palette
+    val round = 11.dp * textScale(Type.caption)
     Row(
         modifier.then(
-            if (!empty) Modifier.background(p.chip, CircleShape) else Modifier.drawBehind {
+            if (!empty) Modifier.background(p.chip, pillShape()) else Modifier.drawBehind {
                 val w = 0.8.dp.toPx()
                 val dash = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.dp.toPx()))
                 drawRoundRect(
-                    p.secondary.copy(alpha = 0.55f), Offset(w / 2, w / 2), Size(size.width - w, size.height - w), CornerRadius((size.height - w) / 2),
+                    p.secondary.copy(alpha = 0.55f), Offset(w / 2, w / 2), Size(size.width - w, size.height - w),
+                    CornerRadius(minOf((size.height - w) / 2, round.toPx())),
                     style = Stroke(w, pathEffect = dash),
                 )
             },
@@ -896,7 +912,7 @@ private fun CemeteryChip(item: HostCemetery.MarkItem, id: String, text: String, 
         }
         // 一个就比整行宽的（名字很长的 Team）省略，箭头留着
         Text(
-            text, Modifier.weight(1f, fill = false), style = Type.caption.copy(fontWeight = FontWeight.Medium), color = p.secondary, maxLines = 1,
+            text, Modifier.weight(1f, fill = false), style = Type.caption.copy(fontWeight = FontWeight.Medium), color = p.secondary, maxLines = oneLine(2),
             overflow = TextOverflow.Ellipsis,
         )
         if (menu) GlyphIcon(Glyph.Down, tint = p.tertiary, size = 9.dp)

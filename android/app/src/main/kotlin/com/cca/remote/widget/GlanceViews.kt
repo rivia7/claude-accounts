@@ -83,13 +83,15 @@ import androidx.glance.color.ColorProvider as DayNight
  * 一个小组件（iPhone 的 GlanceView）。tool：看哪个工具的账号（claude、codex、agy）；now：照哪个时候画（几分钟前更新、过了重置时间、额度用完的恢复了）。
  * 窄的（不到 250dp，iPhone 的小的）：头几个账号，各两行（名字；5 小时、本周用了多少，有问题时是那句话），底下是几分钟前更新的，点哪儿都打开总览；
  * 宽的：一个账号一行（高的——280dp 起——一个账号两行：名字和那句话，右边两条用量上下排，iPhone 的大的），点一行打开那个账号的那一页；
- * 放不下的写「另有几个账号」。放几个照高度算，最多 ROWS_MAX 个
+ * 放不下的写「另有几个账号」。放几个照高度算，最多 ROWS_MAX 个。系统的字号调大以后少放几个，字最多跟着大到 Look.scale 那么大，名字先写全：
+ * 放不下时用量不画小条、那句话写短的或者折成两行
  */
 @Composable
 internal fun GlanceView(snapshot: GlanceSnapshot?, tool: String, now: Double) {
     val context = LocalContext.current
     val size = LocalSize.current
-    val look = remember(context) { Look(context) }
+    val tall = size.width >= SMALL_BELOW && size.height >= TALL_FROM
+    val look = remember(context, tall, context.resources.configuration.fontScale) { Look(context, if (tall) SCALE_TALL else SCALE_MAX) }
     val rows = snapshot?.accounts?.filter { it.tool == tool }.orEmpty()
     val pad = if (size.width < 160.dp) 12.dp else 16.dp
     val inner = Room(size.width.value - pad.value * 2, size.height.value - pad.value * 2)
@@ -97,7 +99,7 @@ internal fun GlanceView(snapshot: GlanceSnapshot?, tool: String, now: Double) {
         if (size.width < SMALL_BELOW) {
             Small(snapshot, rows, tool, now, look, inner)
         } else {
-            Listed(snapshot, rows, tool, now, look, inner, tall = size.height >= TALL_FROM)
+            Listed(snapshot, rows, tool, now, look, inner, tall)
         }
     }
 }
@@ -107,6 +109,10 @@ private val SMALL_BELOW = 250.dp
 
 /** 高于它的一个账号两行 */
 private val TALL_FROM = 280.dp
+
+/** 小组件多大是定死的：字最多跟着系统的字号大到几倍（高的地方大，多给一些），再大一行就写不下几个字了（iPhone 的 dynamicTypeSize(...)） */
+private const val SCALE_MAX = 1.5f
+private const val SCALE_TALL = 1.8f
 
 /** 去掉四边的空白以后能放东西的那一块（dp） */
 private class Room(val width: Float, val height: Float)
@@ -127,22 +133,28 @@ private fun open(context: Context, link: String): Action =
 private fun Small(snapshot: GlanceSnapshot?, rows: List<GlanceAccount>, tool: String, now: Double, look: Look, inner: Room) {
     Column(GlanceModifier.fillMaxSize()) {
         Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Title(tool, GlanceModifier.defaultWeight())
-            if (rows.isNotEmpty()) Text(GlanceText.count(rows.size), style = text(Ink.secondary, NOTE_SP), maxLines = 1, modifier = GlanceModifier.padding(start = 4.dp))
+            Title(tool, look, GlanceModifier.defaultWeight())
+            if (rows.isNotEmpty()) Text(GlanceText.count(rows.size), style = look.text(Ink.secondary, NOTE_SP), maxLines = 1, modifier = GlanceModifier.padding(start = 4.dp))
         }
         if (snapshot == null || rows.isEmpty()) {
-            Empty(snapshot, tool)
+            Empty(snapshot, tool, look)
         } else {
             // 标题、底下那一行以外的高度（再留 4dp 的余地）放几个
-            val n = min(look.fit(inner.height - look.line(TITLE_SP) - look.line(NOTE_SP) - 4f, look.smallRow, SmallSize.ROW_GAP), ROWS_MAX)
+            val room = inner.height - look.line(TITLE_SP) - 4f
+            val heights = rows.take(ROWS_MAX).map { look.smallRow(it, it.stateAt(now), now, inner) }
+            val n = look.fit(room - look.line(NOTE_SP), SmallSize.ROW_GAP, heights)
+            // 字调大以后，底下那一行占了一个账号的地方就不写它（iPhone 的也是先不写它，再少放一个账号）
+            val most = if (look.big) max(look.fit(room, SmallSize.ROW_GAP, heights), 1) else n
             Column(GlanceModifier.fillMaxWidth()) {
-                for (a in rows.take(n)) SmallRow(a, now, look)
+                for (a in rows.take(max(most, 1))) SmallRow(a, now, look, inner)
             }
-            Spacer(GlanceModifier.defaultWeight())
-            Text(
-                GlanceText.updated(now - snapshot.taken), style = text(Ink.secondary, NOTE_SP, end = true), maxLines = 1,
-                modifier = GlanceModifier.fillMaxWidth(),
-            )
+            if (most <= n) {
+                Spacer(GlanceModifier.defaultWeight())
+                Text(
+                    GlanceText.updated(now - snapshot.taken), style = look.text(Ink.secondary, NOTE_SP, end = true), maxLines = 1,
+                    modifier = GlanceModifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }
@@ -150,36 +162,40 @@ private fun Small(snapshot: GlanceSnapshot?, rows: List<GlanceAccount>, tool: St
 @Composable
 private fun Listed(snapshot: GlanceSnapshot?, rows: List<GlanceAccount>, tool: String, now: Double, look: Look, inner: Room, tall: Boolean) {
     val gap = if (tall) TallSize.ROW_GAP else LineSize.ROW_GAP
+    val room = inner.height - look.line(TITLE_SP)
+    val heights = rows.take(ROWS_MAX).map { if (tall) look.tallRow(it, it.stateAt(now), inner) else look.lineRow(it, it.stateAt(now), inner) }
     // 放不下的最后一个换成「另有几个账号」那一句（iPhone 的 list(limit:)）
-    val limit = min(look.fit(inner.height - look.line(TITLE_SP), if (tall) look.tallRow else look.lineRow, gap), ROWS_MAX)
+    val limit = max(look.fit(room, gap, heights), 1)
     val shown = if (rows.size > limit) max(limit - 1, 1) else rows.size
+    // 最矮的里字调大以后，放了一个账号就写不下那一句了
+    val more = shown < rows.size && (!look.big || room - heights.take(shown).sumOf { (it + gap).toDouble() } >= gap + look.line(NOTE_SP))
     Column(GlanceModifier.fillMaxSize()) {
         Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Title(tool, GlanceModifier.defaultWeight())
+            Title(tool, look, GlanceModifier.defaultWeight())
             if (snapshot != null && rows.isNotEmpty()) {
-                Text(GlanceText.updated(now - snapshot.taken), style = text(Ink.secondary, NOTE_SP), maxLines = 1, modifier = GlanceModifier.padding(start = 4.dp))
+                Text(GlanceText.updated(now - snapshot.taken), style = look.text(Ink.secondary, NOTE_SP), maxLines = 1, modifier = GlanceModifier.padding(start = 4.dp))
             }
         }
         if (rows.isEmpty()) {
-            Empty(snapshot, tool)
+            Empty(snapshot, tool, look)
         } else {
             Column(GlanceModifier.fillMaxWidth()) {
                 for (a in rows.take(shown)) if (tall) TallRow(a, now, look, inner) else LineRow(a, now, look, inner)
-                if (shown < rows.size) Text(GlanceText.more(rows.size - shown), style = text(Ink.secondary, NOTE_SP), maxLines = 1, modifier = GlanceModifier.padding(top = gap.dp))
+                if (more) Text(GlanceText.more(rows.size - shown), style = look.text(Ink.secondary, NOTE_SP), maxLines = 1, modifier = GlanceModifier.padding(top = gap.dp))
             }
         }
     }
 }
 
 @Composable
-private fun Title(tool: String, modifier: GlanceModifier) {
-    Text(Texts.toolName(tool), style = text(Ink.primary, TITLE_SP, FontWeight.Medium), maxLines = 1, modifier = modifier)
+private fun Title(tool: String, look: Look, modifier: GlanceModifier) {
+    Text(Texts.toolName(tool), style = look.text(Ink.primary, TITLE_SP, FontWeight.Medium), maxLines = 1, modifier = modifier)
 }
 
 @Composable
-private fun ColumnScope.Empty(snapshot: GlanceSnapshot?, tool: String) {
+private fun ColumnScope.Empty(snapshot: GlanceSnapshot?, tool: String, look: Look) {
     Column(GlanceModifier.fillMaxWidth().defaultWeight(), verticalAlignment = Alignment.CenterVertically) {
-        Text(GlanceText.empty(snapshot != null, tool), style = text(Ink.secondary, 12f))
+        Text(GlanceText.empty(snapshot != null, tool), style = look.text(Ink.secondary, 12f))
     }
 }
 
@@ -188,41 +204,46 @@ private fun troubled(st: GlanceState): Boolean = st.mark != GlanceMark.None && s
 
 // 下面几行的空白都用 padding、不用 Spacer：Spacer 也是一个视图（Android 12 以前定了尺寸的占三个），一个小组件的视图有上限（ROWS_MAX）
 
-/** 小的：名字一行，下面是 5 小时、本周用了多少（有问题时是那句话） */
+/** 小的：名字一行，下面是 5 小时、本周用了多少（有问题时是那句话）；字调大以后一行写不下的写两行 */
 @Composable
-private fun SmallRow(a: GlanceAccount, now: Double, look: Look) {
+private fun SmallRow(a: GlanceAccount, now: Double, look: Look, inner: Room) {
     val st = a.stateAt(now)
+    val lines = look.smallLines(a, st, now, inner)
     Column(GlanceModifier.fillMaxWidth().padding(top = SmallSize.ROW_GAP.dp)) {
         Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Avatar(a, SmallSize.AVATAR, look)
             Text(
-                a.name, style = text(Ink.primary, SmallSize.NAME_SP, FontWeight.Medium), maxLines = 1,
+                a.name, style = look.text(Ink.primary, SmallSize.NAME_SP, FontWeight.Medium), maxLines = 1,
                 modifier = GlanceModifier.defaultWeight().padding(start = SmallSize.GAP.dp),
             )
             Marks(st, look, SmallSize.GAP)
         }
         val second = GlanceModifier.padding(top = SmallSize.LINE_GAP.dp)
         if (troubled(st) || a.meters.isEmpty()) {
-            Text(st.line, style = text(Ink.secondary, SmallSize.SECOND_SP), maxLines = 1, modifier = second)
+            Text(st.line, style = look.text(Ink.secondary, SmallSize.SECOND_SP), maxLines = lines, modifier = second)
+        } else if (lines > 1) {
+            Column(second) {
+                for (m in a.meters.take(2)) Figure(m, now, look, GlanceModifier)
+            }
         } else {
             Row(second, verticalAlignment = Alignment.CenterVertically) {
-                for ((i, m) in a.meters.take(2).withIndex()) Figure(m, now, if (i == 0) GlanceModifier else GlanceModifier.padding(start = SmallSize.FIGURE_GAP.dp))
+                for ((i, m) in a.meters.take(2).withIndex()) Figure(m, now, look, if (i == 0) GlanceModifier else GlanceModifier.padding(start = SmallSize.FIGURE_GAP.dp))
             }
         }
     }
 }
 
-/** 宽的：头像、名字、记号，右边是两条短的用量（有问题时是那句话）；名字放不下时截断名字 */
+/** 宽的：头像、名字、记号，右边是两条短的用量（有问题时是那句话）；名字放不下时截断名字（字调大以后先写全：Look.bars、Look.said） */
 @Composable
 private fun LineRow(a: GlanceAccount, now: Double, look: Look, inner: Room) {
     val st = a.stateAt(now)
     val context = LocalContext.current
     val line = troubled(st) || a.meters.isEmpty()
     val meters = a.meters.take(2)
-    val bar = if (inner.width >= BARS_FROM) LineSize.BAR else null
-    // 右边那一块多宽：那句话最多占六成，用量照量好的
-    val lineWidth = ceil(min(look.width(st.line, LineSize.LINE_SP), inner.width * 0.6f))
-    val right = if (line) lineWidth else meters.sumOf { look.meterWidth(it, bar).toDouble() }.toFloat() + LineSize.METER_GAP * (meters.size - 1)
+    val bar = if (look.bars(a, st, inner)) LineSize.BAR else null
+    // 右边那一块多宽：那句话、用量都照量好的
+    val said = look.said(a, st, inner)
+    val right = if (line) said.width else look.metersWidth(meters, bar)
     val nameFits = look.width(a.name, LineSize.NAME_SP, bold = true) + look.marksWidth(st, LineSize.GAP) <= inner.width - LineSize.AVATAR - 2 * LineSize.GAP - right
     Row(
         GlanceModifier.fillMaxWidth().padding(top = LineSize.ROW_GAP.dp).clickable(open(context, GlanceLink.account(a))),
@@ -231,13 +252,13 @@ private fun LineRow(a: GlanceAccount, now: Double, look: Look, inner: Room) {
         Avatar(a, LineSize.AVATAR, look)
         Row(GlanceModifier.defaultWeight().padding(start = LineSize.GAP.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                a.name, style = text(Ink.primary, LineSize.NAME_SP, FontWeight.Medium), maxLines = 1,
+                a.name, style = look.text(Ink.primary, LineSize.NAME_SP, FontWeight.Medium), maxLines = 1,
                 modifier = if (nameFits) GlanceModifier else GlanceModifier.defaultWeight(),
             )
             Marks(st, look, LineSize.GAP)
         }
         if (line) {
-            EndText(st.line, text(Ink.secondary, LineSize.LINE_SP), lineWidth, look.line(LineSize.LINE_SP), gap = LineSize.GAP)
+            EndText(said.text, look.text(Ink.secondary, LineSize.LINE_SP, end = said.lines > 1), said.width, look.line(LineSize.LINE_SP), gap = LineSize.GAP, lines = said.lines)
         } else {
             for ((i, m) in meters.withIndex()) Meter(m, now, look, bar, GlanceModifier.padding(start = (if (i == 0) LineSize.GAP else LineSize.METER_GAP).dp))
         }
@@ -250,7 +271,7 @@ private fun TallRow(a: GlanceAccount, now: Double, look: Look, inner: Room) {
     val st = a.stateAt(now)
     val context = LocalContext.current
     val meters = a.meters.take(2)
-    val right = meters.maxOfOrNull { look.meterWidth(it, TallSize.BAR, column = true) + TallSize.RIGHT_GAP } ?: 0f
+    val right = look.tallRight(meters)
     val extraMarks = (if (st.risk != null) TallSize.MARK_GAP + GLYPH else 0f) + (if (st.useFirst) TallSize.MARK_GAP + GLYPH else 0f)
     val nameFits = look.width(a.name, TallSize.NAME_SP, bold = true) + extraMarks <= inner.width - TallSize.AVATAR - TallSize.GAP - right
     Row(
@@ -261,7 +282,7 @@ private fun TallRow(a: GlanceAccount, now: Double, look: Look, inner: Room) {
         Column(GlanceModifier.defaultWeight().padding(start = TallSize.GAP.dp)) {
             Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    a.name, style = text(Ink.primary, TallSize.NAME_SP, FontWeight.Medium), maxLines = 1,
+                    a.name, style = look.text(Ink.primary, TallSize.NAME_SP, FontWeight.Medium), maxLines = 1,
                     modifier = if (nameFits) GlanceModifier else GlanceModifier.defaultWeight(),
                 )
                 if (st.risk != null) RiskMark(look, st.risk, GlanceModifier.padding(start = TallSize.MARK_GAP.dp))
@@ -270,7 +291,7 @@ private fun TallRow(a: GlanceAccount, now: Double, look: Look, inner: Room) {
             Row(GlanceModifier.fillMaxWidth().padding(top = TallSize.LINE_GAP.dp), verticalAlignment = Alignment.CenterVertically) {
                 Mark(st.mark, look, GlanceModifier)
                 Text(
-                    st.line, style = text(Ink.secondary, TallSize.LINE_SP), maxLines = 1,
+                    st.line, style = look.text(Ink.secondary, TallSize.LINE_SP), maxLines = look.tallLines(a, st, inner),
                     modifier = if (st.mark != GlanceMark.None) GlanceModifier.padding(start = TallSize.MARK_GAP.dp) else GlanceModifier,
                 )
             }
@@ -354,38 +375,39 @@ private fun Shape(shape: Int, c: ColorProvider, modifier: GlanceModifier) {
 /**
  * 定宽、靠右的一行字（右边那句话、百分比、上下排时太长的标签），左边空 gap：放进宽、高都定好的 Box 里靠右、上下居中（height 是这一行字的高：Look.line）。
  * Android 12 以前 Glance 给定了宽的外面套一层量尺寸的（complex_fixed_wrap：一个空的 TextView 撑着，照系统默认的字号有十几 dp 高），
- * 里面的贴着那一层的上边，比同一行别的字高一点；高也定了，那一层就和里面的一样高
+ * 里面的贴着那一层的上边，比同一行别的字高一点；高也定了，那一层就和里面的一样高。lines：折成几行（style 带上靠右）
  */
 @Composable
-private fun EndText(s: String, style: TextStyle, width: Float, height: Float, gap: Float = 0f) {
-    Box(GlanceModifier.width((width + gap).dp).height(height.dp).padding(start = gap.dp), contentAlignment = Alignment.CenterEnd) {
-        Text(s, style = style, maxLines = 1)
+private fun EndText(s: String, style: TextStyle, width: Float, height: Float, gap: Float = 0f, lines: Int = 1) {
+    Box(GlanceModifier.width((width + gap).dp).height((height * lines).dp).padding(start = gap.dp), contentAlignment = Alignment.CenterEnd) {
+        Text(s, style = style, maxLines = lines)
     }
 }
 
 /**
  * 一条用量（和总览卡片上的小条一样：过了重置时间写「已重置」，还没有数据写「—」，70% 起字也上色）。bar：小条多宽（null 是只有字）；
- * column：上下排的几条（标签最宽 LABEL_MAX，放不下的截断）
+ * column：上下排的几条（标签最宽 Look.labelMax，放不下的截断）
  */
 @Composable
 private fun Meter(m: GlanceMeter, now: Double, look: Look, bar: Float?, modifier: GlanceModifier, column: Boolean = false) {
     val reset = m.isReset(now)
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        val label = text(Ink.secondary, METER_SP, end = true)
-        if (column && look.width(m.label, METER_SP) > LABEL_MAX) EndText(m.label, label, LABEL_MAX, look.line(METER_SP)) else Text(m.label, style = label, maxLines = 1)
+        val label = look.text(Ink.secondary, METER_SP, end = true)
+        val most = look.labelMax(m.label)
+        if (column && look.width(m.label, METER_SP) > most) EndText(m.label, label, most, look.line(METER_SP)) else Text(m.label, style = label, maxLines = 1)
         if (bar != null) Bar(if (reset) 0.0 else (m.percent ?: 0.0) / 100, m.percent ?: 0.0, m.stale, bar)
-        EndText(value(m, reset), text(textColor(m, reset), METER_SP, FontWeight.Medium), look.valueBox, look.line(METER_SP), gap = METER_GAP)
+        EndText(value(m, reset), look.text(textColor(m, reset), METER_SP, FontWeight.Medium), look.valueBox, look.line(METER_SP), gap = METER_GAP)
     }
 }
 
 /** 只有字的一条（小的）：「5h 42%」 */
 @Composable
-private fun Figure(m: GlanceMeter, now: Double, modifier: GlanceModifier) {
+private fun Figure(m: GlanceMeter, now: Double, look: Look, modifier: GlanceModifier) {
     val reset = m.isReset(now)
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Text(m.label, style = text(Ink.secondary, SmallSize.SECOND_SP), maxLines = 1)
+        Text(m.label, style = look.text(Ink.secondary, SmallSize.SECOND_SP), maxLines = 1)
         Text(
-            value(m, reset), style = text(textColor(m, reset), SmallSize.SECOND_SP, FontWeight.Medium), maxLines = 1,
+            value(m, reset), style = look.text(textColor(m, reset), SmallSize.SECOND_SP, FontWeight.Medium), maxLines = 1,
             modifier = GlanceModifier.padding(start = SmallSize.FIGURE_INNER.dp),
         )
     }
@@ -409,9 +431,6 @@ private fun textColor(m: GlanceMeter, reset: Boolean): ColorProvider {
     return if (p < 70) Ink.primary else Ink.usage(p, false)
 }
 
-private fun text(color: ColorProvider, sp: Float, weight: FontWeight? = null, end: Boolean = false): TextStyle =
-    TextStyle(color = color, fontSize = sp.sp, fontWeight = weight, textAlign = if (end) TextAlign.End else null)
-
 /**
  * 最多放几个账号（放不下的连「另有几个账号」那一句；和 iPhone 大的一样）。也是为了画得出来：Glance 一个小组件最多 500 个视图，
  * 高的一个账号 30 个上下，Android 12 以前定了尺寸的一个占三个、要将近 50 个。WidgetGallery 的 widgets 那一页最底下画着最满的一种
@@ -431,6 +450,7 @@ private const val DOT = 6f
 private const val BAR_HEIGHT = 4f
 private const val METER_GAP = 4f
 private const val LABEL_MAX = 40f
+private const val LABEL_MAX_BIG = 64f
 
 /** 宽的一行里放得下两条带小条的用量（再窄只写字） */
 private const val BARS_FROM = 240f
@@ -500,36 +520,112 @@ private object Ink {
     private fun both(f: (Palette) -> Color): ColorProvider = DayNight(f(LightPalette), f(DarkPalette))
 }
 
-/** 照这台设备的字号、密度量字、算放几个账号，画几个图标（自己画的线条图标，和 App 里的一样） */
-private class Look(context: Context) {
+/** 宽的一行右边那句话：写哪一句、占多宽（dp）、折成几行 */
+private class Said(val text: String, val width: Float, val lines: Int)
+
+/** 照这台设备的字号（最多 most 倍）、密度量字、算放几个账号，画几个图标（自己画的线条图标，和 App 里的一样） */
+private class Look(context: Context, most: Float) {
     private val density = context.resources.displayMetrics.density
-    private val fontScale = context.resources.configuration.fontScale
+    private val system = context.resources.configuration.fontScale
     private val regularPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val boldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD }
+
+    /** 小组件里的字是平常的几倍 */
+    private val scale = min(system, most)
+
+    /** 字调大了：排法照 iPhone 调大以后的；平常的字号（和调小了的）还是老样子 */
+    val big: Boolean = scale > 1f
+
+    fun text(color: ColorProvider, sp: Float, weight: FontWeight? = null, end: Boolean = false): TextStyle =
+        TextStyle(color = color, fontSize = (if (system > scale) sp * scale / system else sp).sp, fontWeight = weight, textAlign = if (end) TextAlign.End else null)
 
     /** 一行字多宽（dp；粗的照粗体量，宁宽勿窄） */
     fun width(s: String, sp: Float, bold: Boolean = false): Float {
         val p = if (bold) boldPaint else regularPaint
-        p.textSize = sp * fontScale * density
+        p.textSize = sp * scale * density
         return p.measureText(s) / density
     }
 
     /** 一行字多高（dp，连着上下的留白） */
-    fun line(sp: Float): Float = sp * 1.34f * fontScale
+    fun line(sp: Float): Float = sp * 1.34f * scale
 
-    val smallRow: Float get() = max(SmallSize.AVATAR, line(SmallSize.NAME_SP)) + SmallSize.LINE_GAP + line(SmallSize.SECOND_SP)
-    val lineRow: Float get() = max(LineSize.AVATAR, line(LineSize.NAME_SP))
-    val tallRow: Float
-        get() = max(TallSize.AVATAR, max(line(TallSize.NAME_SP) + TallSize.LINE_GAP + line(TallSize.LINE_SP), 2 * line(METER_SP) + TallSize.METER_GAP))
+    /** 小的第二行写成几行：平常一行；字调大以后一行写不下的（那句话、两条用量）两行 */
+    fun smallLines(a: GlanceAccount, st: GlanceState, now: Double, inner: Room): Int {
+        if (!big) return 1
+        val wide = if (troubled(st) || a.meters.isEmpty()) {
+            width(st.line, SmallSize.SECOND_SP)
+        } else {
+            val figures = a.meters.take(2).map { width(it.label, SmallSize.SECOND_SP) + SmallSize.FIGURE_INNER + width(value(it, it.isReset(now)), SmallSize.SECOND_SP, bold = true) }
+            figures.sum() + SmallSize.FIGURE_GAP * (figures.size - 1)
+        }
+        return if (wide > inner.width) 2 else 1
+    }
 
-    /** room 里放得下几个（每个前面空 gap），至少一个 */
-    fun fit(room: Float, row: Float, gap: Float): Int = max(floor(room / (row + gap)).toInt(), 1)
+    fun smallRow(a: GlanceAccount, st: GlanceState, now: Double, inner: Room): Float =
+        max(SmallSize.AVATAR, line(SmallSize.NAME_SP)) + SmallSize.LINE_GAP + line(SmallSize.SECOND_SP) * smallLines(a, st, now, inner)
+
+    /** 宽的一行里头像右边放名字、记号和右边那一块的地方 */
+    private fun lineRoom(inner: Room): Float = inner.width - LineSize.AVATAR - 2 * LineSize.GAP
+
+    /** 宽的一行里名字和它后面的记号要多宽 */
+    private fun nameWidth(a: GlanceAccount, st: GlanceState): Float = width(a.name, LineSize.NAME_SP, bold = true) + marksWidth(st, LineSize.GAP)
+
+    fun metersWidth(meters: List<GlanceMeter>, bar: Float?): Float =
+        meters.sumOf { meterWidth(it, bar).toDouble() }.toFloat() + LineSize.METER_GAP * (meters.size - 1)
+
+    /** 宽的一行里画不画用量的小条：太窄的不画；字调大以后，画了就写不全名字的也不画 */
+    fun bars(a: GlanceAccount, st: GlanceState, inner: Room): Boolean =
+        inner.width >= BARS_FROM && (!big || nameWidth(a, st) + metersWidth(a.meters.take(2), LineSize.BAR) <= lineRoom(inner))
+
+    /** 宽的一行右边那句话：平常最多占六成、截断；字调大以后名字先写全，整句放不下时写短的（iPhone 锁屏上的那一句），短的也放不下就折成两行 */
+    fun said(a: GlanceAccount, st: GlanceState, inner: Room): Said {
+        val full = width(st.line, LineSize.LINE_SP)
+        if (!big) return Said(st.line, ceil(min(full, inner.width * 0.6f)), 1)
+        val room = lineRoom(inner)
+        val left = room - nameWidth(a, st)
+        if (ceil(full) <= left) return Said(st.line, ceil(full), 1)
+        val short = if (st.mark == GlanceMark.UsedUp) GlanceText.USED_UP else st.line
+        // 名字太长时那句话最多占一半：短的在一半里一行写得下就是一行（别照两行量高：少放账号），名字多得一点地方
+        val w = ceil(width(short, LineSize.LINE_SP))
+        val most = floor(max(left, room / 2))
+        return if (w <= most) Said(short, w, 1) else Said(short, most, 2)
+    }
+
+    fun lineRow(a: GlanceAccount, st: GlanceState, inner: Room): Float {
+        val lines = if (troubled(st) || a.meters.isEmpty()) said(a, st, inner).lines else 1
+        return max(LineSize.AVATAR, max(line(LineSize.NAME_SP), if (lines > 1) line(LineSize.LINE_SP) * lines else 0f))
+    }
+
+    /** 高的一行右边的用量占多宽（连着左边的空白） */
+    fun tallRight(meters: List<GlanceMeter>): Float = meters.maxOfOrNull { meterWidth(it, TallSize.BAR, column = true) + TallSize.RIGHT_GAP } ?: 0f
+
+    /** 高的那句话写成几行：平常一行；字调大以后一行写不下的两行 */
+    fun tallLines(a: GlanceAccount, st: GlanceState, inner: Room): Int {
+        if (!big) return 1
+        val mark = if (st.mark != GlanceMark.None) GLYPH + TallSize.MARK_GAP else 0f
+        val room = inner.width - TallSize.AVATAR - TallSize.GAP - tallRight(a.meters.take(2)) - mark
+        return if (width(st.line, TallSize.LINE_SP) > room) 2 else 1
+    }
+
+    fun tallRow(a: GlanceAccount, st: GlanceState, inner: Room): Float {
+        val words = line(TallSize.NAME_SP) + TallSize.LINE_GAP + line(TallSize.LINE_SP) * tallLines(a, st, inner)
+        return max(TallSize.AVATAR, max(words, 2 * line(METER_SP) + TallSize.METER_GAP))
+    }
+
+    /** 从头数，room 里放得下几个（heights 是各有多高，每个前面空 gap）；一个也放不下是 0 */
+    fun fit(room: Float, gap: Float, heights: List<Float>): Int {
+        var left = room + 0.01f
+        return heights.takeWhile { left -= it + gap; left >= 0f }.size
+    }
 
     /** 百分比那一格（右对齐）：放得下「100%」「已重置」 */
     val valueBox: Float = ceil(max(30f, max(width("100%", METER_SP, bold = true), width("已重置", METER_SP, bold = true)))) + 1f
 
+    /** 上下排时标签最宽多少：模型名比「5h」「周」宽，字调大以后给它多留一些（iPhone 的 meter 一样） */
+    fun labelMax(label: String): Float = if (big && label.length > 2) LABEL_MAX_BIG else LABEL_MAX
+
     fun meterWidth(m: GlanceMeter, bar: Float?, column: Boolean = false): Float {
-        val label = width(m.label, METER_SP).let { if (column) min(it, LABEL_MAX) else it }
+        val label = width(m.label, METER_SP).let { if (column) min(it, labelMax(m.label)) else it }
         return label + (bar?.let { METER_GAP + it } ?: 0f) + METER_GAP + valueBox
     }
 
@@ -544,10 +640,10 @@ private class Look(context: Context) {
     /** 头像里的字多大（sp）：照 App 的 AccountAvatar，直径的 0.44，放不下时缩小、最小一半；不跟着系统的字号变大（头像不变大） */
     fun badgeSp(badge: String, size: Float): Float {
         val full = size * 0.44f
-        val w = width(badge, full / fontScale, bold = true)
+        val w = width(badge, full / scale, bold = true)
         val room = size * 0.8f
-        val scale = if (w > room) max(0.5f, room / w) else 1f
-        return full * scale / fontScale
+        val shrink = if (w > room) max(0.5f, room / w) else 1f
+        return full * shrink / system
     }
 
     fun glyph(g: Glyph, dp: Float): Bitmap = GlyphBitmaps.of(g, ceil(dp * density).toInt())

@@ -52,10 +52,10 @@ private struct ActualModelsBlock: View {
             Text((title.map { $0 + " · " } ?? "") + Texts.actualSummary(models))
             ForEach(models.rows) { r in
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    SideOrBelow(below: 4, alignment: .firstTextBaseline) {
                         Tag(text: Texts.actualVerdict(r.shownVerdict), color: Palette.actual(r.shownVerdict))
-                        Text(r.actual).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                        Spacer(minLength: 4)
+                        Text(r.actual).font(.callout.weight(.medium)).oneLine().truncationMode(.middle)
+                    } right: {
                         Text(Texts.actualRequests(r.requests)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
                     }
                     let detail = Texts.actualDetail(r, source: models.showsSource, now: now)

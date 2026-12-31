@@ -104,7 +104,7 @@ private struct BrowsersActions: View {
         let mine = accounts.filter { $0.browser?.backsUp == true }
         let synced = accounts.filter { $0.browser?.sync != nil }
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
+            TagLine(spacing: 10) {
                 if !mine.isEmpty {
                     let saving = running == .browserBackupAll
                     Button { model.manage(.browserBackupAll, on: peer) } label: {
@@ -158,6 +158,7 @@ private struct BrowsersSyncCard: View {
                 })) {
                     title(pending: pending)
                 }
+                .toggleStyle(.roomy)
                 .disabled(model.manageBlocked(peer) != nil)
                 .accessibilityHint(model.manageBlocked(peer) ?? "请电脑把能存到云端的账号一起打开或关掉")
             }
@@ -174,7 +175,7 @@ private struct BrowsersSyncCard: View {
 
     private func title(pending: Bool) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "icloud").foregroundStyle(.secondary)
+            Image(systemName: "icloud").foregroundStyle(.secondary).cappedSize()
             Text(Texts.browserSyncTitle)
             if pending { ProgressView().controlSize(.small) }
         }
@@ -211,6 +212,7 @@ private struct BrowsersGroup: View {
 /// 「机型和系统…」和「自动同步」的开关（没有独立浏览器、存不了云端的没有）
 private struct BrowsersRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var size
     let peer: Peer
     let account: AccountStatus
     let browser: AccountBrowser
@@ -224,26 +226,34 @@ private struct BrowsersRow: View {
         let blocked = model.manageBlocked(peer)
         let op = model.managingOp(on: peer)
         let picks = b.pick != nil && model.status(peer)?.macs != nil
+        let menu = BrowserMenu(peer: peer, account: a, browser: b, now: now, blocked: blocked, working: BrowserSection.working(op, account: a.id), inPage: true)
+        // 字大到一行只有几个字时，「更多」也放到下面
+        let below = size.isAccessibilitySize
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 8) {
                 NavigationLink(value: AccountRef(pid: peer.pid, id: a.id)) { about }
                     .buttonStyle(.plain)
                     .accessibilityHint("打开这个账号")
-                BrowserMenu(peer: peer, account: a, browser: b, now: now, blocked: blocked, working: BrowserSection.working(op, account: a.id), inPage: true)
+                if !below { menu }
             }
-            if picks || b.sync != nil {
+            if picks || b.sync != nil || below {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 0) {
-                        if picks { pickButton(blocked) }
+                        if picks { pickButton(blocked).fixedSize() }
                         Spacer(minLength: 8)
-                        syncToggle(blocked)
+                        syncToggle(blocked).fixedSize()
+                        if below { menu.fixedSize().padding(.leading, 8) }
                     }
                     VStack(alignment: .leading, spacing: 10) {
                         if picks { pickButton(blocked) }
-                        syncToggle(blocked)
+                        ViewThatFits(in: .horizontal) {
+                            syncToggle(blocked).fixedSize()
+                            syncToggle(blocked)
+                        }
+                        if below { menu }
                     }
                 }
-                .padding(.leading, Self.lead)
+                .padding(.leading, below ? 0 : Self.lead)
             }
         }
         .padding(.horizontal, Self.inset)
@@ -258,7 +268,7 @@ private struct BrowsersRow: View {
         return HStack(alignment: .top, spacing: 12) {
             AccountAvatar(account: a, size: 30)
             VStack(alignment: .leading, spacing: 3) {
-                Text(Texts.nonEmpty(a.name) ?? "账号").font(.body.weight(.medium)).lineLimit(1)
+                Text(Texts.nonEmpty(a.name) ?? "账号").font(.body.weight(.medium)).oneLine()
                 Text(waiting.map(Texts.browserNeed) ?? Texts.browserComputer(b))
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
@@ -280,7 +290,6 @@ private struct BrowsersRow: View {
                      hint: "给这个账号的浏览器选一款 Mac 和一版 macOS") {
             model.browserPickFor = BrowserPickTarget(peer: peer, account: account.id)
         }
-        .fixedSize()
     }
 
     @ViewBuilder
@@ -291,7 +300,6 @@ private struct BrowsersRow: View {
             })) {
                 Text("自动同步").font(.callout).foregroundStyle(.secondary)
             }
-            .fixedSize()
             .disabled(blocked != nil)
             .accessibilityHint(blocked ?? Texts.browserSyncHelp)
         }

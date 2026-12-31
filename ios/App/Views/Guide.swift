@@ -196,6 +196,7 @@ struct CardPage {
 /// 最下面是第几页（PageDots）和按钮。页面太长（字放大了）时每一页自己滚
 struct CardSheet<Footer: View>: View {
     @Environment(\.motion) private var motion
+    @Environment(\.dynamicTypeSize) private var size
     /// 读屏念的名字（新手教程、更新说明）
     let name: String
     let pages: [CardPage]
@@ -234,6 +235,7 @@ struct CardSheet<Footer: View>: View {
     private func page(_ p: CardPage) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             TutorialArt(art: p.art)
+                .dynamicTypeSize(.large)   // 示意的小图，高是定死的：里面的字不跟着字号放大
                 .frame(maxWidth: .infinity)
                 .frame(height: 188)
                 .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Surface.tile))
@@ -252,7 +254,7 @@ struct CardSheet<Footer: View>: View {
                             Image(systemName: p.points[k].0)
                                 .font(.callout.weight(.semibold))
                                 .foregroundStyle(.tint)
-                                .frame(width: 22)
+                                .frame(width: 22 * size.scale(.callout))
                                 .accessibilityHidden(true)
                             Text(p.points[k].1)
                                 .font(.callout)
@@ -300,37 +302,45 @@ private struct TutorialSheet: View {
         }
         CardSheet(name: "新手教程", pages: pages, step: Binding(get: { guide.step }, set: { guide.step = $0 }), unit: "步") { i in
             let last = i == cards.count - 1
-            let next = Button(last ? "开始使用" : "下一步") {
-                if last { guide.finishTutorial() } else { withAnimation(motion(.snappy)) { guide.step = i + 1 } }
+            let go = { (k: Int) in withAnimation(motion(.snappy)) { guide.step = k } }
+            // 最后一张：从头再看、上一步、开始使用
+            CardButtons(lead: last ? ("从头再看", { go(0) }) : i == 0 ? ("跳过", { guide.finishTutorial() }) : nil,
+                        back: i > 0 ? ("上一步", { go(i - 1) }) : nil,
+                        next: last ? ("开始使用", { guide.finishTutorial() }) : ("下一步", { go(i + 1) }))
+        }
+    }
+}
+
+/// 卡片最下面的按钮：一行；放不下（字放大了）时不要「上一步」「上一张」（点上面的点、往右滑也能回去），再放不下就上下排
+private struct CardButtons: View {
+    typealias Item = (title: String, action: () -> Void)
+    var lead: Item?
+    var back: Item?
+    let next: Item
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                if let lead { plain(lead).ownWidth() }
+                if let back { plain(back).ownWidth() }
+                Spacer(minLength: 0)
+                main.ownWidth()
             }
-            .buttonStyle(.glassProminent)
-            let back = Button("上一步") { withAnimation(motion(.snappy)) { guide.step = i - 1 } }.buttonStyle(.glass)
-            // 最后一张：从头再看、上一步、开始使用；放不下（字放大了）时不要「上一步」（点上面的点、往右滑也能回去）
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
-                    if last {
-                        Button("从头再看") { withAnimation(motion(.snappy)) { guide.step = 0 } }.buttonStyle(.glass)
-                    } else if i == 0 {
-                        Button("跳过") { guide.finishTutorial() }.buttonStyle(.glass)
-                    }
-                    if i > 0 { back }
-                    Spacer(minLength: 0)
-                    next
-                }
-                HStack(spacing: 10) {
-                    if last {
-                        Button("从头再看") { withAnimation(motion(.snappy)) { guide.step = 0 } }.buttonStyle(.glass)
-                    } else if i == 0 {
-                        Button("跳过") { guide.finishTutorial() }.buttonStyle(.glass)
-                    } else {
-                        back
-                    }
-                    Spacer(minLength: 0)
-                    next
-                }
+            HStack(spacing: 10) {
+                if let first = lead ?? back { plain(first).ownWidth() }
+                Spacer(minLength: 0)
+                main.ownWidth()
+            }
+            VStack(spacing: 8) {
+                main
+                if let first = lead ?? back { plain(first) }
             }
         }
     }
+
+    private var main: some View { Button(next.title, action: next.action).buttonStyle(.glassProminent) }
+
+    private func plain(_ b: Item) -> some View { Button(b.title, action: b.action).buttonStyle(.glass) }
 }
 
 /// 更新了什么：一次更新一张（最新的在前），样子和新手教程一样
@@ -348,19 +358,10 @@ private struct WhatsNewSheet: View {
             }
             CardSheet(name: "更新说明", pages: pages, step: Binding(get: { guide.step }, set: { guide.step = $0 }), unit: "张") { i in
                 let last = i == notes.count - 1
-                HStack(spacing: 10) {
-                    if !last {
-                        Button("关闭") { guide.dismissSheet() }.buttonStyle(.glass)
-                    }
-                    if i > 0 {
-                        Button("上一张") { withAnimation(motion(.snappy)) { guide.step = i - 1 } }.buttonStyle(.glass)
-                    }
-                    Spacer(minLength: 0)
-                    Button(last ? "知道了" : "更早的版本") {
-                        if last { guide.dismissSheet() } else { withAnimation(motion(.snappy)) { guide.step = i + 1 } }
-                    }
-                    .buttonStyle(.glassProminent)
-                }
+                let go = { (k: Int) in withAnimation(motion(.snappy)) { guide.step = k } }
+                CardButtons(lead: last ? nil : ("关闭", { guide.dismissSheet() }),
+                            back: i > 0 ? ("上一张", { go(i - 1) }) : nil,
+                            next: last ? ("知道了", { guide.dismissSheet() }) : ("更早的版本", { go(i + 1) }))
             }
         }
     }
@@ -557,6 +558,7 @@ struct TipCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.motion) private var motion
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var size
     let id: ID
     var systemImage = "lightbulb"
     var title = "这一页怎么看"
@@ -569,13 +571,13 @@ struct TipCard: View {
                 Image(systemName: systemImage)
                     .font(.title3)
                     .foregroundStyle(.tint)
-                    .frame(width: 24)
+                    .frame(width: 24 * size.scale(.title3))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
                     // 手机窄：「知道了」放在标题那一行的右边，说明占满整个宽度（Mac 上是最右边一栏）
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    SideOrBelow(gap: 8, alignment: .firstTextBaseline) {
                         Text(title).font(.callout.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                        Spacer(minLength: 8)
+                    } right: {
                         Button("知道了") {
                             withAnimation(motion(.snappy)) { model.guide.dismiss(id) }
                         }

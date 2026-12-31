@@ -78,13 +78,13 @@ private struct BoardRow: View {
         let full = page.opened[e.n]
         let fetching = page.fetching.contains(e.n)
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(Texts.swarmBoardWho(e)).font(.subheadline.weight(.semibold)).lineLimit(1)
+            SideOrBelow(spacing: 6, gap: 6, below: 4) {
+                Text(Texts.swarmBoardWho(e)).font(.subheadline.weight(.semibold)).oneLine()
                 Tag(text: Texts.swarmBoardKind(e.kind))
                 if !e.to.isEmpty {
-                    Text("→ " + Texts.swarmBoardTo(e.to)).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    Text("→ " + Texts.swarmBoardTo(e.to)).font(.subheadline).foregroundStyle(.secondary).oneLine()
                 }
-                Spacer(minLength: 6)
+            } right: {
                 Text("#\(e.n) · " + UsageText.clock(e.at)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
             Text(e.text).font(.callout).textSelection(.enabled)
@@ -183,22 +183,27 @@ private struct RouteKindRows: View {
     @Environment(AppModel.self) private var model
     let page: SwarmRoutePage
     let kind: SwarmRouteKind
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         if page.editing == kind.kind {
             ForEach(Array(page.picked.enumerated()), id: \.element.id) { i, c in
-                HStack(spacing: 14) {
-                    Text("\(i + 1).").monospacedDigit().foregroundStyle(.secondary)
-                    Text(c.label).lineLimit(1)
-                    Spacer(minLength: 6)
-                    Button { page.move(c, by: -1) } label: { Image(systemName: "chevron.up") }
-                        .disabled(i == 0)
-                        .accessibilityLabel("往前挪")
-                    Button { page.move(c, by: 1) } label: { Image(systemName: "chevron.down") }
-                        .disabled(i + 1 == page.picked.count)
-                        .accessibilityLabel("往后挪")
-                    Button { page.remove(c) } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("去掉")
+                SideOrBelow(spacing: 14, gap: 6, below: 10) {
+                    HStack(spacing: 14) {
+                        Text("\(i + 1).").monospacedDigit().foregroundStyle(.secondary)
+                        Text(c.label).oneLine()
+                    }
+                } right: {
+                    HStack(spacing: 14) {
+                        Button { page.move(c, by: -1) } label: { Image(systemName: "chevron.up") }
+                            .disabled(i == 0)
+                            .accessibilityLabel("往前挪")
+                        Button { page.move(c, by: 1) } label: { Image(systemName: "chevron.down") }
+                            .disabled(i + 1 == page.picked.count)
+                            .accessibilityLabel("往后挪")
+                        Button { page.remove(c) } label: { Image(systemName: "xmark") }
+                            .accessibilityLabel("去掉")
+                    }
                 }
                 .buttonStyle(.borderless)
             }
@@ -215,7 +220,15 @@ private struct RouteKindRows: View {
                     }
                 }
             } label: {
-                Label("加一个模型", systemImage: "plus.circle")
+                if size.isAccessibilitySize {
+                    // 系统的 Label 在列表里这时绕着图标折行，菜单还照一行给它留地方，切掉半个字：自己排
+                    HStack(spacing: 8) {
+                        Image(systemName: "plus.circle").font(.body).cappedSize()
+                        Text("加一个模型").multilineTextAlignment(.leading)
+                    }
+                } else {
+                    Label("加一个模型", systemImage: "plus.circle")
+                }
             }
             .disabled(!page.canAdd || page.saving)
             HStack {
@@ -228,12 +241,22 @@ private struct RouteKindRows: View {
                     .disabled(!page.changed || page.saving)
             }
         } else {
-            HStack(spacing: 12) {
-                Text(Texts.swarmRouteModels(kind.models)).foregroundStyle(kind.models.isEmpty ? .secondary : .primary)
-                Spacer(minLength: 6)
-                Button("改…") { page.edit(kind) }
-                    .buttonStyle(.borderless)
-                    .disabled(page.editing != nil || page.saving)
+            let models = Text(Texts.swarmRouteModels(kind.models)).foregroundStyle(kind.models.isEmpty ? .secondary : .primary)
+            let edit = Button("改…") { page.edit(kind) }
+                .buttonStyle(.borderless)
+                .disabled(page.editing != nil || page.saving)
+            // 字大到一行只有几个字时，按钮写在下面（「Antigravity」不从中间断开）
+            if size.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    models
+                    edit
+                }
+            } else {
+                HStack(spacing: 12) {
+                    models
+                    Spacer(minLength: 6)
+                    edit
+                }
             }
         }
     }

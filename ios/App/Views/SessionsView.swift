@@ -39,7 +39,7 @@ struct SessionsView: View {
                         }
                     } header: {
                         HStack(spacing: 8) {
-                            Image(systemName: "person.2").foregroundStyle(.secondary).accessibilityHidden(true)
+                            HeadIcon(systemName: "person.2")
                             Text(Texts.shareGroup).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).textCase(nil)
                         }
                     }
@@ -134,10 +134,10 @@ private struct MachineSection: View {
                     if l.status?.remoteOn == false, model.manageable(peer) {
                         let blocked = model.manageBlocked(peer)
                         Button { model.manage(.remote(on: true), on: peer) } label: {
-                            HStack(spacing: 12) {
+                            RowWithNote {
                                 Label(model.managingOp(on: peer) == .remote(on: true) ? "正在打开远程会话…" : "打开远程会话", systemImage: "play.circle")
-                                Spacer(minLength: 6)
-                                if let blocked, model.managingOp(on: peer) == nil { Text(blocked).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                            } note: {
+                                if let blocked, model.managingOp(on: peer) == nil { Text(blocked).font(.caption).foregroundStyle(.secondary).oneLine() }
                             }
                         }
                         .disabled(blocked != nil)
@@ -149,14 +149,12 @@ private struct MachineSection: View {
             }
         } header: {
             HStack(spacing: 8) {
-                Image(systemName: "desktopcomputer").foregroundStyle(.secondary).accessibilityHidden(true)
-                Text(peer.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).textCase(nil).lineLimit(1)
-                if let team = peer.team { TeamTag(name: team, tier: model.teamTier(team, on: peer)).textCase(nil) }
                 // 那台电脑只让这台手机看、不让操作（Mac App「远程会话」页的「它接入这台 Mac 时」选了「只看」）
-                if listing?.status?.allow == "view" { Tag(text: "只看", systemImage: "eye").textCase(nil) }
+                MachineHeader(peer: peer, viewOnly: listing?.status?.allow == "view").layoutPriority(1)
                 Spacer(minLength: 6)
-                if model.manageable(peer) { MachineMenu(peer: peer).textCase(nil) }
+                if model.manageable(peer) { MachineMenu(peer: peer) }
             }
+            .textCase(nil)
         }
     }
 
@@ -178,6 +176,29 @@ private struct MachineSection: View {
     }
 }
 
+/// 一行里左边要做什么（图标和字）、右边为什么现在点不了。字大到一行只有几个字时写到下面。不用 SideOrBelow：列表里的 Label 这时字绕着图标排，
+/// 「新建会话」折成了两行，ViewThatFits 还当一行放得下，所以照字号换
+private struct RowWithNote<Name: View, Note: View>: View {
+    @Environment(\.dynamicTypeSize) private var size
+    @ViewBuilder let name: Name
+    @ViewBuilder let note: Note
+
+    var body: some View {
+        if size.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 4) {
+                name
+                note
+            }
+        } else {
+            HStack(spacing: 12) {
+                name
+                Spacer(minLength: 6)
+                note
+            }
+        }
+    }
+}
+
 /// 「新建会话」：那台电脑让这台手机远程启动会话时才有（它的启动器在服务器上登记着），点了弹出挑模板的那一页。启动器不在线、
 /// 电脑上还没有模板时点不了（和 Mac App 一样）。弹出的那一页从这一行放大出来（SheetSource）
 private struct LaunchRow: View {
@@ -192,10 +213,10 @@ private struct LaunchRow: View {
             model.sheetSource = .launch(peer.pid)
             model.launchFor = LaunchTarget(peer: peer)
         } label: {
-            HStack(spacing: 12) {
+            RowWithNote {
                 Label("新建会话", systemImage: "plus.circle")
                     .foregroundStyle(usable ? Color.accentColor : Color.secondary)
-                Spacer(minLength: 6)
+            } note: {
                 if !launcher.usable {
                     Text(launcher.busy ? "无响应" : "离线").font(.caption).foregroundStyle(.secondary)
                 } else if launcher.info.templates.isEmpty {
@@ -217,6 +238,7 @@ private struct LaunchRow: View {
 struct SessionRow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.editMode) private var editMode
+    @Environment(\.dynamicTypeSize) private var size
     let peer: Peer
     let session: RemoteSession
     let now: Double
@@ -235,19 +257,21 @@ struct SessionRow: View {
         // 这个会话在 App 里开着、还接着的终端（iPad 分栏里显示着的；iPhone 上看得到列表时一个都没接着）：点一下换过去，不再接一次
         let open = model.openTerminal(for: session.sid, on: peer.pid).flatMap { $0.isClosed ? nil : $0 }
         let ending = model.endingSessions.contains(session.sid)
+        // 字大到一行只有几个字时，「离线」「正在结束…」写到下面：在右边要占去一小半宽；空的地方也收窄，协作的队员那一行里「Antigravity」不从中间断开
+        let below = size.isAccessibilitySize
         Button {
             // 排序的时候点了不接入（拖的是右边的把手）
             guard !editing else { return }
             model.attach(session, on: peer, readOnly: open?.readOnly ?? false)
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: below ? 6 : 12) {
                 StatusDot(kind: session.attachable ? .on : session.busy ? .busy : .off)
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(Texts.sessionName(session)).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
+                    TagLine {
+                        Text(Texts.sessionName(session)).font(.body.weight(.medium)).foregroundStyle(.primary).oneLine()
                         // 起了别名的：后面再写是哪个程序、哪个账号（和 Mac App 一样）
                         if let aside = Texts.sessionAside(session) {
-                            Text(aside).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                            Text(aside).font(.subheadline).foregroundStyle(.secondary).oneLine()
                         }
                         if session.info.viewOnly { Tag(text: "只看", systemImage: "eye") }
                         if open != nil { Tag(text: "已接入", color: .green) }
@@ -255,7 +279,7 @@ struct SessionRow: View {
                     if let tag = session.info.swarm { SwarmLine(tag: tag, turn: session.info.turn, note: swarmNote) }
                     // 内容简介（会话的标题，Mac App 的 RemoteSessionLine 一样放在名字下面）：有才有
                     if let topic = Texts.nonEmpty(session.info.topic) {
-                        Text(topic).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
+                        Text(topic).font(.subheadline).foregroundStyle(.primary).oneLine()
                     }
                     // 并行评审有意见等着定交不交（Codex、Antigravity 的会话，能操作的配对才有：会话的说明里的 review；Mac App 会话那一行底下的那一排）：
                     // 接进去在终端上面定
@@ -263,7 +287,7 @@ struct SessionRow: View {
                     if let r = session.info.review, r.pending {
                         HStack(spacing: 5) {
                             Image(systemName: "text.bubble").imageScale(.small).accessibilityHidden(true)
-                            Text(Texts.reviewWaiting(r.n, to: r.to)).lineLimit(1)
+                            Text(Texts.reviewWaiting(r.n, to: r.to)).oneLine()
                         }
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -272,29 +296,26 @@ struct SessionRow: View {
                     if session.info.shared > 0 {
                         HStack(spacing: 5) {
                             Image(systemName: "person.2").imageScale(.small).accessibilityHidden(true)
-                            Text(Texts.shareRow(session.info.shared)).lineLimit(1)
+                            Text(Texts.shareRow(session.info.shared)).oneLine()
                         }
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     }
                     if !detail.isEmpty {
-                        Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).monospacedDigit()
+                        Text(detail).font(.caption).foregroundStyle(.secondary).oneLine(4).truncationMode(.middle).monospacedDigit()
                     }
+                    if below, ending || !session.attachable { HStack(spacing: 6) { state(ending: ending) } }
                 }
-                Spacer(minLength: 6)
-                if ending {
-                    ProgressView().controlSize(.small)
-                    Text("正在结束…").font(.caption).foregroundStyle(.secondary)
-                } else if !session.attachable {
-                    // Mac App 的 remoteStateNote：宿主没有回应（被挂起了、睡着了）是「无响应」
-                    Text(session.busy ? "无响应" : "离线").font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: below ? 0 : 6)
+                if ending || !session.attachable {
+                    if !below { state(ending: ending) }
                 } else if !editing {
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).cappedSize()
                 }
             }
-            .padding(.leading, nested ? 18 : 0)
+            .padding(.leading, nested ? below ? 8 : 18 : 0)
             .overlay(alignment: .leading) {
-                if nested { Rectangle().fill(.quaternary).frame(width: 1).padding(.leading, 5).accessibilityHidden(true) }
+                if nested { Rectangle().fill(.quaternary).frame(width: 1).padding(.leading, below ? 1 : 5).accessibilityHidden(true) }
             }
             .contentShape(Rectangle())
         }
@@ -373,6 +394,13 @@ struct SessionRow: View {
         .accessibilityHint(hint(open: open != nil))
     }
 
+    /// 正在结束、接不进去的说一声（Mac App 的 remoteStateNote：宿主没有回应（被挂起了、睡着了）是「无响应」）
+    @ViewBuilder
+    private func state(ending: Bool) -> some View {
+        if ending { ProgressView().controlSize(.small) }
+        Text(ending ? "正在结束…" : session.busy ? "无响应" : "离线").font(.caption).foregroundStyle(.secondary)
+    }
+
     private func hint(open: Bool) -> String {
         let board = model.canOpenBoard(session, on: peer) ? "。长按或右滑可以看这次协作的看板" : ""
         return what(open: open) + board
@@ -401,14 +429,14 @@ private struct SwarmLine: View {
     let note: String?
 
     var body: some View {
-        HStack(spacing: 6) {
+        TagLine {
             if tag.worker {
                 Tag(text: "队员 \(tag.name)")
                 Tag(text: Texts.swarmTurn(turn), color: Self.color(turn))
             } else {
                 Tag(text: "领队", systemImage: "person.3")
             }
-            if let note { Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            if let note { Text(note).font(.caption).foregroundStyle(.secondary).oneLine() }
         }
     }
 

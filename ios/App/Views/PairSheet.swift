@@ -98,14 +98,31 @@ private struct ChooseView: View {
     }
 }
 
+/// 页面中间的那一块（确认、正在配、配好了、没配成；Android 的同名一个）：平常在正中间；系统的字号调大以后一屏放不下时能滚，不然字只能省略
+private struct Centered<Content: View>: View {
+    var spacing: CGFloat = 18
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        GeometryReader { g in
+            ScrollView {
+                VStack(spacing: spacing) { content }
+                    .padding(24)
+                    .pageColumn()
+                    .frame(minHeight: g.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+}
+
 /// 经链接打开的：和谁配（谁共享的）、经哪台服务器，确认了再配、再打开
 private struct ConfirmView: View {
     @Environment(AppModel.self) private var model
     let invite: PairInvite
 
     var body: some View {
-        VStack(spacing: 22) {
-            Spacer()
+        Centered(spacing: 22) {
             Image(systemName: invite.share ? "eye" : "desktopcomputer").font(.system(size: 44)).foregroundStyle(.secondary)
             VStack(spacing: 8) {
                 Text(invite.share ? Texts.openShareAsk(invite.machine) : "和「\(Texts.nonEmpty(invite.machine) ?? "这台电脑")」配对？")
@@ -122,10 +139,7 @@ private struct ConfirmView: View {
             }
             .glassButton(prominent: true)
             .controlSize(.large)
-            Spacer()
         }
-        .padding(24)
-        .pageColumn()
     }
 
     private var serverLine: String {
@@ -138,16 +152,13 @@ private struct WorkingView: View {
     let step: PairStep
 
     var body: some View {
-        VStack(spacing: 18) {
-            Spacer()
+        Centered {
             ProgressView().controlSize(.large)
-            Text(text).font(.headline)
+            Text(text).font(.headline).multilineTextAlignment(.center)
             Text(invite.share ? Texts.openShareFrom(invite) : "和「\(Texts.nonEmpty(invite.machine) ?? "电脑")」配对，经 \(invite.server.host) 中转")
                 .font(.callout).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            Spacer()
         }
-        .padding(24)
     }
 
     private var text: String {
@@ -164,8 +175,7 @@ private struct DoneView: View {
     let peer: Peer
 
     var body: some View {
-        VStack(spacing: 18) {
-            Spacer()
+        Centered {
             Image(systemName: "checkmark.circle.fill").font(.system(size: 52)).foregroundStyle(.green)
             Text(peer.share == nil ? "已与「\(peer.name)」配对" : Texts.openShareDone(peer))
                 .font(.title3.weight(.semibold)).multilineTextAlignment(.center)
@@ -179,10 +189,7 @@ private struct DoneView: View {
             }
             .glassButton(prominent: true)
             .controlSize(.large)
-            Spacer()
         }
-        .padding(24)
-        .pageColumn()
     }
 }
 
@@ -192,10 +199,9 @@ private struct FailedView: View {
     let message: String
 
     var body: some View {
-        VStack(spacing: 18) {
-            Spacer()
+        Centered {
             Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 44)).foregroundStyle(.orange)
-            Text(invite?.share == true ? Texts.openShareFailed : "配对失败").font(.title3.weight(.semibold))
+            Text(invite?.share == true ? Texts.openShareFailed : "配对失败").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
             Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             Button {
@@ -205,10 +211,7 @@ private struct FailedView: View {
             }
             .glassButton(prominent: true)
             .controlSize(.large)
-            Spacer()
         }
-        .padding(24)
-        .pageColumn()
     }
 }
 

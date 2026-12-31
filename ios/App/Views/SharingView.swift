@@ -107,7 +107,7 @@ private struct TeamIdentity: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(Texts.nonEmpty(group.name) ?? "Team").font(.title3.weight(.semibold)).lineLimit(2)
-                HStack(spacing: 5) {
+                TagLine(spacing: 5) {
                     if let plan {
                         Text(plan.expired ? "\(plan.label) 到期了" : plan.label).fontWeight(.medium)
                             .foregroundStyle(plan.expired ? Color.orange : Color.primary)
@@ -119,7 +119,7 @@ private struct TeamIdentity: View {
                 }
                 .font(.subheadline)
                 if !group.host.isEmpty {
-                    Text(group.host).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    Text(group.host).font(.caption.monospaced()).foregroundStyle(.secondary).oneLine().truncationMode(.middle)
                         .accessibilityLabel("服务器 " + group.host)
                 }
             }
@@ -162,9 +162,11 @@ private struct MachineInTeam: View {
     var body: some View {
         let t = machine.team
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "desktopcomputer").foregroundStyle(.secondary).accessibilityHidden(true)
-                Text(machine.peer.name).font(.body.weight(.medium)).lineLimit(1)
+            TagLine(spacing: 8) {
+                HStack(spacing: 8) {
+                    HeadIcon(systemName: "desktopcomputer")
+                    Text(machine.peer.name).font(.body.weight(.medium)).oneLine()
+                }
                 if let role = Texts.teamRole(t) { Tag(text: role) }
             }
             .accessibilityElement(children: .combine)
@@ -216,6 +218,7 @@ private struct MachineBrowsers: View {
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.tertiary)
+                        .cappedSize()
                 }
                 .padding(.vertical, 6)
                 .contentShape(Rectangle())
@@ -236,7 +239,7 @@ struct InfoLine: View {
         Label {
             Text(text).foregroundStyle(tint == .orange ? Color.orange : Color.secondary).fixedSize(horizontal: false, vertical: true)
         } icon: {
-            Image(systemName: systemImage).foregroundStyle(tint ?? .secondary)
+            Image(systemName: systemImage).foregroundStyle(tint ?? .secondary).cappedSize()
         }
         .font(.callout)
     }

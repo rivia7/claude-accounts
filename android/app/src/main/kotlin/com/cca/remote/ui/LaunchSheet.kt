@@ -330,19 +330,19 @@ private fun TemplateRow(t: LaunchTemplate, account: AccountStatus?, withAccount:
     ) {
         if (account != null) AccountAvatar(account, 30.dp) else GrayMark(Glyph.Terminal)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(Texts.nonEmpty(t.name) ?: tool, style = Type.body.copy(fontWeight = FontWeight.Medium), color = palette.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(tool, style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Texts.nonEmpty(t.dir)?.let { Text(it, style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) }
+            Text(Texts.nonEmpty(t.name) ?: tool, style = Type.body.copy(fontWeight = FontWeight.Medium), color = palette.primary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis)
+            Text(tool, style = Type.caption, color = palette.secondary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis)
+            Texts.nonEmpty(t.dir)?.let { Text(it, style = Type.caption, color = palette.secondary, maxLines = oneLine(), overflow = middleCut()) }
             Texts.nonEmpty(t.args)?.let {
-                Text(it, style = Type.caption2.copy(fontFamily = FontFamily.Monospace), color = palette.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(it, style = Type.caption2.copy(fontFamily = FontFamily.Monospace), color = palette.secondary, maxLines = twoLines(), overflow = TextOverflow.Ellipsis)
             }
             // 另外设的模型、思考强度、快速模式
-            Texts.nonEmpty(Texts.templateKnobs(t))?.let { Text(it, style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            Texts.nonEmpty(Texts.templateKnobs(t))?.let { Text(it, style = Type.caption, color = palette.secondary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis) }
             // 带着「协作」的：起的会话当领队，队员用那台电脑上圈的账号（这里挑不了，领队自己点名）
             t.swarm?.let { sw ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     GlyphIcon(Glyph.People, tint = palette.secondary, size = 12.dp)
-                    Text(Texts.templateSwarm(sw), style = Type.caption, color = palette.secondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Text(Texts.templateSwarm(sw), style = Type.caption, color = palette.secondary, maxLines = lines(3, 8), overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -363,14 +363,14 @@ private fun PickRow(a: LaunchAccount, status: AccountStatus?, picked: Boolean, n
     ) {
         if (status != null) AccountAvatar(status, 30.dp) else GrayMark(Glyph.PersonFill)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            TagLine { name ->
                 Text(
                     Texts.nonEmpty(a.name) ?: "账号",
                     style = Type.body.copy(fontWeight = FontWeight.Medium),
                     color = palette.primary,
-                    maxLines = 1,
+                    maxLines = oneLine(),
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = name,
                 )
                 if (status != null && status.plan.isNotEmpty()) PlanBadge(status.plan, status.tier)
             }
@@ -405,7 +405,7 @@ internal fun MoodLine(m: AccountMood, prefix: String?, now: Double) {
         }
         withStyle(SpanStyle(color = p.secondary)) { append(moodLineText(m, now)) }
     }
-    Text(text, style = Type.caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    Text(text, style = Type.caption, maxLines = twoLines(), overflow = TextOverflow.Ellipsis)
 }
 
 internal fun moodLineText(m: AccountMood, now: Double): String {

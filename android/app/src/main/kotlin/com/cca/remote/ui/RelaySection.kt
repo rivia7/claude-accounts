@@ -34,7 +34,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
@@ -45,7 +44,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.ManageOp
@@ -87,8 +85,9 @@ private fun RelayRows(model: AppModel, state: AppState, peer: Peer, relay: HostR
     // 优选 IP 是多久以前定的（iPhone 每分钟一次）
     val now by rememberNow(state.status(peer))
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(Texts.relayPlace(relay.place), style = Type.footnote.copy(fontWeight = FontWeight.SemiBold), color = p.secondary, modifier = Modifier.weight(1f))
+        SideOrBelow(left = { name ->
+            Text(Texts.relayPlace(relay.place), style = Type.footnote.copy(fontWeight = FontWeight.SemiBold), color = p.secondary, modifier = name)
+        }) {
             if (manage && !relay.allAway) {
                 ManageAction("测延迟", "测试中…", Glyph.Refresh, busy = running == ManageOp.RelayTest(relay.place), blocked = blocked, hint = Texts.relayTestHelp) {
                     model.manage(ManageOp.RelayTest(relay.place), peer)
@@ -97,9 +96,11 @@ private fun RelayRows(model: AppModel, state: AppState, peer: Peer, relay: HostR
         }
         if (!relay.allAway) {
             // 一行放不下（节点的名字长、字号大）时选单在下面
-            SideOrBelow(
-                label = { Text(Texts.relayLabel(relay), style = Type.callout, color = p.primary) },
-                choice = { RelayChoice(model, peer, relay, manage, blocked, running) },
+            BelowIfTight(
+                spacing = 10.dp,
+                below = 8.dp,
+                left = { Text(Texts.relayLabel(relay), style = Type.callout, color = p.primary) },
+                right = { RelayChoice(model, peer, relay, manage, blocked, running) },
             )
         }
         if (relay.awayCount > 0) {
@@ -283,40 +284,4 @@ private fun RelayIPsDialog(h: HostRelay.Hop, draft: String, onDraft: (String) ->
         confirmButton = { TextButton(onClick = onSave) { Text("保存") } },
         dismissButton = { TextButton(onClick = onCancel) { Text("取消") } },
     )
-}
-
-/**
- * 说明和选单（iPhone 的 ViewThatFits）：一行放得下时说明在左、选单在右，放不下时说明占满一行（可以折行）、选单在下面。
- * 和 FirstThatFits 不同，两样都只组合一份（选单正在换时转圈）
- */
-@Composable
-private fun SideOrBelow(label: @Composable () -> Unit, choice: @Composable () -> Unit) {
-    Layout(
-        content = {
-            Box { label() }
-            Box { choice() }
-        },
-        modifier = Modifier.fillMaxWidth(),
-    ) { ms, c ->
-        val gap = 10.dp.roundToPx()
-        val loose = c.copy(minWidth = 0, minHeight = 0)
-        val pick = ms[1].measure(loose)
-        val width = if (c.hasBoundedWidth) c.maxWidth else ms[0].maxIntrinsicWidth(c.maxHeight) + gap + pick.width
-        val side = ms[0].maxIntrinsicWidth(c.maxHeight) + gap + pick.width <= width
-        if (side) {
-            val text = ms[0].measure(Constraints(maxWidth = maxOf(width - gap - pick.width, 0)))
-            val h = maxOf(text.height, pick.height)
-            layout(width, h) {
-                text.place(0, (h - text.height) / 2)
-                pick.place(width - pick.width, (h - pick.height) / 2)
-            }
-        } else {
-            val text = ms[0].measure(loose)
-            val v = 8.dp.roundToPx()
-            layout(width, text.height + v + pick.height) {
-                text.place(0, 0)
-                pick.place(0, text.height + v)
-            }
-        }
-    }
 }

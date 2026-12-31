@@ -129,14 +129,14 @@ private fun TeamIdentity(g: TeamGroup) {
         if (plan != null) TierSeal(plan.liveTier, 40.dp)
         else Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { GlyphIcon(Glyph.People, tint = p.secondary, size = 26.dp) }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(Texts.nonEmpty(g.name) ?: "Team", style = Type.title3, color = p.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(Texts.nonEmpty(g.name) ?: "Team", style = Type.title3, color = p.primary, maxLines = twoLines(), overflow = TextOverflow.Ellipsis)
+            TagLine(spacing = 5.dp) {
                 if (plan != null) {
                     Text(
                         if (plan.expired) plan.label + " 到期了" else plan.label,
                         style = Type.subheadline.copy(fontWeight = FontWeight.Medium),
                         color = if (plan.expired) p.orange else p.primary,
-                        maxLines = 1,
+                        maxLines = oneLine(),
                         modifier = Modifier.semantics { contentDescription = Texts.browserPlanName(plan.label) + (if (plan.expired) "，到期了" else "") },
                     )
                     Text("·", style = Type.subheadline, color = p.secondary, modifier = Modifier.clearAndSetSemantics {})
@@ -145,7 +145,7 @@ private fun TeamIdentity(g: TeamGroup) {
                     Texts.teamStanding(owner = g.machines.any { it.team.isOwner }, admin = g.machines.any { it.team.isAdmin }),
                     style = Type.subheadline,
                     color = p.secondary,
-                    maxLines = 1,
+                    maxLines = oneLine(),
                 )
             }
             if (g.host.isNotEmpty()) {
@@ -153,8 +153,8 @@ private fun TeamIdentity(g: TeamGroup) {
                     g.host,
                     style = Type.caption.copy(fontFamily = FontFamily.Monospace),
                     color = p.secondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.MiddleEllipsis,
+                    maxLines = oneLine(),
+                    overflow = middleCut(),
                     modifier = Modifier.semantics { contentDescription = "服务器 " + g.host },
                 )
             }
@@ -191,9 +191,11 @@ private fun MachineInTeam(model: AppModel, state: AppState, m: TeamMachine, expl
     val p = palette
     val t = m.team
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GlyphIcon(Glyph.Computer, tint = p.secondary, size = 18.dp)
-            Text(m.peer.name, style = Type.body, fontWeight = FontWeight.Medium, color = p.primary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        TagLine(Modifier.semantics(mergeDescendants = true) {}, spacing = 8.dp) { name ->
+            Row(name, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlyphIcon(Glyph.Computer, tint = p.secondary, size = 18.dp)
+                Text(m.peer.name, style = Type.body, fontWeight = FontWeight.Medium, color = p.primary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis)
+            }
             Texts.teamRole(t)?.let { Tag(it) }
         }
         InfoLine(Texts.teamState(t), MachineInTeam.glyph(t.state), MachineInTeam.tint(t.state, p))

@@ -128,31 +128,46 @@ private fun Actions(model: AppModel, state: AppState, peer: Peer, accounts: List
     val mine = accounts.filter { it.browser?.backsUp == true }
     val synced = accounts.filter { it.browser?.sync != null }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (mine.isNotEmpty()) {
-                val saving = running is ManageOp.BrowserBackupAll
-                val cloud = mine.any { it.browser?.sync?.on == true }
-                BigButton(
-                    if (saving) Texts.browserBackingUp else Texts.browsersSave(false),
-                    onClick = { model.manage(ManageOp.BrowserBackupAll, peer) },
-                    modifier = Modifier.weight(1f).semantics { stateDescription = blocked ?: Texts.browsersBackupHint(cloud) },
-                    glyph = Glyph.Server,
-                    enabled = blocked == null && mine.any { it.browser?.used == true },
-                    busy = saving,
-                    prominent = synced.isEmpty(),
-                )
+        val backup: @Composable (Modifier) -> Unit = { m ->
+            val saving = running is ManageOp.BrowserBackupAll
+            val cloud = mine.any { it.browser?.sync?.on == true }
+            BigButton(
+                if (saving) Texts.browserBackingUp else Texts.browsersSave(false),
+                onClick = { model.manage(ManageOp.BrowserBackupAll, peer) },
+                modifier = m.semantics { stateDescription = blocked ?: Texts.browsersBackupHint(cloud) },
+                glyph = Glyph.Server,
+                enabled = blocked == null && mine.any { it.browser?.used == true },
+                busy = saving,
+                prominent = synced.isEmpty(),
+            )
+        }
+        val sync: @Composable (Modifier) -> Unit = { m ->
+            val syncing = running == ManageOp.BrowserSyncNow(null)
+            BigButton(
+                if (syncing) Texts.browserSyncingAll else Texts.browsersSyncNow,
+                onClick = { model.manage(ManageOp.BrowserSyncNow(null), peer) },
+                modifier = m.semantics { stateDescription = blocked ?: Texts.browsersSyncNowHint },
+                glyph = Glyph.CloudSync,
+                enabled = blocked == null && synced.any { state.browserSyncOn(peer, it) == true },
+                busy = syncing,
+            )
+        }
+        val side: @Composable () -> Unit = {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (mine.isNotEmpty()) backup(Modifier.weight(1f))
+                if (synced.isNotEmpty()) sync(Modifier.weight(1f))
             }
-            if (synced.isNotEmpty()) {
-                val syncing = running == ManageOp.BrowserSyncNow(null)
-                BigButton(
-                    if (syncing) Texts.browserSyncingAll else Texts.browsersSyncNow,
-                    onClick = { model.manage(ManageOp.BrowserSyncNow(null), peer) },
-                    modifier = Modifier.weight(1f).semantics { stateDescription = blocked ?: Texts.browsersSyncNowHint },
-                    glyph = Glyph.CloudSync,
-                    enabled = blocked == null && synced.any { state.browserSyncOn(peer, it) == true },
-                    busy = syncing,
-                )
-            }
+        }
+        if (bigText()) {
+            // 字调大以后，半行放不下一个按钮时上下排
+            FirstThatFits(Modifier.fillMaxWidth(), side, {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (mine.isNotEmpty()) backup(Modifier)
+                    if (synced.isNotEmpty()) sync(Modifier)
+                }
+            })
+        } else {
+            side()
         }
         if (running == null && blocked != null) Text(blocked, style = Type.caption, color = palette.secondary)
     }
@@ -171,8 +186,9 @@ private fun SyncCard(model: AppModel, state: AppState, peer: Peer, accounts: Lis
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { SyncTitle(false) }
         } else {
             BrowserSwitch(all, state.manageBlocked(peer), "请电脑把能存到云端的账号一起打开或关掉", Modifier.fillMaxWidth(), { model.manage(ManageOp.BrowserSync(null, !all), peer) }) {
-                SyncTitle((state.managingOp(peer) as? ManageOp.BrowserSync)?.let { it.account == null } == true)
-                Spacer(Modifier.weight(1f))
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SyncTitle((state.managingOp(peer) as? ManageOp.BrowserSync)?.let { it.account == null } == true)
+                }
             }
         }
         Text(Texts.browsersSyncAbout(on, accounts.size), style = Type.caption, color = palette.secondary)
@@ -180,9 +196,9 @@ private fun SyncCard(model: AppModel, state: AppState, peer: Peer, accounts: Lis
 }
 
 @Composable
-private fun SyncTitle(pending: Boolean) {
+private fun RowScope.SyncTitle(pending: Boolean) {
     GlyphIcon(Glyph.Cloud, tint = palette.secondary, size = 18.dp)
-    Text(Texts.browserSyncTitle, style = Type.callout, color = palette.primary)
+    Text(Texts.browserSyncTitle, style = Type.callout, color = palette.primary, modifier = Modifier.weight(1f, fill = false))
     if (pending) Spinner(14.dp)
 }
 
@@ -222,6 +238,11 @@ private fun BrowserRow(model: AppModel, state: AppState, peer: Peer, a: AccountS
     val sync = state.browserSyncOn(peer, a)
     // 还没准备好、也没打开过的：说差哪一步，不说网站看到的是什么样的电脑
     val waiting = if (b.id == null) b.need else null
+    val menu: @Composable () -> Unit = {
+        BrowserMenu(model, state, peer, a, b, now, blocked, AccountDetail.browserWorking(state.managingOp(peer), a.id), inPage = true)
+    }
+    // 字大到一行只有几个字时，「更多」也放到下面
+    val below = fewWords()
     Column(Modifier.fillMaxWidth().padding(horizontal = Browsers.inset, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -234,15 +255,15 @@ private fun BrowserRow(model: AppModel, state: AppState, peer: Peer, a: AccountS
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         Texts.nonEmpty(a.name) ?: "账号", style = Type.body.copy(fontWeight = FontWeight.Medium), color = p.primary,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        maxLines = oneLine(), overflow = TextOverflow.Ellipsis,
                     )
                     Text(waiting?.let { Texts.browserNeed(it) } ?: Texts.browserComputer(b), style = Type.callout, color = p.primary)
                     if (waiting == null) Text(Texts.browsersNote(b, a.team, now), style = Type.caption, color = p.secondary)
                 }
             }
-            BrowserMenu(model, state, peer, a, b, now, blocked, AccountDetail.browserWorking(state.managingOp(peer), a.id), inPage = true)
+            if (!below) menu()
         }
-        if (picks || sync != null) {
+        if (picks || sync != null || below) {
             val pick: @Composable () -> Unit = {
                 ManageAction(Texts.browserPick, Texts.browserSwitching, Glyph.Computer, busy = false, blocked = blocked, hint = "给这个账号的浏览器选一款 Mac 和一版 macOS") {
                     model.openBrowserPick(BrowserPickTarget(peer, a.id))
@@ -255,18 +276,20 @@ private fun BrowserRow(model: AppModel, state: AppState, peer: Peer, a: AccountS
             }
             // 字放大了一行放不下时上下两行
             FirstThatFits(
-                Modifier.fillMaxWidth().padding(start = Browsers.lead),
+                Modifier.fillMaxWidth().padding(start = if (below) 0.dp else Browsers.lead),
                 {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (picks) pick()
                         Spacer(Modifier.weight(1f))
                         sync?.let { toggle(it) }
+                        if (below) menu()
                     }
                 },
                 {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (picks) pick()
                         sync?.let { toggle(it) }
+                        if (below) menu()
                     }
                 },
             )

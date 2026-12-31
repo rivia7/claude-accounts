@@ -322,6 +322,9 @@ object GlanceText {
         if (!paired) "打开 cca 和电脑配对后，这里显示各个账号的额度。" else "配对的电脑上没有 " + Texts.toolName(tool) + " 的账号。"
 
     const val USE_FIRST = "建议先用"
+
+    /** 额度用完的短的一句：地方小、写不下总览卡片上的那句话时（iPhone 的 GlanceView.brief） */
+    const val USED_UP = "额度用完"
 }
 
 /** 小组件的样子用的一份（加小组件时的预览）：几个说明用的账号，不是谁的真账号（iPhone 的 GlanceSample） */

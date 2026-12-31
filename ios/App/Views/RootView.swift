@@ -242,6 +242,7 @@ private struct TerminalDestination: ViewModifier {
 struct WelcomeView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.sheetZoom) private var zoom
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         ScrollView {
@@ -301,7 +302,7 @@ struct WelcomeView: View {
 
     private func step(_ n: Int, _ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text("\(n)").font(.callout.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary).frame(width: 16)
+            Text("\(n)").font(.callout.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary).frame(width: 16 * size.scale(.callout))
             Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
         }
     }

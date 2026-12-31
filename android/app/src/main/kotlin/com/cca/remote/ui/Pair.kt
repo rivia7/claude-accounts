@@ -243,7 +243,7 @@ private fun Working(invite: PairInvite, step: PairStep) {
             PairStep.Asking -> "正在连接服务器…"
             PairStep.Confirming -> if (invite.share) "等待对方的电脑确认…" else "等待电脑确认…"
         }
-        Text(text, style = Type.headline, color = palette.primary)
+        Text(text, style = Type.headline, color = palette.primary, textAlign = TextAlign.Center)
         Text(
             if (invite.share) Texts.openShareFrom(invite) else "和「" + (Texts.nonEmpty(invite.machine) ?: "电脑") + "」配对，经 " + invite.server.host + " 中转",
             style = Type.callout,
@@ -278,7 +278,7 @@ private fun Done(model: AppModel, peer: Peer) {
 private fun Failed(model: AppModel, message: String, sharing: Boolean) {
     Centered {
         GlyphIcon(Glyph.WarningFill, tint = palette.orange, size = 48.dp)
-        Text(if (sharing) Texts.openShareFailed else "配对失败", style = Type.title3, color = palette.primary)
+        Text(if (sharing) Texts.openShareFailed else "配对失败", style = Type.title3, color = palette.primary, textAlign = TextAlign.Center)
         Text(message, style = Type.callout, color = palette.secondary, textAlign = TextAlign.Center)
         BigButton("重新扫码", onClick = { model.startPairing() })
     }

@@ -186,6 +186,7 @@ struct CostSessionsEntry: View {
 /// cca 没有，写用过的账号），下面一行小字是哪台电脑（几台电脑时）、用过的账号、目录（是哪个工具看组的标题），评审过的再有一个小标记；右边是金额，
 /// 下面是最后使用的时间。点了展开 / 收起细节：时间、请求、token、模型、评审和几句说明，能续接的有「续接」（那台电脑还没让这台手机续接的说怎么打开）
 private struct CostSessionRow: View {
+    @Environment(\.dynamicTypeSize) private var size
     let item: CostSessionItem
     /// 那台电脑（让不让续接看它）
     let host: HostStatus?
@@ -203,39 +204,34 @@ private struct CostSessionRow: View {
         let title = Texts.costSessionTitle(item)
         VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
-                HStack(alignment: .center, spacing: 10) {
-                    avatar
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(title)
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(title == Texts.sessionUntitled ? .secondary : .primary)
-                            .lineLimit(2)
-                        let line = Texts.costSessionLine(item, machines: machines)
-                        if !line.isEmpty {
-                            Text(line)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                                .truncationMode(.middle)
+                // 字调大以后，金额和时间写到标题下面
+                RoomFor(fixed: 82, text: 190) { tall in
+                    HStack(alignment: size.isAccessibilitySize ? .top : .center, spacing: 10) {
+                        avatar
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(title)
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(title == Texts.sessionUntitled ? .secondary : .primary)
+                                .twoLines()
+                            let line = Texts.costSessionLine(item, machines: machines, huge: size >= .accessibility3)
+                            if !line.isEmpty {
+                                Text(line)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .twoLines()
+                                    .truncationMode(.middle)
+                            }
+                            if let r = s.reviewed { Tag(text: Texts.reviewedMark(r), color: Palette.review(r.last)).padding(.top, 2) }
+                            if tall { ChipFlow(spacing: 10, lines: 3) { money(s) }.padding(.top, 2) }
                         }
-                        if let r = s.reviewed { Tag(text: Texts.reviewedMark(r), color: Palette.review(r.last)).padding(.top, 2) }
+                        Spacer(minLength: 6)
+                        if !tall { VStack(alignment: .trailing, spacing: 3) { money(s) }.layoutPriority(1) }
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .cappedSize()
+                            .rotationEffect(.degrees(open ? 90 : 0))
                     }
-                    Spacer(minLength: 6)
-                    VStack(alignment: .trailing, spacing: 3) {
-                        Text(Texts.costSessionMoney(s))
-                            .font(.callout.weight(.semibold).monospacedDigit())
-                            .lineLimit(1)
-                        // 一周以前的只写日期（几点在展开以后的「时间」里）：右边这一列窄些，左边的目录才排得下
-                        Text(Texts.pastTime(s.lastEpoch, now: now))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    .layoutPriority(1)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(open ? 90 : 0))
                 }
                 .padding(.horizontal, StatsColumns.inset)
                 .padding(.vertical, 10)
@@ -265,6 +261,19 @@ private struct CostSessionRow: View {
                 .padding(.bottom, 12)
             }
         }
+    }
+
+    /// 折合多少、什么时候最后用过
+    @ViewBuilder
+    private func money(_ s: HostSession) -> some View {
+        Text(Texts.costSessionMoney(s))
+            .font(.callout.weight(.semibold).monospacedDigit())
+            .oneLine(2)
+        // 一周以前的只写日期（几点在展开以后的「时间」里）：右边这一列窄些，左边的目录才排得下
+        Text(Texts.pastTime(s.lastEpoch, now: now))
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .oneLine(2)
     }
 
     /// 账号的头像（不画在用的绿点：说的是这个会话，不是账号现在在不在用）；认不出的是一个问号（同「无法识别账号」那一组）
@@ -302,7 +311,10 @@ private struct CostSessionRow: View {
 
     private func details(_ s: HostSession) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 5) {
+            // 字大到一行只有几个字时，说明写在数的上面
+            let grid = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
+                : AnyLayout(GridLayout(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 5))
+            grid {
                 ForEach(detailLines(s), id: \.0) { k, v in
                     GridRow {
                         Text(k).foregroundStyle(.secondary)
@@ -330,7 +342,7 @@ private struct SessionResumeRow: View {
         let mine = model.resumeAccount(past)
         VStack(alignment: .leading, spacing: 6) {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { buttons(mine) }
+                HStack(spacing: 8) { buttons(mine) }.ownWidth()
                 VStack(alignment: .leading, spacing: 8) { buttons(mine) }
             }
             .buttonStyle(.bordered)

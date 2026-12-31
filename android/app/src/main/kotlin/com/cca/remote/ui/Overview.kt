@@ -96,7 +96,7 @@ fun Overview(model: AppModel, state: AppState, openSettings: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // 一行几张卡片（iPhone 的 LazyVGrid(.adaptive(minimum: 150, maximum: 300), spacing: 12)）：照这一页放内容的宽（两边留出页边、最宽照版心：
         // 平板上三张，和 iPad 一样）
-        val columns = Overview.columns(minOf(maxWidth - PageColumn.margin * 2, PageColumn.inner))
+        val columns = Overview.columns(minOf(maxWidth - PageColumn.margin * 2, PageColumn.inner), textScale(Type.caption))
         TabPage(model, state, "总览", openSettings, mark = { OverviewMark(22.dp) }, extra = { LayoutMenu(model, state.accountLayout) }) {
             if (state.demo) pageItem("demo", top = 4.dp) { DemoBanner(model, "账号") }
             state.appUpdateBanner?.let { v -> pageItem("app-update", top = 4.dp) { AppUpdateBanner(model, v) } }
@@ -128,8 +128,8 @@ object Overview {
         "状态下面是上次模型检测的结论：绿点表示正常，红点表示疑似降智。" +
         "小票是还能重置额度的次数，沙漏表示建议先用（本周额度即将重置、还剩不少）。点击一行查看详情，右上角可以换回卡片。"
 
-    /** 一行放几张卡片：每张至少 150 宽、间隔 12 */
-    fun columns(width: Dp): Int = maxOf(1, ((width.value + 12) / (150 + 12)).toInt())
+    /** 一行放几张卡片：每张至少 150 宽、间隔 12；字调大以后（big：比平常大几倍）一张要宽些才写得下 */
+    fun columns(width: Dp, big: Float = 1f): Int = maxOf(1, ((width.value + 12) / (60 + 90 * big + 12)).toInt())
 
     /**
      * 这一组不列：那台电脑放上来了账号，可是没有这个工具（这个套餐、这个 Team）的，也没报这个工具的问题、没有新版本（报了的照列：
@@ -207,28 +207,46 @@ private fun LayoutMenu(model: AppModel, layout: AccountLayout) {
 private fun ShelfHeader(model: AppModel, state: AppState, shelf: AccountShelf, now: Double) {
     Column(Modifier.padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (shelf.tools.size > 1) {
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().semantics { contentDescription = "选择工具" }) {
-                shelf.tools.forEachIndexed { i, t ->
-                    SegmentedButton(
-                        selected = shelf.tool == t,
-                        onClick = { model.setAccountTool(t) },
-                        shape = SegmentedButtonDefaults.itemShape(i, shelf.tools.size),
-                        icon = {},
-                    ) { Text(Texts.toolName(t), style = Type.footnote, maxLines = 1) }
+            SegmentsFit(shelf.tools.map { Texts.toolName(it) }, Type.footnote) { style ->
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().semantics { contentDescription = "选择工具" }) {
+                    shelf.tools.forEachIndexed { i, t ->
+                        SegmentedButton(
+                            selected = shelf.tool == t,
+                            onClick = { model.setAccountTool(t) },
+                            shape = SegmentedButtonDefaults.itemShape(i, shelf.tools.size),
+                            icon = {},
+                        ) { Text(Texts.toolName(t), style = style, maxLines = 1, softWrap = false) }
+                    }
                 }
             }
         }
         if (shelf.planChips.isNotEmpty()) PlanFilter(shelf) { model.setAccountPlan(it) }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(Texts.census(AccountCensus(shelf.shown, now), shelf.tool), style = Type.footnote, color = palette.secondary, modifier = Modifier.weight(1f))
-            if (shelf.teamPicks.isNotEmpty()) {
-                // 一行里先照顾它（旁边那句话换行，它不挤成省略号）
+        val census = @Composable { m: Modifier -> Text(Texts.census(AccountCensus(shelf.shown, now), shelf.tool), style = Type.footnote, color = palette.secondary, modifier = m) }
+        if (shelf.teamPicks.isEmpty()) {
+            census(Modifier)
+        } else {
+            val filter = @Composable {
                 FilterMenu(
                     Texts.teamPick(shelf.team), shelf.team != AccountShelf.TeamPick.All, "按 Team 筛选账号",
                     (listOf(AccountShelf.TeamPick.All) + shelf.teamPicks).map { t -> MenuChoice(Texts.teamPick(t), t == shelf.team) { model.setAccountTeam(t) } },
                     glyph = Glyph.People,
                     seal = state.teamTier((shelf.team as? AccountShelf.TeamPick.Team)?.name),
                 )
+            }
+            // 字调大以后，这一句和筛选挤在一行里就一行只有几个字了：筛选放到下面
+            RoomFor(50.dp, 210.dp) { tall ->
+                if (tall) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        census(Modifier)
+                        filter()
+                    }
+                } else {
+                    // 一行里先照顾筛选（旁边那句话换行，它不挤成省略号）
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        census(Modifier.weight(1f))
+                        filter()
+                    }
+                }
             }
         }
     }
@@ -496,35 +514,46 @@ private fun DeskRows(model: AppModel, p: Peer, rows: List<AccountStatus>, now: D
 @Composable
 private fun DeskRow(model: AppModel, p: Peer, a: AccountStatus, now: Double) {
     val m = AccountMood(a, now)
-    val marked = (m.busy && (a.appOpen || a.cliSessions > 0)) || m.flags.isNotEmpty() || m.useFirst != null ||
-        (a.usage?.resetCredits?.availableCount ?: 0L) > 0
-    Row(
+    val used = a.usage?.takeIf { MiniUsage.rows(it, now).isNotEmpty() }
+    Box(
         Modifier.fillMaxWidth()
             .clickable(onClickLabel = "打开这个账号的页面", role = Role.Button) { model.openDesk(p, a) }
             .clearAndSetSemantics { contentDescription = deskLabel(a, m, now) }
             .padding(horizontal = DeskRow.inset, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        AccountAvatar(a, DeskRow.avatar)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            DeskNameLine(a, packed = true)
-            // 记号占着固定的宽，空闲时没有记号也占着（各行的那一句从同一处开始）
-            MoodText(m, now, mark = DeskRow.mark)
-            if (marked) {
-                Row(Modifier.padding(start = DeskRow.mark + DeskRow.markGap), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DeskWorkMark(a, m, MarkPlace.Inline)
-                    DeskFlagMark(m, MarkPlace.Inline)
-                    DeskResetMark(a, now, MarkPlace.Inline)
-                    DeskUseFirstMark(m, MarkPlace.Inline)
+        // 字调大以后，用量的小条放到那几句的下面
+        RoomFor(98.dp, if (used == null) 0.dp else 165.dp) { tall ->
+            Row(verticalAlignment = if (tall) Alignment.Top else Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                AccountAvatar(a, DeskRow.avatar)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    DeskRowWords(a, m, now)
+                    if (tall && used != null) Box(Modifier.padding(start = DeskRow.mark + DeskRow.markGap, top = 2.dp)) { MiniUsage(used, now) }
                 }
+                if (!tall && used != null) MiniUsage(used, now)
             }
-            DeskRiskMark(m.riskGlance, Modifier.padding(start = DeskRow.mark + DeskRow.markGap))
-            DeskSafeguardMark(m.safeguardUntil, now, Modifier.padding(start = DeskRow.mark + DeskRow.markGap))
-            DeskCheckMark(m.checked, Modifier.padding(start = DeskRow.mark + DeskRow.markGap))
         }
-        a.usage?.let { u -> if (MiniUsage.rows(u, now).isNotEmpty()) MiniUsage(u, now) }
     }
+}
+
+/** 紧凑的一行里的字：名字和套餐、现在怎么样、那几样小标记和几句结论 */
+@Composable
+private fun DeskRowWords(a: AccountStatus, m: AccountMood, now: Double) {
+    val marked = (m.busy && (a.appOpen || a.cliSessions > 0)) || m.flags.isNotEmpty() || m.useFirst != null ||
+        (a.usage?.resetCredits?.availableCount ?: 0L) > 0
+    DeskNameLine(a, packed = true)
+    // 记号占着固定的宽，空闲时没有记号也占着（各行的那一句从同一处开始）
+    MoodText(m, now, mark = DeskRow.mark)
+    if (marked) {
+        TagLine(Modifier.padding(start = DeskRow.mark + DeskRow.markGap), spacing = 8.dp) {
+            DeskWorkMark(a, m, MarkPlace.Inline)
+            DeskFlagMark(m, MarkPlace.Inline)
+            DeskResetMark(a, now, MarkPlace.Inline)
+            DeskUseFirstMark(m, MarkPlace.Inline)
+        }
+    }
+    DeskRiskMark(m.riskGlance, Modifier.padding(start = DeskRow.mark + DeskRow.markGap))
+    DeskSafeguardMark(m.safeguardUntil, now, Modifier.padding(start = DeskRow.mark + DeskRow.markGap))
+    DeskCheckMark(m.checked, Modifier.padding(start = DeskRow.mark + DeskRow.markGap))
 }
 
 private object DeskRow {
@@ -541,21 +570,36 @@ private object DeskRow {
 /** 名字和套餐（第三方 API 账号是它的模型）：放不下套餐的徽章时只放档位的小徽记。packed：紧凑的一行里套餐紧跟在名字后面（卡片上靠右） */
 @Composable
 private fun DeskNameLine(a: AccountStatus, packed: Boolean = false) {
+    val plan = @Composable {
+        if (a.isAPI) {
+            Text(a.model ?: "第三方 API", style = Type.caption, color = palette.secondary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis)
+        } else if (a.plan.isNotEmpty()) {
+            PlanBadge(a.plan, a.tier)
+        }
+    }
+    if (bigText()) {
+        // 字调大以后放不下的换到下一行，都写全。卡片先要知道多高（一行的几张一样高），TagLine 答不准，用 BelowIfTight
+        if (packed) {
+            TagLine(Modifier.fillMaxWidth()) { name ->
+                DeskName(a, name)
+                plan()
+            }
+        } else {
+            BelowIfTight(spacing = 6.dp, below = 4.dp, left = { DeskName(a, Modifier) }) { plan() }
+        }
+        return
+    }
     FirstThatFits(
         Modifier.fillMaxWidth(),
         {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                DeskName(a, packed)
-                if (a.isAPI) {
-                    Text(a.model ?: "第三方 API", style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                } else if (a.plan.isNotEmpty()) {
-                    PlanBadge(a.plan, a.tier)
-                }
+                DeskName(a, Modifier.weight(1f, fill = !packed))
+                plan()
             }
         },
         {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                DeskName(a, packed)
+                DeskName(a, Modifier.weight(1f, fill = !packed))
                 if (!a.isAPI && a.tier in AccountShelf.knownTiers) TierMark(a.tier, 10.dp)
             }
         },
@@ -563,14 +607,14 @@ private fun DeskNameLine(a: AccountStatus, packed: Boolean = false) {
 }
 
 @Composable
-private fun RowScope.DeskName(a: AccountStatus, packed: Boolean) {
+private fun DeskName(a: AccountStatus, modifier: Modifier) {
     Text(
         Texts.nonEmpty(a.name) ?: "账号",
         style = Type.callout.copy(fontWeight = FontWeight.SemiBold),
         color = palette.primary,
-        maxLines = 1,
-        overflow = TextOverflow.MiddleEllipsis,
-        modifier = Modifier.weight(1f, fill = !packed),
+        maxLines = oneLine(),
+        overflow = middleCut(),
+        modifier = modifier,
     )
 }
 
@@ -582,7 +626,7 @@ private fun MoodText(m: AccountMood, now: Double, mark: Dp?) {
         if (mark != null || DeskMoodMark.shows(m)) {
             Box(Modifier.height(line).then(if (mark != null) Modifier.width(mark) else Modifier), contentAlignment = Alignment.Center) { DeskMoodMark(m) }
         }
-        Text(Texts.mood(m, now), style = Type.caption, color = palette.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(Texts.mood(m, now), style = Type.caption, color = palette.secondary, maxLines = twoLines(), overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -592,7 +636,7 @@ private fun DeskRiskMark(glance: String?, modifier: Modifier = Modifier) {
     if (glance == null) return
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         GlyphIcon(Glyph.LockShield, tint = palette.red, size = 12.dp)
-        Text(glance, style = Type.caption.copy(fontWeight = FontWeight.Medium), color = palette.red, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(glance, style = Type.caption.copy(fontWeight = FontWeight.Medium), color = palette.red, maxLines = oneLine(), overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -603,7 +647,7 @@ private fun DeskSafeguardMark(until: Double?, now: Double, modifier: Modifier = 
     val line = with(LocalDensity.current) { Type.caption.lineHeight.toDp() }
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         Box(Modifier.height(line), contentAlignment = Alignment.Center) { MoodDot(palette.orange) }
-        Text(Texts.safeguardGlance(until, now), style = Type.caption, color = palette.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(Texts.safeguardGlance(until, now), style = Type.caption, color = palette.secondary, maxLines = twoLines(), overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -626,7 +670,7 @@ private fun DeskCheckMark(models: List<AccountFingerprint.Model>, modifier: Modi
 private fun DeskCheckItem(m: AccountFingerprint.Model) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         MoodDot(palette.fingerprint(m.shownVerdict))
-        Text(Texts.fingerprintGlance(m), style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(Texts.fingerprintGlance(m), style = Type.caption, color = palette.secondary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -710,7 +754,7 @@ private fun DeskResetMark(a: AccountStatus, now: Double, place: MarkPlace) {
     MarkRow(place) {
         repeat(drawn.toInt()) { GlyphIcon(Glyph.TicketFill, size = 11.dp) }
         if (n > drawn) Text("+" + (n - drawn), maxLines = 1)
-        rc.nextExpiresEpoch?.let { Text(Texts.expiryText(it, now), maxLines = 1, modifier = Modifier.padding(start = 2.dp)) }
+        rc.nextExpiresEpoch?.let { Text(Texts.expiryText(it, now), maxLines = oneLine(2), modifier = Modifier.padding(start = 2.dp)) }
     }
 }
 

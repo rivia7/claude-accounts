@@ -6,16 +6,13 @@ package com.cca.remote.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.ActualModels
@@ -54,13 +51,14 @@ private fun ActualModelsBlock(title: String?, models: ActualModels, note: String
         for (r in models.rows) {
             // 一种读屏念成一句（iPhone 的 accessibilityElement(children: .combine)）
             Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SideOrBelow(below = 4.dp, left = { name ->
                     Tag(Texts.actualVerdict(r.shownVerdict), color = p.actual(r.shownVerdict))
                     Text(
-                        r.actual, style = Type.callout.copy(fontWeight = FontWeight.Medium), color = p.primary, maxLines = 1,
-                        overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f),
+                        r.actual, style = Type.callout.copy(fontWeight = FontWeight.Medium), color = p.primary, maxLines = oneLine(),
+                        overflow = middleCut(), modifier = name,
                     )
-                    Text(Texts.actualRequests(r.requests), style = Type.callout.copy(fontFeatureSettings = Type.digits), color = p.secondary, maxLines = 1)
+                }) {
+                    Text(Texts.actualRequests(r.requests), style = Type.callout.copy(fontFeatureSettings = Type.digits), color = p.secondary, maxLines = oneLine())
                 }
                 val detail = Texts.actualDetail(r, source = models.showsSource, now = now)
                 if (detail.isNotEmpty()) Text(detail, style = Type.caption, color = p.secondary)

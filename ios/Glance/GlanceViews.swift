@@ -10,21 +10,47 @@ struct GlanceView: View {
     let tool: String
     let family: WidgetFamily
     let now: Date
+    @Environment(\.dynamicTypeSize) private var size
 
     private var rows: [GlanceAccount] { snapshot?.accounts.filter { $0.tool == tool } ?? [] }
 
+    /// 小组件多大是定死的：系统的字号调大以后少放几个账号（fitting），字也只跟着大到一行还写得下的那一档
     var body: some View {
-        switch family {
-        case .accessoryRectangular, .accessoryInline, .accessoryCircular: lockScreen
-        case .systemSmall: small
-        case .systemMedium: list(limit: 4, spacing: 7) { lineRow($0) }
-        default: list(limit: 6, spacing: 10) { tallRow($0) }
+        Group {
+            switch family {
+            case .accessoryRectangular, .accessoryInline, .accessoryCircular: fitting([3, 2]) { lockScreen($0) }
+            case .systemSmall: small
+            case .systemMedium: fitting([4, 3, 2]) { list(limit: $0, spacing: 7) { lineRow($0) } }
+            default: fitting([6, 5, 4, 3, 2]) { list(limit: $0, spacing: 10) { tallRow($0) } }
+            }
         }
+        .dynamicTypeSize(...(family == .systemLarge ? DynamicTypeSize.accessibility1 : .xxxLarge))
+    }
+
+    /// 平常照 limits 的第一个放几个账号；字调大以后高度放不下时，照后面的少放
+    private func fitting<Rows: View>(_ limits: [Int], @ViewBuilder rows: @escaping (Int) -> Rows) -> some View {
+        ViewThatFits(in: .vertical) {
+            ForEach(size > .large ? limits : [limits[0]], id: \.self) { rows($0) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     // MARK: 主屏幕上的
 
+    /// 小的：平常两个账号和几分钟前更新的；字调大以后先不写几分钟前更新的，再只放一个账号
     private var small: some View {
+        ViewThatFits(in: .vertical) {
+            small(2, updated: true)
+            if size > .large {
+                small(2, updated: false)
+                small(1, updated: true)
+                small(1, updated: false)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func small(_ limit: Int, updated: Bool) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 title
@@ -34,11 +60,12 @@ struct GlanceView: View {
             if rows.isEmpty {
                 empty
             } else {
-                ForEach(rows.prefix(2)) { smallRow($0) }
-                Spacer(minLength: 0)
-                if let s = snapshot {
+                // 每一行要多高就多高：不然 VStack 平分着给，下面明明空着，能折成两行的那一句也只剩一行
+                ForEach(rows.prefix(limit)) { smallRow($0).fixedSize(horizontal: false, vertical: true) }
+                if updated, let s = snapshot {
+                    // 靠底用 frame，不用 Spacer：Spacer 前后各空一段，ViewThatFits 量高时会多算一段，明明放得下也不写了
                     Text(GlanceText.updated(now.timeIntervalSince(s.taken))).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 }
             }
         }
@@ -62,11 +89,11 @@ struct GlanceView: View {
                 ForEach(rows.prefix(shown)) { a in
                     // Link 把里面的字染成 tint 的颜色：底色换回正文的颜色（.primary 是相对 tint 的那一层，不行）
                     Link(destination: GlanceLink.account(a)) { row(a).foregroundStyle(Color.primary) }
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if shown < rows.count {
                     Text("另有 \(rows.count - shown) 个账号").font(.caption2).foregroundStyle(.secondary)
                 }
-                Spacer(minLength: 0)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -100,37 +127,68 @@ struct GlanceView: View {
                 GlanceMarkView(mark: st.mark)
             }
             if troubled(st) || a.meters.isEmpty {
-                Text(st.line).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                Text(st.line).font(.caption2).foregroundStyle(.secondary).lineLimit(size > .large ? 2 : 1)
             } else {
-                HStack(spacing: 8) {
-                    ForEach(Array(a.meters.prefix(2).enumerated()), id: \.offset) { _, m in figure(m) }
+                let figures = ForEach(Array(a.meters.prefix(2).enumerated()), id: \.offset) { _, m in figure(m) }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { figures }
+                    // 字调大以后一行写不下两条的：一条一行
+                    if size > .large { VStack(alignment: .leading, spacing: 1) { figures } }
                 }
             }
         }
         .accessibilityElement(children: .combine)
     }
 
-    /// 中的：头像、名字、记号，右边是两条短的用量（有问题时是那句话）
+    /// 中的：头像、名字、记号，右边是两条短的用量（有问题时是那句话）。字调大以后名字先写全：用量放不下时不画小条，那句话放不下时写短的
+    /// （brief），短的也放不下就折成两行
     private func lineRow(_ a: GlanceAccount) -> some View {
         let st = a.state(at: now)
-        return HStack(spacing: 6) {
+        let says = troubled(st) || a.meters.isEmpty
+        return Group {
+            if size <= .large {
+                line(a, st) { if says { note(st.line) } else { meters(a, bar: 24) } }
+            } else if says {
+                ViewThatFits(in: .horizontal) {
+                    line(a, st) { note(st.line) }
+                    line(a, st) { note(brief(a)) }
+                    line(a, st, wraps: true) { note(brief(a)) }
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    line(a, st) { meters(a, bar: 24) }
+                    line(a, st) { meters(a, bar: nil) }
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// 中的一行：左边总是头像、名字、记号。wraps：右边的能折成两行（名字最多占一半）
+    private func line<Right: View>(_ a: GlanceAccount, _ st: GlanceState, wraps: Bool = false, @ViewBuilder right: () -> Right) -> some View {
+        HStack(spacing: 6) {
             GlanceAvatar(account: a, size: 20)
             Text(a.name).font(.footnote.weight(.semibold)).lineLimit(1)
             if let r = st.risk { riskMark(r) } else if st.useFirst { useFirstMark }
             GlanceMarkView(mark: st.mark)
-            Spacer(minLength: 6)
-            Group {
-                if troubled(st) || a.meters.isEmpty {
-                    Text(st.line).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                } else {
-                    HStack(spacing: 10) {
-                        ForEach(Array(a.meters.prefix(2).enumerated()), id: \.offset) { _, m in meter(m, bar: 24, column: false) }
-                    }
-                }
+            if wraps {
+                right().lineLimit(2).multilineTextAlignment(.trailing).frame(maxWidth: .infinity, alignment: .trailing)
+            } else {
+                Spacer(minLength: 6)
+                right().lineLimit(1).layoutPriority(1)
             }
-            .layoutPriority(1)
         }
-        .accessibilityElement(children: .combine)
+    }
+
+    private func note(_ s: String) -> some View {
+        Text(s).font(.caption).foregroundStyle(.secondary)
+    }
+
+    /// 左右排的两条用量；bar 是 nil 时不画小条
+    private func meters(_ a: GlanceAccount, bar: CGFloat?) -> some View {
+        HStack(spacing: 10) {
+            ForEach(Array(a.meters.prefix(2).enumerated()), id: \.offset) { _, m in meter(m, bar: bar, column: false) }
+        }
     }
 
     /// 大的：名字、那句话两行，右边两条用量上下排
@@ -145,13 +203,14 @@ struct GlanceView: View {
                 }
                 HStack(spacing: 4) {
                     GlanceMarkView(mark: st.mark)
-                    Text(st.risk.map { "\(st.line) · \($0)" } ?? st.line).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    Text(st.risk.map { "\(st.line) · \($0)" } ?? st.line).font(.caption2).foregroundStyle(.secondary).lineLimit(size > .large ? 2 : 1)
                 }
             }
             Spacer(minLength: 6)
             VStack(alignment: .trailing, spacing: 3) {
                 ForEach(Array(a.meters.prefix(2).enumerated()), id: \.offset) { _, m in meter(m, bar: 34, column: true) }
             }
+            .layoutPriority(size > .large ? 1 : 0)   // 字调大以后先排它：左边还有空，标签别先缩小
         }
         .accessibilityElement(children: .combine)
     }
@@ -165,18 +224,21 @@ struct GlanceView: View {
     }
 
     /// 一条用量（和总览卡片上的小条一样：过了重置时间写「已重置」，还没有数据写「—」，70% 起字也上色）。column：上下排的几条
-    /// 标签右对齐成一列（模型名比「5h」「周」宽：放不下时先缩小）；一行里左右排的标签多宽占多宽
-    private func meter(_ m: GlanceMeter, bar: CGFloat, column: Bool) -> some View {
+    /// 标签右对齐成一列（模型名比「5h」「周」宽：放不下时先缩小；字调大以后给它多留一些）；一行里左右排的标签多宽占多宽
+    private func meter(_ m: GlanceMeter, bar: CGFloat?, column: Bool) -> some View {
         let reset = m.isReset(at: now)
         return HStack(spacing: 4) {
             Text(m.label).font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
-                .frame(maxWidth: column ? 40 : nil, alignment: .trailing)
+                .frame(maxWidth: column ? (size > .large && m.label.count > 2 ? 64 : 40) : nil, alignment: .trailing)
                 .fixedSize(horizontal: !column, vertical: false)
-            GlanceBar(fraction: reset ? 0 : (m.percent ?? 0) / 100, color: UsageTint.color(m.percent ?? 0), dim: m.stale)
-                .frame(width: bar, height: 4)
+            if let bar {
+                GlanceBar(fraction: reset ? 0 : (m.percent ?? 0) / 100, color: UsageTint.color(m.percent ?? 0), dim: m.stale)
+                    .frame(width: bar, height: 4)
+            }
             Text(value(m, reset)).font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(textColor(m, reset))
                 .fixedSize()
                 .frame(minWidth: 30, alignment: .trailing)
+                .fixedSize()   // 一行挤的时候这一格也照字的宽算：不然只留 30，字伸出来压在小条上
         }
     }
 
@@ -201,18 +263,24 @@ struct GlanceView: View {
 
     // MARK: 锁屏上的
 
-    private var lockScreen: some View {
+    private func lockScreen(_ limit: Int) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             if rows.isEmpty {
                 Text(GlanceText.toolName(tool)).font(.headline)
                 Text(snapshot == nil ? "打开 cca 后显示" : "没有账号").font(.caption).foregroundStyle(.secondary)
             } else {
-                ForEach(rows.prefix(3)) { a in
-                    // 名字最多占一半左右，后面的放不下时截断
+                ForEach(rows.prefix(limit)) { a in
                     HStack(spacing: 4) {
-                        Text(a.name).lineLimit(1).frame(maxWidth: 72, alignment: .leading).layoutPriority(1)
-                        Spacer(minLength: 2)
-                        Text(brief(a)).monospacedDigit().lineLimit(1)
+                        if size > .large {
+                            // 字调大以后先放得下后面的，名字占剩下的（至少写得下两个字）
+                            Text(a.name).lineLimit(1).frame(minWidth: 36, maxWidth: .infinity, alignment: .leading)
+                            Text(brief(a)).monospacedDigit().lineLimit(1).layoutPriority(1)
+                        } else {
+                            // 名字最多占一半左右，后面的放不下时截断
+                            Text(a.name).lineLimit(1).frame(maxWidth: 72, alignment: .leading).layoutPriority(1)
+                            Spacer(minLength: 2)
+                            Text(brief(a)).monospacedDigit().lineLimit(1)
+                        }
                     }
                     .font(.caption)
                 }

@@ -53,6 +53,9 @@ class CcaApp : Application() {
     /** 现在是不是深色（换了的话 Android 12 以前的小组件要重画） */
     private var night = 0
 
+    /** 系统的字号是平常的几倍（换了的话小组件要重画） */
+    private var fontScale = 1f
+
     /** 点通知打开 App 时带的暗号（SystemNotes）：头一次启动时随机生成，存在 App 自己的设置里 */
     lateinit var noteSecret: String
         private set
@@ -74,6 +77,7 @@ class CcaApp : Application() {
         glance = GlanceFeed(this, GlanceStore(noBackupFilesDir, box))
         glance.previews(prefs)
         night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        fontScale = resources.configuration.fontScale
         localNetwork = LocalNetwork(this, prefs)
         val lan = localNetwork
         val backend = { name: String ->
@@ -90,14 +94,17 @@ class CcaApp : Application() {
 
     /**
      * 换了深浅色：Android 12 以前小组件的颜色是 Glance 画的时候照当时的深浅色定下的，进程在就马上重画（不在时等下一次重画：
-     * docs/dev/android.md「小组件」）；12 起两套颜色都交给了桌面，它自己换
+     * docs/dev/android.md「小组件」）；12 起两套颜色都交给了桌面，它自己换。换了系统的字号：放几个账号、右边那句话折不折行是照字的大小量好的，
+     * 也马上重画
      */
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         val n = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        if (n == night) return
+        val dayNight = n != night
+        val text = newConfig.fontScale != fontScale
         night = n
-        if (Build.VERSION.SDK_INT < 31) glance.refresh()
+        fontScale = newConfig.fontScale
+        if (text || (dayNight && Build.VERSION.SDK_INT < 31)) glance.refresh()
     }
 
     /** 没改过时这台手机在电脑那头的名字（iPhone 的是「我的 iPhone」「我的 iPad」）：不取系统里的设备名（可能带着人名） */

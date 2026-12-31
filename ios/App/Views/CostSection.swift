@@ -41,7 +41,7 @@ struct CostSection: View {
                     HStack(alignment: .center, spacing: 10) {
                         title
                         Spacer(minLength: 8)
-                        refresh(compact: false)
+                        refresh(compact: false).ownWidth()
                     }
                     HStack(alignment: .center, spacing: 10) { pickers(c, scope: scope, options: options) }
                 }
@@ -50,7 +50,7 @@ struct CostSection: View {
                         HStack(alignment: .center, spacing: 10) {
                             title
                             Spacer(minLength: 8)
-                            refresh(compact: false)
+                            refresh(compact: false).ownWidth()
                         }
                         VStack(alignment: .leading, spacing: 8) {
                             title
@@ -87,7 +87,7 @@ struct CostSection: View {
             title
             Spacer(minLength: 8)
             pickers(c, scope: scope, options: options)
-            refresh(compact: compact)
+            refresh(compact: compact).ownWidth()
         }
     }
 

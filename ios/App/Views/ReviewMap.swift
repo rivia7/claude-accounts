@@ -64,27 +64,27 @@ struct ReviewMapContent: View {
         }
     }
 
-    /// 圆点各是什么意思：一行，字调大了一行放不下时两个一行
+    /// 圆点各是什么意思：一行，字调大了一行放不下时两个一行，再放不下就一个个换行
     private var legend: some View {
         ViewThatFits(in: .horizontal) {
-            legendRow([.ok, .suspect, .found, .failed])
+            HStack(spacing: 12) { legend([.ok, .suspect, .found, .failed]) }.ownWidth()
             VStack(alignment: .leading, spacing: 6) {
-                legendRow([.ok, .suspect])
-                legendRow([.found, .failed])
+                HStack(spacing: 12) { legend([.ok, .suspect]) }
+                HStack(spacing: 12) { legend([.found, .failed]) }
             }
+            .ownWidth()
+            ChipFlow(spacing: 12, lines: 6) { legend([.ok, .suspect, .found, .failed]) }
         }
         .font(.caption)
         .foregroundStyle(.secondary)
         .accessibilityHidden(true)
     }
 
-    private func legendRow(_ results: [ReviewResult]) -> some View {
-        HStack(spacing: 12) {
-            ForEach(results, id: \.self) { r in
-                HStack(spacing: 5) {
-                    ReviewDot(result: r)
-                    Text(Texts.reviewResult(r)).lineLimit(1)
-                }
+    private func legend(_ results: [ReviewResult]) -> some View {
+        ForEach(results, id: \.self) { r in
+            HStack(spacing: 5) {
+                ReviewDot(result: r)
+                Text(Texts.reviewResult(r)).lineLimit(1)
             }
         }
     }
@@ -94,6 +94,7 @@ struct ReviewMapContent: View {
 /// （旧版的 cca 没有这一句），都没选的只说一句（Mac App 的 ReviewerLine）；让这台手机远程管理的，右边是「更换」（和总览「⋯」里的「并行评审」是同一个菜单）
 private struct ReviewerLine: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var size
     let peer: Peer
     let host: HostStatus
     let named: Bool
@@ -109,51 +110,70 @@ private struct ReviewerLine: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: host.reviewerOn ? "checkmark.circle" : "circle.dashed")
-                    .foregroundStyle(.secondary)
-                    .frame(width: 18)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    if named { Text(peer.name).font(.callout.weight(.medium)).lineLimit(1) }
-                    ForEach(Array(lines.enumerated()), id: \.offset) { _, text in
-                        Text(text)
-                            .font(named ? .caption : .callout)
-                            .foregroundStyle(named ? .secondary : .primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+        // 字调大以后，「更换」放到几句话的下面
+        RoomFor(fixed: 46, text: 230) { tall in
+            if tall {
+                VStack(alignment: .leading, spacing: 8) {
+                    words
+                    change(tall: true).padding(.leading, 18 * size.scale(.callout) + 10)
                 }
-            }
-            .accessibilityElement(children: .combine)
-            Spacer(minLength: 4)
-            if model.manageable(peer), ReviewerMenu.offered(host) {
-                let running = model.managingOp(on: peer)
-                let busy = running.map { op in
-                    switch op {
-                    case .reviewer, .reviewerKnob: return true
-                    default: return false
-                    }
-                } ?? false
-                Menu {
-                    if let blocked = model.manageBlocked(peer) { Text(blocked) }
-                    ReviewerMenu(peer: peer, host: host).disabled(model.manageBlocked(peer) != nil)
-                } label: {
-                    HStack(spacing: 4) {
-                        if busy { ProgressView().controlSize(.mini) } else { Image(systemName: "slider.horizontal.3") }
-                        Text(busy ? "更换中…" : "更换").lineLimit(1)
-                    }
-                    .font(.caption.weight(.medium))
+            } else {
+                HStack(alignment: .center, spacing: 10) {
+                    words
+                    Spacer(minLength: 4)
+                    change(tall: false)
                 }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .controlSize(.small)
-                .fixedSize()
-                .accessibilityLabel("更换「\(peer.name)」的评审账号、模型")
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    private var words: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: host.reviewerOn ? "checkmark.circle" : "circle.dashed")
+                .foregroundStyle(.secondary)
+                .frame(width: 18 * size.scale(.callout))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                if named { Text(peer.name).font(.callout.weight(.medium)).oneLine() }
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, text in
+                    Text(text)
+                        .font(named ? .caption : .callout)
+                        .foregroundStyle(named ? .secondary : .primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func change(tall: Bool) -> some View {
+        if model.manageable(peer), ReviewerMenu.offered(host) {
+            let running = model.managingOp(on: peer)
+            let busy = running.map { op in
+                switch op {
+                case .reviewer, .reviewerKnob: return true
+                default: return false
+                }
+            } ?? false
+            Menu {
+                if let blocked = model.manageBlocked(peer) { Text(blocked) }
+                ReviewerMenu(peer: peer, host: host).disabled(model.manageBlocked(peer) != nil)
+            } label: {
+                HStack(spacing: 4) {
+                    if busy { ProgressView().controlSize(.mini) } else { Image(systemName: "slider.horizontal.3") }
+                    Text(busy ? "更换中…" : "更换").oneLine(2)
+                }
+                .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(.small)
+            .fixedSize(horizontal: !tall, vertical: true)
+            .accessibilityLabel("更换「\(peer.name)」的评审账号、模型")
+        }
     }
 }
 
@@ -290,8 +310,9 @@ private struct ReviewGuide: View {
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
+                        .cappedSize()
                         .rotationEffect(.degrees(open ? 90 : 0))
-                        .frame(width: 12)
+                        .frame(minWidth: 12)
                     Text(Texts.reviewGuideTitle).font(.callout.weight(.semibold)).foregroundStyle(.primary)
                     Spacer(minLength: 0)
                 }
@@ -343,6 +364,7 @@ private struct ReviewDot: View {
 /// 是实的，以前的淡一些
 private struct ReviewTree: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var size
     let item: ReviewedItem
     /// 几台电脑时写上是哪台的
     let machine: String?
@@ -384,34 +406,44 @@ private struct ReviewTree: View {
 
     private var sessionCard: some View {
         let who = Texts.reviewAccountName(review, accounts: item.host.accounts)
-        // 先写是哪个程序（三种工具的会话都有）；目录里的「/」后面不断行（同 costSessionLine）
-        let dir = review.dir.map { $0.replacingOccurrences(of: "/", with: "/\u{2060}") }
+        // 先写是哪个程序（三种工具的会话都有）
+        let dir = review.dir.map { Texts.wholeDir($0, huge: size >= .accessibility3) }
         let line = [machine, Texts.reviewSessionLine(review, who: who, path: dir)].compactMap { $0 }.joined(separator: " · ")
         let time = "最后评审 " + Texts.costSessionTime(review.atEpoch, now: now)
-        return HStack(alignment: .center, spacing: 10) {
-            HStack(alignment: .top, spacing: 10) {
-                ReviewAvatar(account: account(review.tool, review.account), size: ReviewBranch.avatar)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(review.topic ?? Texts.sessionUntitled)
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(review.topic == nil ? .secondary : .primary)
-                        .lineLimit(2)
-                    Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
-                    Text(time).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 0)
+        let words = HStack(alignment: .top, spacing: 10) {
+            ReviewAvatar(account: account(review.tool, review.account), size: ReviewBranch.avatar)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(review.topic ?? Texts.sessionUntitled)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(review.topic == nil ? .secondary : .primary)
+                    .twoLines()
+                Text(line).font(.caption).foregroundStyle(.secondary).twoLines().truncationMode(.middle)
+                Text(time).font(.caption.monospacedDigit()).foregroundStyle(.secondary).oneLine()
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Texts.reviewerFor(review.tool) + "：" + [review.topic ?? Texts.sessionUntitled, line, time].joined(separator: "，"))
-            if let r = review.resume {
-                resumeMenu(PastSession(peer: item.peer, tool: review.tool, resume: r, topic: review.topic, dir: review.dir))
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Texts.reviewerFor(review.tool) + "：" + [review.topic ?? Texts.sessionUntitled, line, time].joined(separator: "，"))
+        let past = review.resume.map { PastSession(peer: item.peer, tool: review.tool, resume: $0, topic: review.topic, dir: review.dir) }
+        // 字调大以后，「续接」放到下面
+        return RoomFor(fixed: 56, text: past == nil ? 0 : 200) { tall in
+            if tall {
+                VStack(alignment: .leading, spacing: 8) {
+                    words
+                    if let past { resumeMenu(past, tall: true).padding(.leading, ReviewBranch.avatar + 10) }
+                }
+            } else {
+                HStack(alignment: .center, spacing: 10) {
+                    words
+                    if let past { resumeMenu(past, tall: false) }
+                }
             }
         }
         .modifier(ReviewCardLook())
     }
 
     /// 卡片右边的「续接」：一个菜单，用原来的账号、换一个、带并行评审（用量里展开的那两个按钮合成一个，卡片上放不下两个）
-    private func resumeMenu(_ past: PastSession) -> some View {
+    private func resumeMenu(_ past: PastSession, tall: Bool) -> some View {
         let mine = model.resumeAccount(past)
         let working = model.resuming[past.peer.pid] == past.resume.id
         return Menu {
@@ -420,37 +452,44 @@ private struct ReviewTree: View {
         } label: {
             HStack(spacing: 4) {
                 if working { ProgressView().controlSize(.mini) } else { Image(systemName: "terminal") }
-                Text(working ? Texts.resuming : Texts.resume).lineLimit(1)
+                Text(working ? Texts.resuming : Texts.resume).oneLine(2)
             }
             .font(.caption.weight(.medium))
         }
         .buttonStyle(.bordered)
         .buttonBorderShape(.capsule)
         .controlSize(.small)
-        .fixedSize()
+        .fixedSize(horizontal: !tall, vertical: true)
         .accessibilityLabel("续接「\(review.topic ?? Texts.sessionUntitled)」")
     }
 
     private func talkCard(_ t: HostReviewTalk, id: String) -> some View {
         let name = Texts.reviewTalkName(t, accounts: item.host.accounts)
         let shown = open.contains(id)
+        let last = t.rounds.last.map {
+            Text(Texts.pastTime($0.atEpoch, now: now)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
         return Button { toggle(id) } label: {
             HStack(alignment: .top, spacing: 10) {
                 ReviewAvatar(account: account(t.tool, t.account), size: ReviewBranch.avatar)
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
-                        Text(name).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                        Spacer(minLength: 4)
-                        if let last = t.rounds.last {
-                            Text(Texts.pastTime(last.atEpoch, now: now))
-                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+                    // 字调大以后，最后一次是什么时候写到名字下面
+                    RoomFor(fixed: 28, text: 155) { tall in
+                        HStack(spacing: tall ? 4 : 8) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(name).font(.callout.weight(.medium)).oneLine().truncationMode(.middle)
+                                if tall { last.fixedSize(horizontal: false, vertical: true) }
+                            }
+                            Spacer(minLength: tall ? 0 : 4)
+                            if !tall { last.fixedSize() }
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .cappedSize()
+                                .rotationEffect(.degrees(shown ? 90 : 0))
                         }
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                            .rotationEffect(.degrees(shown ? 90 : 0))
                     }
-                    Text(Texts.reviewTalkLine(t)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Text(Texts.reviewTalkLine(t)).font(.caption).foregroundStyle(.secondary).twoLines()
                     rounds(t)
                     if shown { details(t) }
                 }
@@ -477,7 +516,7 @@ private struct ReviewTree: View {
                     Text(Texts.reviewCount(t.count, found: t.found)).fixedSize()
                 }
             }
-            Text(Texts.reviewCount(t.count, found: t.found)).lineLimit(1)
+            Text(Texts.reviewCount(t.count, found: t.found)).oneLine()
         }
         .font(.caption.monospacedDigit())
         .foregroundStyle(.secondary)

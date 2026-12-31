@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -109,7 +108,7 @@ fun ManageAction(
     val label = if (busy) busyTitle else title
     Row(
         Modifier
-            .clip(CircleShape)
+            .clip(pillShape(13.dp))
             .background(p.chip)
             // clickable 自己也带上读屏说明（和下面的一样）：不管哪一层的算数
             .clickable(enabled = enabled, role = Role.Button, onClickLabel = hint, onClick = onClick)
@@ -131,7 +130,7 @@ fun ManageAction(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (busy) Spinner(12.dp) else GlyphIcon(glyph, tint = tint, size = 14.dp)
-        if (!compact) Text(label, style = Type.caption.copy(fontWeight = FontWeight.Medium), color = tint, maxLines = 1)
+        if (!compact) Text(label, style = Type.caption.copy(fontWeight = FontWeight.Medium), color = tint, maxLines = oneLine(2))
     }
 }
 
@@ -563,11 +562,14 @@ private fun ReorderRow(a: AccountStatus, handle: Modifier, actions: List<CustomA
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         AccountAvatar(a, 30.dp)
-        Text(Texts.nonEmpty(a.name) ?: "账号", style = Type.body, color = palette.primary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        if (a.isAPI) {
-            a.model?.let { Text(it, style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-        } else if (a.plan.isNotEmpty()) {
-            PlanBadge(a.plan, a.tier)
+        SideOrBelow(Modifier.weight(1f), spacing = 12.dp, below = 4.dp, left = { name ->
+            Text(Texts.nonEmpty(a.name) ?: "账号", style = Type.body, color = palette.primary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis, modifier = name)
+        }) {
+            if (a.isAPI) {
+                a.model?.let { Text(it, style = Type.caption, color = palette.secondary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis) }
+            } else if (a.plan.isNotEmpty()) {
+                PlanBadge(a.plan, a.tier)
+            }
         }
         Box(handle.size(44.dp).semantics { contentDescription = "拖动调整先后" }, contentAlignment = Alignment.Center) {
             GlyphIcon(Glyph.Handle, tint = palette.tertiary, size = 22.dp)

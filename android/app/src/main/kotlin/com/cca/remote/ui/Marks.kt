@@ -239,12 +239,12 @@ fun TierSeal(tier: String, size: Dp = 36.dp) {
 @Composable
 fun TeamTag(name: String, tier: String?) {
     Row(
-        Modifier.background(palette.chip, CircleShape).padding(start = if (tier == null) 8.dp else 5.dp, top = 3.dp, end = 8.dp, bottom = 3.dp),
+        Modifier.background(palette.chip, pillShape()).padding(start = if (tier == null) 8.dp else 5.dp, top = 3.dp, end = 8.dp, bottom = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (tier != null) TierSeal(tier, 13.dp) else GlyphIcon(Glyph.People, tint = palette.secondary, size = 12.dp)
-        Text(name, style = Type.caption.copy(fontWeight = FontWeight.Medium), color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(name, style = Type.caption.copy(fontWeight = FontWeight.Medium), color = palette.secondary, maxLines = oneLine(2), overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -288,13 +288,13 @@ fun TierMark(tier: String, size: Dp, flat: Color? = null) {
 @Composable
 fun PlanBadge(plan: String, tier: String) {
     Row(
-        Modifier.heightIn(min = 18.dp).background(palette.chip, CircleShape).padding(horizontal = 7.dp).semantics(mergeDescendants = true) {}
+        Modifier.heightIn(min = 18.dp).background(palette.chip, pillShape()).padding(horizontal = 7.dp).semantics(mergeDescendants = true) {}
             .clearAndSetSemantics { contentDescription = Texts.planName(plan) },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (tier in listOf("entry", "standard", "advanced", "premium")) TierMark(tier, 9.dp)
-        Text(plan, style = Type.caption.copy(fontWeight = FontWeight.Medium), color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(plan, style = Type.caption.copy(fontWeight = FontWeight.Medium), color = palette.secondary, maxLines = oneLine(2), overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -401,10 +401,11 @@ fun RiskMark(size: Dp = 22.dp) =
 @Composable
 fun FilterChipLabel(title: String, glyph: Glyph? = null, on: Boolean = false, modifier: Modifier = Modifier, seal: String? = null) {
     val p = palette
+    val shape = pillShape(15.dp)
     Row(
         modifier.heightIn(min = 30.dp)
-            .background(if (on) p.primary.copy(alpha = 0.12f) else p.tile, CircleShape)
-            .border(if (on) 1.dp else 0.5.dp, if (on) p.primary.copy(alpha = 0.28f) else p.hairline, CircleShape)
+            .background(if (on) p.primary.copy(alpha = 0.12f) else p.tile, shape)
+            .border(if (on) 1.dp else 0.5.dp, if (on) p.primary.copy(alpha = 0.28f) else p.hairline, shape)
             .padding(horizontal = 11.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -412,7 +413,7 @@ fun FilterChipLabel(title: String, glyph: Glyph? = null, on: Boolean = false, mo
         if (seal != null) TierSeal(seal, 15.dp) else if (glyph != null) GlyphIcon(glyph, tint = p.primary, size = 13.dp)
         Text(
             title, style = Type.footnote.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium), color = p.primary,
-            maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f, fill = false),
+            maxLines = oneLine(2), overflow = middleCut(), modifier = Modifier.weight(1f, fill = false),
         )
         GlyphIcon(Glyph.UpDown, tint = p.secondary, size = 12.dp)
     }

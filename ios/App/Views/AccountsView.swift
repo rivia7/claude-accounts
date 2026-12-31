@@ -146,15 +146,28 @@ private struct ShelfHeader: View {
             if !shelf.planChips.isEmpty {
                 PlanFilter(shelf: shelf) { model.accountPlan = $0 }
             }
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(Texts.census(AccountCensus(shelf.shown, now: now), tool: shelf.tool))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if !shelf.teamPicks.isEmpty { TeamFilter(shelf: shelf) { model.accountTeam = $0 } }
+            if shelf.teamPicks.isEmpty {
+                census
+            } else {
+                // 字调大以后，这一句和筛选挤在一行里就一行只有几个字了：筛选放到下面
+                RoomFor(fixed: 50, text: 210) { tall in
+                    let filter = TeamFilter(shelf: shelf) { model.accountTeam = $0 }
+                    if tall {
+                        VStack(alignment: .leading, spacing: 10) { census; filter }
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) { census; filter }
+                    }
+                }
             }
         }
         .padding(.vertical, 2)
+    }
+
+    private var census: some View {
+        Text(Texts.census(AccountCensus(shelf.shown, now: now), tool: shelf.tool))
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -209,6 +222,7 @@ private struct PlanFilter: View {
             chip(nil, counts: counts)
             ForEach(shelf.planChips, id: \.self) { chip($0, counts: counts) }
         }
+        .ownWidth()
     }
 
     private func chip(_ c: AccountShelf.PlanChip?, counts: Bool) -> some View {
@@ -241,6 +255,7 @@ private struct PlanFilter: View {
 /// 放上来的账号里一个也不是这个工具（这个套餐）的电脑不列；那台电脑本身有要说的（还在查、取消了配对、没问到、还没放、不让看）照样列
 private struct MachineAccounts: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var size
     let peer: Peer
     let listing: PeerListing?
     let shelf: AccountShelf
@@ -258,7 +273,7 @@ private struct MachineAccounts: View {
         if !Self.skipped(listing, rows: mine, tool: shelf.tool) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    MachineHeader(peer: peer)
+                    MachineHeader(peer: peer).layoutPriority(1)
                     Spacer(minLength: 6)
                     // 那台电脑让这台手机远程管理时：刷新用量、统计折合金额、调整这个工具的账号的顺序、恢复默认别名、开关远程会话和状态栏里的本次金额
                     if model.manageable(peer) { MachineMenu(peer: peer, reorderTool: shelf.tool) }
@@ -364,7 +379,8 @@ private struct MachineAccounts: View {
                 } else {
                     // 不用 LazyVGrid：它滚到哪儿才建哪儿的卡片，一张要画一幅插画，正滚着的时候就一顿一顿的
                     Staged(total: rows.count, key: [shelf.tool, shelf.plan, "\(shelf.team)"], spacing: 0) { built in
-                        EvenGrid(minWidth: 150, maxWidth: 300, spacing: 12) {
+                        // 字调大以后一张要宽些才写得下
+                        EvenGrid(minWidth: 60 + 90 * size.scale(.caption1), maxWidth: 300 * size.scale(.caption1), spacing: 12) {
                             ForEach(rows.prefix(built)) { a in
                                 DeskCard(peer: peer, account: a, now: now, animate: animate)
                             }
@@ -403,9 +419,9 @@ private struct MachineRisk: View {
                     // 字很大、一行放不下时标签放到下面
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 10) {
-                            words
+                            words.ownWidth()
                             Spacer(minLength: 0)
-                            tag
+                            tag.ownWidth()
                         }
                         VStack(alignment: .leading, spacing: 6) {
                             words
@@ -429,6 +445,7 @@ private struct MachineRisk: View {
             Text(Texts.riskEntry(tombstones: tombs, modes: model.riskModes(peer)))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -437,16 +454,22 @@ private struct MachineRisk: View {
     }
 }
 
-/// 一台电脑的标题行（总览、用量统计、折合金额、共享与同步几页共用）：电脑图标、名字、Team
+/// 一台电脑的标题行（各页、新建会话那一页共用）：电脑图标、名字、Team。右边还有菜单的地方带上 .layoutPriority(1)：不然 HStack 先只给它平分的
+/// 那么宽（见 ownWidth），明明放得下，名字也写成「工作室的…」
 struct MachineHeader: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
+    /// 那台电脑只让这台手机看、不让操作（会话那一页才写）
+    var viewOnly = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "desktopcomputer").foregroundStyle(.secondary).accessibilityHidden(true)
-            Text(peer.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+        TagLine(spacing: 8) {
+            HStack(spacing: 8) {
+                HeadIcon(systemName: "desktopcomputer")
+                Text(peer.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).oneLine()
+            }
             if let team = peer.team { TeamTag(name: team, tier: model.teamTier(team, on: peer)) }
+            if viewOnly { Tag(text: "只看", systemImage: "eye") }
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
@@ -496,7 +519,7 @@ private struct DeskCard: View {
                 Text(Texts.mood(m, now: now))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .twoLines()
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let u = a.usage, !MiniUsage.rows(u, now: now).isEmpty {
@@ -515,6 +538,7 @@ private struct DeskCard: View {
 /// （在用什么、头条之外的小标记、还能重置几次、建议先用）有的话在下面一行，再下面是上次模型检测的结论（DeskCheckMark），右边是 5 小时、
 /// 本周的小条。整行点了进这个账号的那一页
 private struct DeskRow: View {
+    @Environment(\.dynamicTypeSize) private var size
     let peer: Peer
     let account: AccountStatus
     let now: Double
@@ -532,38 +556,18 @@ private struct DeskRow: View {
         let m = AccountMood(a, now: now)
         let marked = (m.busy && (a.appOpen || a.cliSessions > 0)) || !m.flags.isEmpty || m.useFirst != nil
             || (a.usage?.resetCredits?.availableCount ?? 0) > 0
+        let used = a.usage.flatMap { MiniUsage.rows($0, now: now).isEmpty ? nil : $0 }
         NavigationLink(value: AccountRef(pid: peer.pid, id: a.id)) {
-            HStack(spacing: 12) {
-                AccountAvatar(account: a, size: Self.avatar)
-                VStack(alignment: .leading, spacing: 4) {
-                    DeskNameLine(account: a, packed: true)
-                    HStack(alignment: .firstTextBaseline, spacing: Self.markGap) {
-                        // 记号占着固定的宽，空闲时没有记号也占着（各行的那一句从同一处开始），和那一句的第一行对齐
-                        Text(verbatim: " ").font(.caption).frame(width: Self.mark).overlay { DeskMoodMark(mood: m) }
-                        Text(Texts.mood(m, now: now))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
+            // 字调大以后，用量的小条放到那几句的下面
+            RoomFor(fixed: 98, text: used == nil ? 0 : 165) { tall in
+                HStack(alignment: tall || size.isAccessibilitySize ? .top : .center, spacing: 12) {
+                    AccountAvatar(account: a, size: Self.avatar)
+                    VStack(alignment: .leading, spacing: 4) {
+                        words(a, m, marked: marked)
+                        if tall, let used { MiniUsage(usage: used, now: now).padding(.leading, Self.mark + Self.markGap).padding(.top, 2) }
                     }
-                    if marked {
-                        HStack(spacing: 8) {
-                            DeskWorkMark(account: a, mood: m, place: .inline)
-                            DeskFlagMark(mood: m, place: .inline)
-                            DeskResetMark(account: a, now: now, place: .inline)
-                            DeskUseFirstMark(mood: m, place: .inline)
-                        }
-                        .padding(.leading, Self.mark + Self.markGap)
-                    }
-                    if let rg = m.riskGlance {
-                        DeskRiskMark(text: rg).padding(.leading, Self.mark + Self.markGap)
-                    }
-                    DeskSafeguardMark(mood: m, now: now).padding(.leading, Self.mark + Self.markGap)
-                    DeskCheckMark(models: m.checked).padding(.leading, Self.mark + Self.markGap)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if let u = a.usage, !MiniUsage.rows(u, now: now).isEmpty {
-                    MiniUsage(usage: u, now: now).fixedSize()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if !tall, let used { MiniUsage(usage: used, now: now).fixedSize() }
                 }
             }
             .padding(.horizontal, Self.inset)
@@ -575,6 +579,35 @@ private struct DeskRow: View {
         .accessibilityLabel(deskLabel(a, m, now: now))
         .accessibilityHint("打开这个账号的页面")
     }
+
+    /// 名字和套餐、现在怎么样、那几样小标记和几句结论
+    @ViewBuilder
+    private func words(_ a: AccountStatus, _ m: AccountMood, marked: Bool) -> some View {
+        DeskNameLine(account: a, packed: true)
+        HStack(alignment: .firstTextBaseline, spacing: Self.markGap) {
+            // 记号占着固定的宽，空闲时没有记号也占着（各行的那一句从同一处开始），和那一句的第一行对齐
+            Text(verbatim: " ").font(.caption).frame(width: Self.mark).overlay { DeskMoodMark(mood: m) }
+            Text(Texts.mood(m, now: now))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .twoLines()
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if marked {
+            TagLine(spacing: 8) {
+                DeskWorkMark(account: a, mood: m, place: .inline)
+                DeskFlagMark(mood: m, place: .inline)
+                DeskResetMark(account: a, now: now, place: .inline)
+                DeskUseFirstMark(mood: m, place: .inline)
+            }
+            .padding(.leading, Self.mark + Self.markGap)
+        }
+        if let rg = m.riskGlance {
+            DeskRiskMark(text: rg).padding(.leading, Self.mark + Self.markGap)
+        }
+        DeskSafeguardMark(mood: m, now: now).padding(.leading, Self.mark + Self.markGap)
+        DeskCheckMark(models: m.checked).padding(.leading, Self.mark + Self.markGap)
+    }
 }
 
 /// 名字和套餐（第三方 API 账号是它的模型）：放不下套餐的徽章时只放档位的小徽记（卡片、紧凑的一行共用）
@@ -582,31 +615,46 @@ private struct DeskNameLine: View {
     let account: AccountStatus
     /// 紧凑的一行里：套餐紧跟在名字后面（卡片上靠右；一行里靠右就挨着右边的用量了）
     var packed = false
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         let a = account
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 6) {
+        if size > .large {
+            // 字调大以后放不下的换到下一行，都写全
+            TagLine {
                 name(a)
-                if !packed { Spacer(minLength: 4) }
-                if a.isAPI {
-                    Text(a.model ?? "第三方 API").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                } else if !a.plan.isEmpty {
-                    PlanBadge(plan: a.plan, tier: a.tier)
-                }
-                if packed { Spacer(minLength: 0) }
+                plan(a)
             }
-            HStack(spacing: 6) {
-                name(a)
-                if !packed { Spacer(minLength: 4) }
-                if !a.isAPI, AccountShelf.knownTiers.contains(a.tier) { TierMark(tier: a.tier, size: 10) }
-                if packed { Spacer(minLength: 0) }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    name(a)
+                    if !packed { Spacer(minLength: 4) }
+                    plan(a).ownWidth()
+                    if packed { Spacer(minLength: 0) }
+                }
+                HStack(spacing: 6) {
+                    name(a)
+                    if !packed { Spacer(minLength: 4) }
+                    if !a.isAPI, AccountShelf.knownTiers.contains(a.tier) { TierMark(tier: a.tier, size: 10) }
+                    if packed { Spacer(minLength: 0) }
+                }
             }
         }
     }
 
     private func name(_ a: AccountStatus) -> some View {
-        Text(Texts.nonEmpty(a.name) ?? "账号").font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+        Text(Texts.nonEmpty(a.name) ?? "账号").font(.callout.weight(.semibold)).oneLine().truncationMode(.middle)
+    }
+
+    @ViewBuilder
+    private func plan(_ a: AccountStatus) -> some View {
+        if a.isAPI {
+            Text(a.model ?? "第三方 API").font(.caption).foregroundStyle(.secondary).oneLine()
+        } else if !a.plan.isEmpty {
+            PlanBadge(plan: a.plan, tier: a.tier)
+        }
     }
 }
 
@@ -619,7 +667,7 @@ private struct DeskCheckMark: View {
     var body: some View {
         if !models.isEmpty {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) { items }
+                HStack(spacing: 10) { items }.ownWidth()
                 VStack(alignment: .leading, spacing: 2) { items }
             }
             .font(.caption)
@@ -631,7 +679,7 @@ private struct DeskCheckMark: View {
         ForEach(models) { m in
             HStack(spacing: 5) {
                 Circle().fill(Palette.fingerprint(m.shownVerdict)).frame(width: 6, height: 6)
-                Text(Texts.fingerprintGlance(m)).lineLimit(1)
+                Text(Texts.fingerprintGlance(m)).oneLine().fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -644,7 +692,7 @@ private struct DeskRiskMark: View {
     var body: some View {
         HStack(spacing: 5) {
             Circle().fill(Color.red).frame(width: 6, height: 6)
-            Text(text).lineLimit(1)
+            Text(text).oneLine().fixedSize(horizontal: false, vertical: true)
         }
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -660,7 +708,7 @@ private struct DeskSafeguardMark: View {
         if let until = mood.safeguardUntil {
             HStack(spacing: 5) {
                 Circle().fill(Color.orange).frame(width: 6, height: 6)
-                Text(Texts.safeguardGlance(until: until, now: now)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                Text(Texts.safeguardGlance(until: until, now: now)).twoLines().fixedSize(horizontal: false, vertical: true)
             }
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -739,7 +787,7 @@ private struct DeskResetMark: View {
                 ForEach(0..<drawn, id: \.self) { _ in Image(systemName: "ticket.fill") }
                 if n > drawn { Text("+\(n - drawn)").monospacedDigit() }
                 if let epoch = rc.nextExpiresEpoch {
-                    Text(Texts.expiryText(epoch: epoch, now: now)).lineLimit(1).padding(.leading, 2)
+                    Text(Texts.expiryText(epoch: epoch, now: now)).oneLine(2).padding(.leading, 2)
                 }
             }
             .markStyle(place)
@@ -820,7 +868,7 @@ struct MoodLine: View {
             }
         }
         .font(.caption)
-        .lineLimit(2)
+        .twoLines()
     }
 
     static func text(_ m: AccountMood, now: Double) -> String {

@@ -419,11 +419,16 @@ extension Texts {
 
     /// 标题下面那一行小字（Mac App 的 costSessionLine）：「studio-mac · 工作 · ~/work/app」：几台电脑的会话放在一起时是哪台电脑、用过的账号（以前的
     /// cca 标题就是它，不再写）、工作目录（电脑把主目录写成了 ~；没有的不写）；不写是哪个工具（按工具分组了）。都没有时是空的，那一行不画。
-    /// 手机上窄，请求数挪到展开以后的「请求」（costSessionRequests），不然目录总被挤掉
-    static func costSessionLine(_ x: CostSessionItem, machines: Bool) -> String {
-        // 目录里的「/」后面不断行（U+2060）：放不下时整个目录挪到第二行，不在「~/」后面断开
-        let dir = x.session.dir.map { $0.replacingOccurrences(of: "/", with: "/\u{2060}") }
+    /// 手机上窄，请求数挪到展开以后的「请求」（costSessionRequests），不然目录总被挤掉。huge：见 wholeDir
+    static func costSessionLine(_ x: CostSessionItem, machines: Bool, huge: Bool) -> String {
+        let dir = x.session.dir.map { wholeDir($0, huge: huge) }
         return [machines ? x.peer.name : nil, x.titled ? costSessionAccount(x) : nil, dir].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// 和别的写在一行里的目录：「/」后面不断行（U+2060），放不下时整个目录挪到第二行，不在「~/」后面断开。最大的三档字号（huge）一行只有十来个
+    /// 字母，整个目录一行也写不下、会从词中间断开：只管「~/」，别的「/」后面照系统的断（Android 的字最多两倍，用不着）
+    static func wholeDir(_ dir: String, huge: Bool) -> String {
+        dir.replacingOccurrences(of: huge ? "~/" : "/", with: huge ? "~/\u{2060}" : "/\u{2060}")
     }
 
     /// 展开以后的「评审的会话」：这是评审自己的对话时，它评的那个会话的标题；别的是 nil

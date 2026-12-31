@@ -68,11 +68,7 @@ struct LaunchSheet: View {
                     }
                 } header: {
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "desktopcomputer").foregroundStyle(.secondary).accessibilityHidden(true)
-                            Text(peer.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).textCase(nil).lineLimit(1)
-                            if let team = peer.team { TeamTag(name: team, tier: model.teamTier(team, on: peer)).textCase(nil) }
-                        }
+                        MachineHeader(peer: peer).textCase(nil)
                         if launcher != nil {
                             Text(picksAccounts ? "选择电脑上的一个模板和一个账号：文件夹、参数都按模板设置（在电脑上修改），启动后会打开它的终端。"
                                  : "选择电脑上的一个模板：账号、文件夹、参数都按模板设置（在电脑上修改），启动后会打开它的终端。")
@@ -105,7 +101,7 @@ struct LaunchSheet: View {
                 }
                 if let t = template, let by = reviewer {
                     Section {
-                        Toggle(Texts.reviewLaunch, isOn: $review).disabled(working)
+                        Toggle(Texts.reviewLaunch, isOn: $review).toggleStyle(.roomy).disabled(working)
                     } footer: {
                         Text(Texts.reviewLaunchNote(by, lead: t.swarm != nil))
                     }
@@ -179,6 +175,7 @@ struct LaunchSheet: View {
             Text(barNote)
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
+        .cappedSize()
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
         .pageColumn()
@@ -269,33 +266,37 @@ private struct TemplateRow: View {
     let withAccount: Bool
     let picked: Bool
     let pick: () -> Void
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
+        // 字大到一行只有几个字时，勾放到头像下面，字用上整行
+        let below = size.isAccessibilitySize
         Button(action: pick) {
             HStack(alignment: .top, spacing: 12) {
-                mark
+                VStack(spacing: 8) {
+                    mark
+                    if below { PickMark(picked: picked) }
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(Texts.nonEmpty(template.name) ?? Texts.templateTool(template, withAccount: withAccount))
-                        .font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
-                    Text(Texts.templateTool(template, withAccount: withAccount)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        .font(.body.weight(.medium)).foregroundStyle(.primary).oneLine()
+                    Text(Texts.templateTool(template, withAccount: withAccount)).font(.caption).foregroundStyle(.secondary).oneLine()
                     if let d = Texts.nonEmpty(template.dir) {
-                        Text(d).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        Text(d).font(.caption).foregroundStyle(.secondary).oneLine().truncationMode(.middle)
                     }
                     if let x = Texts.nonEmpty(template.args) {
-                        Text(x).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+                        Text(x).font(.caption2.monospaced()).foregroundStyle(.secondary).twoLines()
                     }
                     if let k = Texts.nonEmpty(Texts.templateKnobs(template)) {
-                        Text(k).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(k).font(.caption).foregroundStyle(.secondary).oneLine()
                     }
                     // 带着「协作」的：起的会话当领队，队员用那台电脑上圈的账号（这里挑不了，领队自己点名）
                     if let s = template.swarm {
-                        Label(Texts.templateSwarm(s), systemImage: "person.3").font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                        Label(Texts.templateSwarm(s), systemImage: "person.3").font(.caption).foregroundStyle(.secondary).lines(3, big: 8)
                     }
                 }
-                Spacer(minLength: 6)
-                Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(.tint)
-                    .opacity(picked ? 1 : 0)
-                    .accessibilityHidden(true)
+                Spacer(minLength: below ? 0 : 6)
+                if !below { PickMark(picked: picked) }
             }
             .contentShape(Rectangle())
         }
@@ -322,28 +323,32 @@ private struct PickRow: View {
     let picked: Bool
     let now: Double
     let pick: () -> Void
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
+        // 同模板那一行
+        let below = size.isAccessibilitySize
         Button(action: pick) {
-            HStack(spacing: 12) {
-                if let status {
-                    AccountAvatar(account: status, size: 30)
-                } else {
-                    Glyph(systemName: "person.fill")
+            HStack(alignment: below ? .top : .center, spacing: 12) {
+                VStack(spacing: 8) {
+                    if let status {
+                        AccountAvatar(account: status, size: 30)
+                    } else {
+                        Glyph(systemName: "person.fill")
+                    }
+                    if below { PickMark(picked: picked) }
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(Texts.nonEmpty(account.name) ?? "账号").font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
+                    TagLine {
+                        Text(Texts.nonEmpty(account.name) ?? "账号").font(.body.weight(.medium)).foregroundStyle(.primary).oneLine()
                         if let s = status, !s.plan.isEmpty { PlanBadge(plan: s.plan, tier: s.tier) }
                     }
                     if let s = status {
                         MoodLine(mood: AccountMood(s, now: now), prefix: s.isAPI ? "第三方 API" : nil, now: now)
                     }
                 }
-                Spacer(minLength: 6)
-                Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(.tint)
-                    .opacity(picked ? 1 : 0)
-                    .accessibilityHidden(true)
+                Spacer(minLength: below ? 0 : 6)
+                if !below { PickMark(picked: picked) }
             }
             .contentShape(Rectangle())
         }

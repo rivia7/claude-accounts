@@ -120,13 +120,14 @@ private struct RiskPolicyCard: View {
                             if pendingIntercept != nil { ProgressView().controlSize(.small) }
                         }
                     }
+                    .toggleStyle(.roomy)
                     .disabled(blocked != nil)
 
                     ForEach(on ? settings.shown : [], id: \.self) { k in
                         if let item = settings.items[k] {
-                            HStack {
+                            SideOrBelow(spacing: nil, gap: 8) {
                                 Text(Texts.riskKnobShortLabel(k)).font(.callout)
-                                Spacer(minLength: 8)
+                            } right: {
                                 Menu {
                                     Picker(Texts.riskKnobLabel(k), selection: Binding(get: { item.value }, set: { n in
                                         if n != item.value { model.manage(.riskKnob(key: k, value: n), on: peer) }
@@ -179,7 +180,7 @@ private struct RiskToolGroup: View {
     var body: some View {
         let blocked = model.manageBlocked(peer)
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center) {
+            SideOrBelow(spacing: nil, gap: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(Texts.toolName(tool)) 账号")
                         .font(.title3.weight(.semibold))
@@ -188,7 +189,7 @@ private struct RiskToolGroup: View {
                         Text("共用 \(c) 个自定义 MCP / 插件 / 技能").font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                Spacer(minLength: 8)
+            } right: {
                 if canManage, settings?.watch[tool] != nil {
                     RiskWatchSwitch(peer: peer, tool: tool, on: watched).disabled(blocked != nil)
                 }
@@ -205,10 +206,10 @@ private struct RiskToolGroup: View {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(tombs) { tb in
                             VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 8) {
+                                SideOrBelow {
                                     Tag(text: "#\(tb.shortID)", color: .red)
                                     Text("「\(tb.hint)」").font(.callout.weight(.medium))
-                                    Spacer(minLength: 4)
+                                } right: {
                                     if canManage {
                                         Button("撤销") {
                                             model.manage(.riskUnbanTomb(tool: tool, tomb: tb.id), on: peer)
@@ -232,12 +233,14 @@ private struct RiskToolGroup: View {
                 Card("关联度过高的账号（≥ 70%）", systemImage: "point.3.connected.trianglepath.dotted") {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(clusters) { cl in
-                            HStack(spacing: 8) {
-                                Circle().fill(Color.red).frame(width: 7, height: 7)
-                                Text(cl.names.joined(separator: " ↔ "))
-                                    .font(.callout.weight(.semibold))
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Spacer(minLength: 4)
+                            SideOrBelow {
+                                HStack(spacing: 8) {
+                                    Circle().fill(Color.red).frame(width: 7, height: 7)
+                                    Text(cl.names.joined(separator: " ↔ "))
+                                        .font(.callout.weight(.semibold))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            } right: {
                                 Tag(text: "\(cl.names.count) 个互相关联", color: .red)
                             }
                         }
@@ -269,11 +272,11 @@ private struct RiskToolGroup: View {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(edges.prefix(12)) { e in
                             VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 8) {
+                                TagLine(spacing: 8) {
                                     Text("\(e.aName) ↔ \(e.bName)").font(.callout.weight(.medium))
                                     Tag(text: "关联度 \(e.pct)%", color: e.high ? .red : e.pct >= 40 ? .orange : nil)
-                                    Spacer(minLength: 4)
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 if !e.reasons.isEmpty {
                                     Text(e.reasons.map(\.text).joined(separator: "；"))
                                         .font(.caption)
@@ -290,9 +293,9 @@ private struct RiskToolGroup: View {
                 Card("不再提醒的项目", systemImage: "bell.slash") {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(muted) { m in
-                            HStack(spacing: 8) {
-                                Label(m.label, systemImage: "folder").font(.callout).lineLimit(1)
-                                Spacer(minLength: 6)
+                            SideOrBelow(gap: 6) {
+                                Label(m.label, systemImage: "folder").font(.callout).oneLine()
+                            } right: {
                                 if canManage {
                                     Button("恢复提醒") {
                                         model.manage(.riskUnmute(tool: tool, repo: m.repo), on: peer)
@@ -352,6 +355,7 @@ private struct RiskWatchSwitch: View {
 
 private struct RiskAccountRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var size
     let peer: Peer
     let account: AccountStatus
     let canManage: Bool
@@ -363,13 +367,13 @@ private struct RiskAccountRow: View {
         let rk = a.risk
         VStack(alignment: .leading, spacing: 8) {
             NavigationLink(value: AccountRef(pid: peer.pid, id: a.id)) {
-                HStack(spacing: 12) {
+                HStack(alignment: size.isAccessibilitySize ? .top : .center, spacing: 12) {
                     AccountAvatar(account: a, size: 32)
                     VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(Texts.nonEmpty(a.name) ?? "账号").font(.callout.weight(.semibold)).lineLimit(1)
+                        SideOrBelow(spacing: 6, below: 4) {
+                            Text(Texts.nonEmpty(a.name) ?? "账号").font(.callout.weight(.semibold)).oneLine()
                             if !a.plan.isEmpty { PlanBadge(plan: a.plan, tier: a.tier) }
-                            Spacer(minLength: 4)
+                        } right: {
                             if let rk {
                                 Tag(text: Texts.riskBadgeText(rk), color: Palette.risk(rk))
                             }
@@ -377,7 +381,7 @@ private struct RiskAccountRow: View {
                         Text(summaryLine(rk))
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .lineLimit(2)
+                            .twoLines(6)
                     }
                 }
                 .contentShape(Rectangle())
@@ -385,7 +389,7 @@ private struct RiskAccountRow: View {
             .buttonStyle(.plain)
 
             if canManage, let rk, rk.suspect != nil, !rk.banned {
-                HStack(spacing: 8) {
+                TagLine(spacing: 8) {
                     Button("误报") {
                         model.manage(.riskUnbanAccount(account: a.id), on: peer)
                     }
@@ -419,6 +423,7 @@ private struct RiskAccountRow: View {
 /// 账号详情页的「账号风控」一节（Mac App 的 `RiskSection`；仅官方账号有 `account.risk` 时展示）
 struct AccountRiskSection: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var size
     let peer: Peer
     let account: AccountStatus
     @State private var confirmingBan = false
@@ -429,10 +434,10 @@ struct AccountRiskSection: View {
             let blocked = model.manageBlocked(peer)
             let hostAccounts = model.status(peer)?.accounts ?? []
             VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                SideOrBelow(alignment: .firstTextBaseline) {
                     Text(Texts.riskTitle).font(.headline)
                     Tag(text: Texts.riskBadgeText(rk), color: Palette.risk(rk))
-                    Spacer(minLength: 4)
+                } right: {
                     Menu {
                         if model.hasRiskCheck(peer) {
                             Button { model.openRisk(on: peer, .check) } label: {
@@ -492,8 +497,11 @@ struct AccountRiskSection: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
+                        // 字大到一行只有几个字时，扣几分的标签放到上面
+                        let row = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
                         ForEach(rk.factors) { f in
-                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            row {
                                 Tag(text: "+\(f.points) 分", color: f.hard || f.points >= 25 ? .red : .orange)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(f.title)
@@ -518,17 +526,19 @@ struct AccountRiskSection: View {
                                 .foregroundStyle(.secondary)
                             ForEach(rk.linked) { item in
                                 let target = hostAccounts.first { $0.tool == account.tool && !$0.isAPI && $0.name == item.name }
-                                HStack(spacing: 8) {
-                                    Circle()
-                                        .fill(item.high ? Color.red : item.pct >= 40 ? Color.orange : Color.secondary)
-                                        .frame(width: 6, height: 6)
-                                    if let target {
-                                        NavigationLink(value: AccountRef(pid: peer.pid, id: target.id)) {
-                                            Text(item.name).font(.callout.weight(.medium)).foregroundStyle(Color.accentColor)
+                                TagLine(spacing: 8) {
+                                    HStack(spacing: 8) {
+                                        Circle()
+                                            .fill(item.high ? Color.red : item.pct >= 40 ? Color.orange : Color.secondary)
+                                            .frame(width: 6, height: 6)
+                                        if let target {
+                                            NavigationLink(value: AccountRef(pid: peer.pid, id: target.id)) {
+                                                Text(item.name).font(.callout.weight(.medium)).foregroundStyle(Color.accentColor)
+                                            }
+                                            .buttonStyle(.plain)
+                                        } else {
+                                            Text(item.name).font(.callout.weight(.medium))
                                         }
-                                        .buttonStyle(.plain)
-                                    } else {
-                                        Text(item.name).font(.callout.weight(.medium))
                                     }
                                     Text("关联度 \(item.pct)%")
                                         .font(.caption.weight(.medium))
@@ -537,7 +547,7 @@ struct AccountRiskSection: View {
                                         Text("· \(item.summary)")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
-                                            .lineLimit(1)
+                                            .oneLine()
                                     }
                                 }
                             }

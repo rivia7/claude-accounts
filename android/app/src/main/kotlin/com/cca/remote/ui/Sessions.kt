@@ -258,7 +258,7 @@ private fun OpenRemoteRow(model: AppModel, state: AppState, p: Peer) {
         hint = blocked ?: "请电脑打开「远程会话」：之后在终端里启动的会话可以接入",
     ) {
         if (blocked != null && running == null) {
-            Text(blocked, style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Text(blocked, style = Type.caption, color = palette.secondary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         }
     }
 }
@@ -410,7 +410,7 @@ internal fun swarmNote(block: List<RemoteSession>): String? {
  */
 @Composable
 private fun SwarmLine(tag: SwarmTag, turn: SwarmTurn?, note: String?) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    TagLine { name ->
         if (tag.worker) {
             Tag("队员 " + tag.name)
             Box(Modifier.clearAndSetSemantics { contentDescription = Texts.swarmTurn(turn) + "。" + Texts.swarmTurnHelp(turn) }) {
@@ -419,7 +419,7 @@ private fun SwarmLine(tag: SwarmTag, turn: SwarmTurn?, note: String?) {
         } else {
             Tag("领队", Glyph.People)
         }
-        note?.let { Text(it, style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        note?.let { Text(it, style = Type.caption, color = palette.secondary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis, modifier = name) }
     }
 }
 
@@ -438,6 +438,19 @@ private fun swarmColor(t: SwarmTurn?): Color? =
         SwarmTurn.State.Failed -> palette.red
         else -> null
     }
+
+/** 接不上的会话（iPhone 的 state(ending:)）：正在结束；宿主没有回应（被挂起了、睡着了）是「无响应」；离线 */
+@Composable
+private fun SessionState(s: RemoteSession, ending: Boolean) {
+    if (ending) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Spinner(14.dp)
+            Text("正在结束…", style = Type.caption, color = palette.secondary)
+        }
+    } else if (!s.attachable) {
+        Text(if (s.busy) "无响应" else "离线", style = Type.caption, color = palette.secondary)
+    }
+}
 
 /**
  * 一个会话：状态点、名字（起了别名的是别名，后面灰着写是哪个程序、哪个账号）、内容简介、在哪个文件夹、开了多久；点一下接入（终端那一页）。
@@ -467,6 +480,8 @@ internal fun SessionRow(
     swarmNote: String? = null,
 ) {
     val ending = s.sid in state.endingSessions
+    // 字大到右边那几个字占掉三分之一行时，它写到下面
+    val below = fewWords()
     val detail = Texts.sessionDetail(s, now, state.sessionCents(s, p))
     val canEnd = s.attachable && s.info.canEnd && !ending
     var confirming by remember(s.sid) { mutableStateOf(false) }
@@ -632,18 +647,18 @@ internal fun SessionRow(
             StatusDot(if (s.attachable) Dot.On else if (s.busy) Dot.Busy else Dot.Off)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TagLine { name ->
                     Text(
                         Texts.sessionName(s),
                         style = Type.body.copy(fontWeight = FontWeight.Medium),
                         color = palette.primary,
-                        maxLines = 1,
+                        maxLines = oneLine(),
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        modifier = name,
                     )
                     // 起了别名的：后面再写是哪个程序、哪个账号（和 Mac App 一样）
                     Texts.sessionAside(s)?.let {
-                        Text(it, style = Type.subheadline, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        Text(it, style = Type.subheadline, color = palette.secondary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis, modifier = name)
                     }
                     if (s.info.viewOnly) Tag("只看", Glyph.Eye)
                     if (open != null) Tag("已接入", color = palette.green)
@@ -651,21 +666,21 @@ internal fun SessionRow(
                 s.info.swarm?.let { SwarmLine(it, s.info.turn, swarmNote) }
                 // 内容简介（会话的标题）：有才有
                 Texts.nonEmpty(s.info.topic)?.let {
-                    Text(it, style = Type.subheadline, color = palette.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(it, style = Type.subheadline, color = palette.primary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis)
                 }
                 // 并行评审有意见等着定交不交（Codex、Antigravity 的会话，能操作的配对才有：会话的说明里的 review；Mac App 会话那一行底下的那一排）：
                 // 接进去在终端上面定
                 s.info.review?.takeIf { it.pending }?.let { r ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         GlyphIcon(Glyph.Bubble, tint = palette.secondary, size = 14.dp)
-                        Text(Texts.reviewWaiting(r.n, r.to), style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(Texts.reviewWaiting(r.n, r.to), style = Type.caption, color = palette.secondary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis)
                     }
                 }
                 // 共享着的（会话的说明里的 shared，能操作的配对才有）：给了几个；给了谁在长按菜单的「共享…」里看
                 if (s.info.shared > 0) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         GlyphIcon(Glyph.People, tint = palette.secondary, size = 14.dp)
-                        Text(Texts.shareRow(s.info.shared), style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(Texts.shareRow(s.info.shared), style = Type.caption, color = palette.secondary, maxLines = oneLine(), overflow = TextOverflow.Ellipsis)
                     }
                 }
                 if (detail.isNotEmpty()) {
@@ -673,10 +688,11 @@ internal fun SessionRow(
                         detail,
                         style = Type.caption.copy(fontFeatureSettings = Type.digits),
                         color = palette.secondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.MiddleEllipsis,
+                        maxLines = oneLine(4),
+                        overflow = middleCut(),
                     )
                 }
+                if (below) SessionState(s, ending)
             }
             Spacer(Modifier.width(6.dp))
             when {
@@ -685,12 +701,7 @@ internal fun SessionRow(
                     Box(handle.size(44.dp).semantics { contentDescription = "拖动调整先后" }, contentAlignment = Alignment.Center) {
                         GlyphIcon(Glyph.Handle, tint = palette.tertiary, size = 22.dp)
                     }
-                ending -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Spinner(14.dp)
-                    Text("正在结束…", style = Type.caption, color = palette.secondary)
-                }
-                // 宿主没有回应（被挂起了、睡着了）是「无响应」
-                !s.attachable -> Text(if (s.busy) "无响应" else "离线", style = Type.caption, color = palette.secondary)
+                ending || !s.attachable -> if (!below) SessionState(s, ending)
                 else -> GlyphIcon(Glyph.Chevron, tint = palette.tertiary, size = 14.dp)
             }
         }

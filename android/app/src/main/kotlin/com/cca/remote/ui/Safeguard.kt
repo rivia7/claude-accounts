@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -36,7 +35,6 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.cca.remote.kit.AccountSafeguard
@@ -158,14 +156,14 @@ private fun SafeguardRow(a: AccountStatus, total: HostSafeguard, now: Double, op
     ) {
         AccountAvatar(a, 32.dp)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            TagLine { name ->
                 Text(
                     Texts.nonEmpty(a.name) ?: "账号",
                     style = Type.callout.copy(fontWeight = FontWeight.SemiBold),
                     color = p.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.MiddleEllipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+                    maxLines = oneLine(),
+                    overflow = middleCut(),
+                    modifier = name,
                 )
                 if (a.plan.isNotEmpty()) PlanBadge(a.plan, a.tier)
                 if (a.isAPI) Text("第三方 API", style = Type.caption, color = p.secondary, maxLines = 1)
@@ -200,9 +198,7 @@ private fun SafeguardWarnCard(model: AppModel, state: AppState, peer: Peer, item
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(Texts.safeguardWarnLabel, style = Type.callout, color = if (blocked == null) palette.primary else palette.secondary)
-                    if (pending != null) Spinner(14.dp)
-                    Spacer(Modifier.weight(1f))
+                    SwitchLabel(Texts.safeguardWarnLabel, blocked == null, pending = pending != null)
                     Switch(
                         checked = on,
                         onCheckedChange = null,
@@ -226,8 +222,7 @@ private fun SafeguardWarnCard(model: AppModel, state: AppState, peer: Peer, item
 fun SafeguardSection(model: AppModel, peer: Peer, account: AccountStatus, total: HostSafeguard, now: Double) {
     val g = account.safeguard
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SectionTitle(Texts.safeguardTitle, Modifier.weight(1f))
+        SideOrBelow(left = { name -> SectionTitle(Texts.safeguardTitle, name) }) {
             ManageAction("查看全部账号", "查看全部账号", Glyph.Hand, busy = false, blocked = null, hint = "打开这台电脑的账号风控，看每个 Claude 账号触发过几次") {
                 model.openRisk(peer, RiskMode.Safeguard)
             }

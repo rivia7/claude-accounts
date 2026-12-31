@@ -755,6 +755,19 @@ fun <T> SegmentedChoice(options: List<Pair<T, String>>, selected: T, spoken: Str
     }
 }
 
+/** 铺满一行、各段平分的分段按钮（总览上选工具、设置里的外观）用的字：照系统的字号，最长的那个在一段里放不下时几段一起收到放得下
+ *  （一段两边各留 12dp），不丢掉「ChatGPT」的最后一个字母，也不折成两行、比旁边的高出一截 */
+@Composable
+fun SegmentsFit(labels: List<String>, style: TextStyle, row: @Composable (TextStyle) -> Unit) {
+    BoxWithConstraints {
+        val measurer = rememberTextMeasurer()
+        val density = LocalDensity.current
+        val room = maxWidth / labels.size - 25.dp
+        val widest = with(density) { labels.maxOf { measurer.measure(it, style, maxLines = 1, softWrap = false).size.width }.toDp() }
+        row(if (widest <= room) style else style.copy(fontSize = with(density) { (style.fontSize.toDp() * (room / widest)).toSp() }))
+    }
+}
+
 /** 分段按钮上的字：一排里有中文也有纯英文的（「风险检测」「SafeGuard」）时两种高低要齐。英文字体上下的留白比中文的小，照各自的高度居中，英文的
  *  高出 2dp；行高定成一样、多出来的照字体上下的比例分，差不到半个 dp。按钮里留给字的只有 16dp 高，比这一行矮：用的地方不限高、照中间放
  *  （wrapContentHeight），不然中文的下沿被切掉，字号大了切得更多 */
