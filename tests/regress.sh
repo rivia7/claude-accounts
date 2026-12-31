@@ -201,7 +201,7 @@ ours() {   # ours 模式：命令行对得上、是这一份沙箱的进程号�
 		echo "$p"
 	done
 }
-gone() { local i; for i in 1 2 3 4 5 6 7 8 9 10; do [ -n "$(ours "$1")" ] || return 0; sleep 0.2; done; return 1; }   # 进程都退出了（只看这一份沙箱的）
+gone() { local i; for ((i = 0; i < ${2:-10}; i++)); do [ -n "$(ours "$1")" ] || return 0; sleep 0.2; done; return 1; }   # gone 模式 [看几遍]：进程都退出了（只看这一份沙箱的）；没说看几遍的是 10 遍，两秒多
 fpof() { printf '%s' "$1" | shasum -a 256 | cut -c1-16; }   # 节点的摘要（node_fp）：类型|服务器|端口|TLS 域名
 FPA=$(fpof 'ss|192.0.2.1|8388|'); FPB=$(fpof 'ss|192.0.2.2|8388|'); FPD=$(fpof 'ss|192.0.2.4|8388|')
 ln -sf /usr/share/zoneinfo/Asia/Taipei "$T/localtime.tpe"
@@ -251,7 +251,9 @@ j.update({"rateLimitResetCredits": {"availableCount": int(resets), "credits": [
 }
 alast() { lastline "$1" agy.log; }
 agy_noperm() { sed 's/, "permissions": {[^}]*}}/}/; s/ --settings {"permissions": {[^}]*}}//'; }   # 去掉 --settings 里 cca 加的 permissions（挡住登录凭证的 deny，另有用例）
-snap() { gone '_?(usage|fp|risk)-sync'; ( cd "$H/.cca" && find . -type f ! -path '*/chrome/*' ! -path '*/desktop/*' ! -name 'cm-*' ! -name '*.lock' | LC_ALL=C sort | while IFS= read -r f; do printf '%s ' "$f"; shasum < "$f"; done ) | shasum; }   # ~/.cca 里文件的摘要（上一条 cca ls 在后台起的同步写完了再算）
+# ~/.cca 里文件的摘要。前面的命令（cca ls）在后台起的那些写完了再算：它们是最低的优先级，机器忙时要好几秒，写在前后两次摘要之间，就成了
+# 「读 state 写了文件」（4.2.7 发布时遇到的）。最多看 150 遍，半分钟多
+snap() { gone '_(update-fetch|team-sync|kernel-update|gui-fetch|core-nodes)|(key|cost|usage|fp|risk)-sync|cost-worker|fp-auto|remote-status$' 150; ( cd "$H/.cca" && find . -type f ! -path '*/chrome/*' ! -path '*/desktop/*' ! -name 'cm-*' ! -name '*.lock' | LC_ALL=C sort | while IFS= read -r f; do printf '%s ' "$f"; shasum < "$f"; done ) | shasum; }
 waitmark() { local i; for i in $(seq 1 100); do [ "$(ls "$1"/cli-*.json 2>/dev/null | wc -l)" -ge "${2:-1}" ] && return 0; sleep 0.1; done; return 1; }   # 等账号目录里出现几份会话登记（默认 1 份）
 marks() { ls "$1"/cli-*.json 2>/dev/null | sed 's/.*cli-\([0-9]*\)\.json$/\1/'; }   # 登记的进程号，一行一个
 pstart() { "$TESTBIN" pstart "$1"; }   # 进程的启动时间戳（和 cca 一样的算法）
