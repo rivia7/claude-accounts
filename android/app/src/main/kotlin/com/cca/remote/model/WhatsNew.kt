@@ -21,6 +21,16 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.2.7",
+            title = "/btw、评审的窗口能用手指拖了，评审的账号在会话里就能换",
+            points = listOf(
+                CardPoint(Glyph.HandTap, "远程会话里，/btw 的面板、评审的窗口能用手指拖着翻了，不用再一下一下按方向键。Codex 的记录、/diff，Antigravity 展开的 /btw 也一样。"),
+                CardPoint(Glyph.People, "评审的账号在会话里就能换：Claude Code 输入 /reviewer --account，用方向键选；Codex、Antigravity 一句话开头写 +换评审。那台电脑上同一种工具的会话都跟着换。"),
+                CardPoint(Glyph.Computer, "/btw 现在就能拖。换账号、拖评审的窗口，要电脑上的 cca 更新到 4.2.7，再新启动会话。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Sessions,
+        ),
+        ReleaseNote(
             version = "4.2.6",
             title = "续接以前的会话：用原来的账号接着做",
             points = listOf(

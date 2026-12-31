@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.2.7", title: "/btw、评审的窗口能直接滚了，评审的账号在会话里就能换", points: [
+            .init(symbol: "hand.draw",
+                  text: "远程会话里，/btw 的面板、评审的窗口能直接滚了：在触控板上滑、转滚轮，手机上用手指拖。Codex 的记录、/diff，Antigravity 展开的 /btw 也一样。"),
+            .init(symbol: "person.2",
+                  text: "并行评审的账号在会话里就能换：Claude Code 里输入 /reviewer --account，能选的账号和额度都列出来，用方向键选，按回车换。评审的窗口里也有「换账号」。"),
+            .init(symbol: "terminal",
+                  text: "Codex、Antigravity 的会话里，一句话开头写 +换评审，就列出账号；再写 +换评审:2，换成第 2 个。评审的账号额度用完、登录失效时，会话里会告诉你怎么换。"),
+            .init(symbol: "arrow.triangle.2.circlepath",
+                  text: "这台电脑上同一种工具的会话都跟着换，正在评的那一次由原来的账号评完。更新以后新启动的会话才能换账号、滚评审的窗口；手机的 App 也要更新，Team 的服务器不用。"),
+        ], art: "open"),
         ReleaseNote(version: "4.2.6", title: "续接以前的会话：用原来的账号，在原来的文件夹里接着做", points: [
             .init(symbol: "clock.arrow.circlepath",
                   text: "「会话与评审」里以前的会话能接着做了：展开一个，点「续接」，就在终端里打开它，文件夹、账号都是原来的。评审导图的卡片上也有「续接」。"),

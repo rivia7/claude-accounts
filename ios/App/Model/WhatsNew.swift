@@ -22,6 +22,11 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 80, date: "12 月 31 日", title: "/btw、评审的窗口能用手指拖了，评审的账号在会话里就能换", points: [
+            .init(symbol: "hand.draw", text: "远程会话里，/btw 的面板、评审的窗口能用手指拖着翻了，不用再一下一下按方向键。Codex 的记录、/diff，Antigravity 展开的 /btw 也一样。"),
+            .init(symbol: "person.2", text: "评审的账号在会话里就能换：Claude Code 输入 /reviewer --account，用方向键选；Codex、Antigravity 一句话开头写 +换评审。那台电脑上同一种工具的会话都跟着换。"),
+            .init(symbol: "desktopcomputer", text: "/btw 现在就能拖。换账号、拖评审的窗口，要电脑上的 cca 更新到 4.2.7，再新启动会话。Team 的服务器不用更新。"),
+        ], art: "sessions"),
         ReleaseNote(n: 79, date: "12 月 31 日", title: "续接以前的会话：用原来的账号接着做", points: [
             .init(symbol: "terminal", text: "「会话与评审」里以前的会话，在手机上也能接着做：展开一个，点「续接」，那台电脑就在原来的文件夹里、用原来的账号打开它，手机接入它的终端。"),
             .init(symbol: "person.2", text: "原来的账号用不了的，先选一个；用得了的也能换一个，或者带上并行评审。评审导图的卡片上也有「续接」。"),
