@@ -12,10 +12,11 @@
 //! 别的进程发来的回 403）：
 //! - `POST /ev {"op": …}`：`hello`（会话开始）、`rows`（压缩以前先交来的）、`turn`（一轮做完了，优先按 `transcript` 旁路读 `.jsonl` 和
 //!   `subagents/`，读不到时回 `needRows: true` 让 mod 交 `rows`）、`stopped`（一轮没做完就停了：打断、出错）、`clear`（换了对话）、`chat`
-//!   （要窗口里的对话）、`ask`（用户问评审一句，`text`）、`set`（`/reviewer --model …`：换评审的模型这几样，`text` 是命令后面写的）、`pass`
-//!   （用户定了确凿问题交不交给 Claude：`ids` 是哪几次评的（`finding` 的 `id`），`send`）、`give`（用户选了交给 Claude：这几次（`ids`）的意见
-//!   合成交给 Claude 的一段，回在 `claude` 里，什么都不改；mod 写进对话以后再 `pass`）。马上回 `Server::doc`，`chat`、`ask` 带上整个 `chat`，
-//!   `set` 带上回给用户的一句 `text`
+//!   （要窗口里的对话）、`ask`（用户问评审一句，`text`）、`set`（`/reviewer --account …`、`--model …`：换评审的账号、模型这几样，`text` 是命令后面
+//!   写的）、`pass`（用户定了确凿问题交不交给 Claude：`ids` 是哪几次评的（`finding` 的 `id`），`send`）、`give`（用户选了交给 Claude：这几次
+//!   （`ids`）的意见合成交给 Claude 的一段，回在 `claude` 里，什么都不改；mod 写进对话以后再 `pass`）。马上回 `Server::doc`，`chat`、`ask`
+//!   带上整个 `chat`，`set` 带上回给用户的一句 `text`，或者没说换成哪个账号时给他选的名单 `pick`（`{value: 现在的, rows: [{set, name, more}]}`，
+//!   选了哪个再 `set` 它的 `set`）
 //! - `GET /next`：等评审的结果（最多挂 `HOLD` 秒），回 `doc` 加 `items`（`[意见…]`）、`chat`（对话里变了的那一截）
 //!
 //! 一次只评一份；正在评的时候又做完了几轮，评完接着把它们合在一起评。每做完一轮重新看一次设置（关掉了就不评，换了账号、模型就换）。
@@ -30,7 +31,7 @@ use super::log::{self, Outcome, Round};
 use super::record::{Record, NOTE_HEAD};
 use super::transcript::{Format, Transcript, Typed};
 use super::watch::{How, Watch, When};
-use super::{command, knobs_line, picked, Picked, ANEW_FLAG, ANEW_MARK, AREA, MARK};
+use super::{knobs_line, picked, Choice, Marks, Picked, ACCOUNT_FLAG, ANEW_FLAG, ANEW_MARK, AREA, MARK, SWAP_MARK};
 use crate::cmd::arity;
 use crate::cmd::mods::http::{ok_json, peer_pid, refuse, take_request, Request, BODY_MAX};
 use crate::cmd::mods::{alive, id_ok};
@@ -44,6 +45,7 @@ use crate::py::re::Re;
 use crate::py::time::{monotonic, strftime_local, time};
 use crate::py::{exit, fs, json, path, signal, uni, R};
 use crate::{dict, re};
+use std::collections::HashMap;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -72,6 +74,8 @@ const SETTLE: f64 = 1.5;
 const QUIET: f64 = 0.06;
 /// 收场时最多等这么久（秒）把给副本记的信任去掉（别的命令可能正占着锁）
 const FORGET_WAIT: f64 = 20.0;
+/// 列能选的账号时，最多等这么久（秒）看各自的套餐、额度：等不到的只列名字（这时别的请求都等着它）
+const QUOTA_WAIT: f64 = 4.0;
 /// 一句话开头写了 `+评审`、还在评审：钩子最多等这么久（秒）它出结果再交（同 Claude Code 的 mod 的 `GATE_WAIT_MS`）
 pub(super) const GATE: f64 = 15.0;
 
@@ -126,6 +130,12 @@ enum Word {
     Not,
     /// 没说（agy 自己接着干、斜杠命令、插进正在做的一轮里又没写记号的一句）：接着等
     Open,
+}
+
+/// `/reviewer` 后面写的改设置的那些（`set`），回给用户的：一句话，或者一份名单让他选
+enum Reply {
+    Text(String),
+    Pick(Dict),
 }
 
 /// 还没答完的一句：它的回答写在对话的哪一行
@@ -219,6 +229,15 @@ struct Server {
     actual: Actual,
     actual_of: String,
     last: Option<Outcome>,
+    /// 上次的结果是谁的（`工具:账号目录名`）：换了人就不算了
+    last_of: String,
+    /// 能选来评审的账号，连同套餐、额度；照用户写的改设置（测试里都换掉）；Codex、agy 的会话里上次列出来的（`工具:账号目录名`）：`+换评审:2`
+    /// 说的是它的第二个，列过以后账号表变了也是
+    offers: fn(&'static Tool) -> Vec<(Choice, String)>,
+    apply: fn(&str, &Tool) -> Result<(String, bool), String>,
+    listed: Vec<String>,
+    /// 没评成是账号的事、在对话里说过怎么换了的那个账号（`工具:账号目录名`，不在账号表里了的是空的）：它评成过一次、换过账号以后再说
+    swap_told: Option<String>,
     busy: Option<Running>,
     /// 正在评的时候又做完了一轮
     again: bool,
@@ -278,11 +297,13 @@ fn marked_tip(gave: bool) -> String {
     format!("{head}用户这句话开头的 {MARK} 是 cca 的记号，意思是{what}，不是要你另做一次评审；照这句话后面写的做。")
 }
 
-/// 一句话开头写了 `ANEW_MARK`（让评审从头开始）：和 `marked_tip` 一样，记号原样在用户的话里，说清楚它和模型无关。gave：这一次另外交了
-/// 意见（远程会话里按了「交给 …」的，接在那一段后面）
-fn anew_tip(gave: bool) -> String {
+/// 一句话开头写了给 cca 的记号（`ANEW_MARK` 让评审从头开始、`SWAP_MARK` 换一个账号来评审）：和 `marked_tip` 一样，记号原样在用户的话里，说清楚
+/// 它和模型无关。gave：这一次另外交了意见（远程会话里按了「交给 …」的，接在那一段后面）
+fn aside_tip(marks: &Marks, gave: bool) -> String {
     let head = if gave { "" } else { NOTE_HEAD };
-    format!("{head}用户这句话开头的 {ANEW_MARK} 是 cca 的记号，意思是让并行评审从头开始，和你无关；照这句话后面写的做，后面没写别的就简单回一句好的。")
+    let said = [(marks.swap.is_some(), SWAP_MARK, "换一个账号来评审"), (marks.anew, ANEW_MARK, "让并行评审从头开始")];
+    let said: Vec<String> = said.iter().filter(|(on, ..)| *on).map(|(_, m, what)| format!("{m} 是{what}")).collect();
+    format!("{head}用户这句话开头给 cca 的记号和你无关（{}）；照这句话后面写的做，后面没写别的就简单回一句好的。", said.join("，"))
 }
 
 /// 交给 Claude 时说评的是哪一轮：那一轮用户说的头一句最多占几格
@@ -514,6 +535,28 @@ fn settings(reviewed: &'static Tool) -> Option<Picked> {
     picked(&fs::load_quiet(&CFG).and_then(|c| c.as_dict()).unwrap_or_default(), reviewed)
 }
 
+/// 能选来评审的账号，连同各自的套餐、额度：`Plus · 5h 13% · 周 41%`、`没登录`、`第三方 API · 域名`。后一半另起一个进程看（`review-accounts`：看登录、
+/// 对账的那些照 `t()` 走，这里一直开着、不该做；`CCA_RO`：什么都不写），没看成的只有名字
+fn offers(reviewed: &'static Tool) -> Vec<(Choice, String)> {
+    let more: HashMap<String, String> = std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            let mut env = environ();
+            env_set(&mut env, "CCA_TOOL", reviewed.name);
+            env_set(&mut env, "CCA_RO", "1");
+            let ask = Cmd::new([&*exe.to_string_lossy(), "review-accounts"]).env(env).timeout(QUOTA_WAIT);
+            ask.capture().stdin(In::Null).run().ok()
+        })
+        .map(|d| d.out().lines().filter_map(|l| l.split_once('\t')).map(|(k, v)| (k.to_string(), v.to_string())).collect())
+        .unwrap_or_default();
+    let all = super::choices_now(reviewed).into_iter();
+    all.map(|c| {
+        let more = more.get(&c.pick()).cloned().unwrap_or_default();
+        (c, more)
+    })
+    .collect()
+}
+
 /// 模型是哪一家的（看名字：`claude-…`、`gpt-…`、`o3`、`gemini-…`，前面可能带着 `models/`、`anthropic/` 这样的一段）；认不出是 None
 fn vendor(model: &str) -> Option<&'static str> {
     let m = model.trim().to_ascii_lowercase();
@@ -651,6 +694,27 @@ fn label(p: &Picked) -> String {
     format!("{} · {}", p.tool.label, p.key.as_deref().map(name_of).unwrap_or_default())
 }
 
+/// 会话里怎么换一个账号来评审
+fn how_to_swap(reviewed: &Tool) -> String {
+    match reviewed.kind {
+        Kind::Claude => format!("/reviewer {ACCOUNT_FLAG}"),
+        _ => format!("下一句话开头写 {SWAP_MARK}"),
+    }
+}
+
+/// 没评成是账号的事：额度用完了、登录失效了、会话开满了、封号了。照工具、cca 说的原因认，认错了只是多说半句
+fn is_account_trouble(why: &str) -> bool {
+    re!(
+        r"(?i)quota|usage limit|rate limit|limit reached|hit your .{0,24}limit|credit|billing|payment|unauthori[sz]ed|\b401\b|log(ged)? ?(in|out)\b|sign(ed)? ?(in|out)\b|额度|登录|封号|已经开着"
+    )
+    .found(why)
+}
+
+/// 请的是谁：`工具:账号目录名`（和 `Choice::pick` 同一种写法）
+fn whose(p: &Picked) -> String {
+    format!("{}:{}", p.tool.name, p.id)
+}
+
 impl Server {
     /// 说明里记下现在的样子（`cca reviewer` 读它）。说明已经不在了（会话还开着的时候卸载了 cca）就不再写：写了 ~/.cca 又长出来
     fn mark(&self, state: &str, why: &str) {
@@ -730,6 +794,16 @@ impl Server {
         let was = id(&self.who).zip(self.who.as_ref().map(|p| p.key.is_some()));
         if id(&p) != id(&self.who) {
             (self.actual, self.actual_of) = (Actual::default(), String::new());
+            // 换了人：上次的结果是以前那个的（关掉再打开、还是它的，照旧）
+            if let Some(now) = p.as_ref().map(whose).filter(|now| *now != self.last_of) {
+                (self.last, self.last_of) = (None, now);
+                // 钉着的那一句是它为什么没评成；还没说出去的「怎么换」也不用说了
+                self.swap_told = None;
+                self.items.retain(|it| it.as_dict().and_then(|d| d.str("kind")).as_deref() != Some("log"));
+                if self.busy.is_none() {
+                    self.say.clear();
+                }
+            }
         } else if p.as_ref().map(|p| &p.knobs) != self.who.as_ref().map(|p| &p.knobs) {
             // 只换了模型这几样（cca reviewer --model、/reviewer --model）：它用上以前状态栏写设置的，对话还是那一个
             self.actual = Actual { thread: std::mem::take(&mut self.actual.thread), ..Actual::default() };
@@ -859,8 +933,8 @@ impl Server {
         self.same_told = true;
         let theirs = if theirs.is_empty() { who.tool.label.to_string() } else { theirs };
         let text = format!(
-            "提醒：会话用的 {mine} 和评审用的 {theirs} 都是 {a} 的模型。照样评审，只是同一家的模型不容易看出彼此的问题；想换一个用 {}",
-            command(self.tool)
+            "提醒：会话用的 {mine} 和评审用的 {theirs} 都是 {a} 的模型。照样评审，只是同一家的模型不容易看出彼此的问题；想换一个：{}",
+            how_to_swap(self.tool)
         );
         self.items.push(V::Dict(dict! { "kind" => "say", "text" => text }));
     }
@@ -878,6 +952,7 @@ impl Server {
             Err(why) => {
                 self.reset(false);
                 self.say = format!("评审没成：{why}");
+                self.tell_swap("");
                 self.last = Some(Outcome::Failed);
                 self.mark("failed", &why);
                 return;
@@ -951,23 +1026,97 @@ impl Server {
         let _ = self.asks.send(Ask::Talk(Box::new(t)));
     }
 
-    /// `/reviewer --model …`：改这台电脑的设置（review.rs 的 set_knobs），回给用户的一句；改成了的，状态栏马上写新的
-    fn set(&mut self, text: &str) -> String {
+    /// `/reviewer --account …`、`--model …`：改这台电脑的设置（review.rs 的 `change`），回给用户的一句；没说换成哪个账号的，给一份名单选
+    fn set(&mut self, text: &str) -> Reply {
         // /reviewer --new：评审从头开始（只能单独写）
         let words: Vec<&str> = text.split_whitespace().collect();
         if words.contains(&ANEW_FLAG) {
-            if words.len() > 1 {
-                return format!("{ANEW_FLAG} 要单独写：/reviewer {ANEW_FLAG}");
-            }
-            return self.anew().unwrap_or_else(|why| why);
+            return Reply::Text(match words.len() {
+                1 => self.anew().unwrap_or_else(|why| why),
+                _ => format!("{ANEW_FLAG} 要单独写：/reviewer {ANEW_FLAG}"),
+            });
         }
-        match super::set_knobs(text) {
-            Ok(said) => {
-                let _ = self.reviewer();
-                said
+        let Some(only) = super::wants_list(text, self.tool) else { return Reply::Text(self.change(text)) };
+        let mut all = (self.offers)(self.tool);
+        all.retain(|(c, _)| only.is_none_or(|t| t.kind == c.tool.kind));
+        match &all[..] {
+            [] => Reply::Text(self.nobody(only)),
+            // 只写了工具的、它就这一个账号：不用选
+            [(one, _)] if only.is_some() => Reply::Text(self.change(&one.pick())),
+            _ => {
+                let rows =
+                    all.iter().map(|(c, more)| V::Dict(dict! { "set" => c.pick(), "name" => c.name(), "more" => more.as_str() }));
+                Reply::Pick(dict! { "value" => self.now(), "rows" => List::from_vec(rows.collect()) })
             }
-            Err(why) => why,
         }
+    }
+
+    /// 现在请的谁（`whose`）：账号不在了、没选的是 None
+    fn now(&mut self) -> Option<String> {
+        self.reviewer().ok().as_ref().map(whose)
+    }
+
+    /// 一个能选的都没有
+    fn nobody(&self, only: Option<&'static Tool>) -> String {
+        let of = |t: &&'static Tool| only.map_or(t.kind != self.tool.kind, |o| o.kind == t.kind);
+        let these: Vec<&'static Tool> = tools().iter().filter(of).collect();
+        let labels: Vec<&str> = these.iter().map(|t| t.label).collect();
+        let adds: Vec<String> = these.iter().map(|t| format!("{} add", t.cmd)).collect();
+        format!("还没有 {} 账号：先 {}", labels.join("、"), adds.join(" 或者 "))
+    }
+
+    /// 换评审的账号、模型这几样，回给用户的一句。改成了的，状态栏马上写新的；换了账号的在窗口里也记一笔，正在评的那一次说一声（它评完了
+    /// 不带给会话的模型：`finish`）
+    fn change(&mut self, text: &str) -> String {
+        let was = self.busy.as_ref().map(|r| (whose(&r.who), label(&r.who)));
+        let (mut said, moved) = match (self.apply)(text, self.tool) {
+            Ok(did) => did,
+            Err(why) => return why,
+        };
+        let now = self.now();
+        if let Some((_, by)) = was.filter(|(id, _)| moved && now.as_ref() != Some(id)) {
+            let see = if self.tool.kind == Kind::Claude { "，/reviewer 的窗口里看得到" } else { "" };
+            said.push_str(&format!("。正在评的这一次还是 {by} 在评：评完了不带给 {}{see}", self.tool.label));
+        }
+        if moved {
+            self.chat.push("note", &said, false);
+        }
+        said
+    }
+
+    /// 没评成（`say`）是这个账号（now，`whose`）的事，除了它还有能选的：在对话里说一次原因和怎么换。`say` 钉在输入框下面，只有一行、后面的截掉了，
+    /// Codex、agy 的会话里没有它；每次没评成都说就吵了
+    fn tell_swap(&mut self, now: &str) {
+        if self.swap_told.as_deref() == Some(now) || super::choices_now(self.tool).iter().all(|c| c.pick() == now) {
+            return;
+        }
+        self.swap_told = Some(now.to_string());
+        let text = format!("{}。换一个账号来评审：{}", self.say.trim_end_matches(['.', '。']), how_to_swap(self.tool));
+        self.items.push(V::Dict(dict! { "kind" => "log", "text" => text }));
+    }
+
+    /// Codex、agy 的会话里一句话开头写了 `+换评审[:账号]`：换成它，说一句；没写账号的把能选的列出来，带着编号（`+换评审:2`）
+    fn swap(&mut self, who: &str) -> String {
+        if !who.is_empty() {
+            let nth = who.parse::<usize>().ok().and_then(|n| self.listed.get(n.checked_sub(1)?)).cloned();
+            return self.change(&nth.unwrap_or_else(|| format!("{ACCOUNT_FLAG}={who}")));
+        }
+        let all = (self.offers)(self.tool);
+        if all.is_empty() {
+            return self.nobody(None);
+        }
+        let now = self.now();
+        self.listed = all.iter().map(|(c, _)| c.pick()).collect();
+        let row = |(i, (c, more)): (usize, &(Choice, String))| {
+            let sep = if more.is_empty() { "" } else { " · " };
+            let mark = if now.as_ref() == self.listed.get(i) { "（现在的）" } else { "" };
+            format!("{}. {}{sep}{more}{mark}", i + 1, c.name())
+        };
+        let rows: Vec<String> = all.iter().enumerate().map(row).collect();
+        format!(
+            "能选来评审的账号：\n{}\n换成哪一个，下一句话开头写 {SWAP_MARK}:编号（写名字也行）：从那以后每一轮的对话发给它，用它的额度",
+            rows.join("\n")
+        )
     }
 
     /// 评审从头开始（`/reviewer --new`、Codex 和 agy 的会话里一句话开头写 `ANEW_MARK`、远程会话里的「评审从头开始」）：它的那个对话不接着了，
@@ -1044,6 +1193,9 @@ impl Server {
             Ok(_) => How::Found,
         });
         self.watch.finished(how, monotonic());
+        if still && a.said.is_ok() {
+            self.swap_told = None;
+        }
         let seen = strftime_local("%H:%M", a.at);
         let mut round = Round { at: time(), secs: a.secs, outcome: Outcome::Failed, confirmed: 0, suspects: 0 };
         match a.said {
@@ -1064,6 +1216,9 @@ impl Server {
                     When::Plan => ("评审方案没成", "打算怎么做没评成"),
                 };
                 self.say = if still { format!("{what}（{who}）：{why}") } else { String::new() };
+                if still && is_account_trouble(&why) {
+                    self.tell_swap(&whose(&r.who));
+                }
                 self.chat.push("note", &format!("{missed}：{why}"), false);
                 self.again &= r.when != When::End;
                 self.record_round(&r.who, &r.actual, round, still);
@@ -1290,7 +1445,7 @@ impl Server {
         (self.offered, self.passed, self.declined) = (Vec::new(), Vec::new(), Vec::new());
         (self.shown, self.unseen, self.deliver) = (Vec::new(), Vec::new(), Vec::new());
         (self.turns, self.reviewed) = (0, 0);
-        self.last = None;
+        (self.last, self.swap_told) = (None, None);
         // 新的对话里另开一个评审的对话：以前那个用的模型、编号不算了
         (self.actual, self.actual_of) = (Actual::default(), String::new());
         self.record = Record::default();
@@ -1349,7 +1504,7 @@ impl Server {
         if matches!(&*op, "hello" | "stopped") {
             self.idle();
         }
-        let mut text = None;
+        let mut set = None;
         let mut claude = None;
         let ids = || -> Vec<u64> {
             let ids = d.list("ids").map(|l| l.items()).unwrap_or_default();
@@ -1359,14 +1514,16 @@ impl Server {
             "turn" if need_rows => {}
             "turn" => self.turn_done(),
             "ask" => self.ask(&d.str("text").unwrap_or_default()),
-            "set" => text = Some(self.set(&d.str("text").unwrap_or_default())),
+            "set" => set = Some(self.set(&d.str("text").unwrap_or_default())),
             "give" => claude = Some(self.give(&ids())),
             "pass" => self.pass(&ids(), d.get("send").and_then(|v| v.as_bool()) == Some(true)),
             _ => {}
         }
         let out = self.doc();
-        if let Some(t) = text {
-            out.set("text", t);
+        match set {
+            Some(Reply::Text(t)) => out.set("text", t),
+            Some(Reply::Pick(p)) => out.set("pick", p),
+            None => {}
         }
         if let Some(c) = claude {
             out.set("claude", c);
@@ -1448,14 +1605,10 @@ impl Server {
             None if first => vec![Typed { text: d.str("prompt").map(|s| s.to_string()).unwrap_or_default(), answered: false }],
             None => Vec::new(),
         };
-        // 开头写了 +重开评审：评审从头开始；后面还能接着写 +评审（和 Claude Code 的会话里一样）。插进正在做的一轮里的一句写了也算
-        let marks = |t: &Typed| {
-            let anew = super::anew_marked(&t.text);
-            (anew, super::marked(if anew { super::unmarked(&t.text) } else { &t.text }))
-        };
-        let (anew, marked) = typed.iter().map(marks).fold((false, false), |a, b| (a.0 || b.0, a.1 || b.1));
-        if marked && self.busy.is_some() && self.offered.is_empty() && !d.truthy("last") {
-            // 钩子过一会儿拿这一句再问：从头开始放到不用等了再做，只做一次
+        // 开头写的记号：+评审、+重开评审、+换评审，可以接着写几个（和 Claude Code 的会话里一样）。插进正在做的一轮里的一句写了也算
+        let marks = typed.iter().map(|t| super::marks(&t.text).0).fold(Marks::default(), Marks::and);
+        if marks.give && self.busy.is_some() && self.offered.is_empty() && !d.truthy("last") {
+            // 钩子过一会儿拿这一句再问：换人、从头开始放到不用等了再做，只做一次
             return dict! { "busy" => true, "wait" => true };
         }
         self.transcript.typed_done();
@@ -1469,15 +1622,15 @@ impl Server {
             return dict! { "busy" => self.busy.is_some(), "show" => show.join("\n\n") };
         }
         let spoke = first && typed.iter().any(|t| !t.answered && !(agy && slash(&t.text).is_some()));
-        let word = if marked {
+        let word = if marks.give {
             Word::Give
         } else if spoke {
             Word::Not
         } else {
             Word::Open
         };
-        if anew {
-            return self.on_anew(word);
+        if marks.anew || marks.swap.is_some() {
+            return self.on_aside(&marks, word);
         }
         self.on_prompt(word)
     }
@@ -1535,15 +1688,18 @@ impl Server {
         dict! { "busy" => self.busy.is_some(), "show" => show.join("\n\n"), "model" => model }
     }
 
-    /// 一句话开头写了 `ANEW_MARK`：评审从头开始，这一句照它后面写没写 `+评审` 处理（word），模型那头说清楚记号和它无关
-    fn on_anew(&mut self, word: Word) -> Dict {
-        let said = self.anew().unwrap_or_else(|why| why);
+    /// 一句话开头写了给 cca 的记号：换一个账号来评审（`SWAP_MARK`）、评审从头开始（`ANEW_MARK`）。等着的意见照这一句写没写 `+评审` 处理（word），
+    /// 模型那头说清楚记号和它无关
+    fn on_aside(&mut self, marks: &Marks, word: Word) -> Dict {
+        let swapped = marks.swap.as_deref().map(|who| self.swap(who));
+        let anew = marks.anew.then(|| self.anew().unwrap_or_else(|why| why));
         let out = self.on_prompt(word);
         let model = out.str("model");
-        let tip = anew_tip(model.is_some());
+        let tip = aside_tip(marks, model.is_some());
         out.set("model", model.map_or(tip.clone(), |t| format!("{t}\n\n{tip}")));
-        let show = out.str("show").unwrap_or_default();
-        out.set("show", if show.is_empty() { said } else { format!("{said}\n\n{show}") });
+        let show = out.str("show").map(|s| s.to_string()).filter(|s| !s.is_empty());
+        let show: Vec<String> = [swapped, anew, show].into_iter().flatten().collect();
+        out.set("show", show.join("\n\n"));
         out
     }
 
@@ -1864,6 +2020,11 @@ impl Server {
             actual: Actual::default(),
             actual_of: String::new(),
             last: None,
+            last_of: String::new(),
+            offers,
+            apply: super::change,
+            listed: Vec::new(),
+            swap_told: None,
             busy: None,
             again: false,
             watch: Watch::default(),
@@ -2166,6 +2327,154 @@ mod tests {
         }
     }
 
+    fn text(r: Reply) -> String {
+        match r {
+            Reply::Text(t) => t,
+            Reply::Pick(p) => panic!("{p:?}"),
+        }
+    }
+
+    /// 没评成是不是账号的事：真的见过的几句（Codex、agy、Claude Code 回的，cca 起它时说的）
+    #[test]
+    fn which_failures_are_the_accounts() {
+        for why in [
+            "You've hit your usage limit. Try again at 3:05 PM.",
+            "usage limit reached",
+            "You have exhausted your quota on this model.",
+            "Rate limit reached: tokens per min",
+            "unexpected status 401 Unauthorized: Missing bearer",
+            "Your access token could not be refreshed. Please log out and sign in again.",
+            "Claude 账号要重新登录：Select login method",
+            "这个账号已经开着 10 个会话",
+            "没有启动：「dave」已标记为封号，继续用会牵连其他账号",
+            "没有启动：现在的节点被已封号的「erin」用过（30 天内），再用容易一起被封。先给「dave」换个节点",
+        ] {
+            assert!(is_account_trouble(why), "{why}");
+        }
+        for why in [
+            "等太久了",
+            "它退出了",
+            "它没有说结论",
+            "送给它的内容没有收全",
+            "没能加上评审的限制",
+            "这个账号的 Antigravity 里没有 gemini-9（有 gemini-4-neon-high）",
+            "maximum context length exceeded",
+        ] {
+            assert!(!is_account_trouble(why), "{why}");
+        }
+    }
+
+    /// 换一个账号来评审：`/reviewer --account` 没写账号的给一份名单（只写了工具的只列它的，它就一个账号的直接换），选的、写了的照着改设置，状态栏
+    /// 跟着变、不带以前那个的「上次…」，窗口里记一笔，正在评的那一次说一声。Codex、agy 的会话开头写 `+换评审`：带着编号列出来，编号照列出来的
+    /// 那一份认；模型那头说清楚记号和它无关
+    #[test]
+    fn another_account_reviews() {
+        thread_local!(static NOW: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) });
+        let setup = || {
+            let (mut s, jobs, out) = server();
+            NOW.set("codex:a-12345678".into());
+            s.look = |_| {
+                let now = NOW.with_borrow(|n| n.clone());
+                let (tool, id) = now.split_once(':')?;
+                let tool = tools().iter().find(|t| t.name == tool)?;
+                Some(Picked { tool, id: id.into(), key: Some(format!("{}(x@example.com)", &id[..1])), ..who() })
+            };
+            s.apply = |text, _| match text {
+                "--account=没有" => Err("没有匹配的账号: 没有".into()),
+                _ => {
+                    let who = text.trim_start_matches("--account=");
+                    NOW.set(if who.contains(':') { who.to_string() } else { format!("codex:{who}-12345678") });
+                    Ok((format!("评审换成 {text}"), true))
+                }
+            };
+            let _ = s.reviewer();
+            (s, jobs, out)
+        };
+        let (mut s, _jobs, _out) = setup();
+        s.offers = |_| Vec::new();
+        assert_eq!(text(s.set("--account")), "还没有 ChatGPT、Gemini 账号：先 cca codex add 或者 cca agy add");
+        assert_eq!(text(s.set("agy")), "还没有 Gemini 账号：先 cca agy add");
+        s.offers = |_| {
+            let agy = crate::core::tool::agy();
+            let one = |tool, id: &str, key: &str| Choice { tool, id: id.into(), key: key.into(), api: None };
+            vec![
+                (one(codex(), "a-12345678", "a(a@example.com)"), "Plus · 5h 13%".into()),
+                (one(codex(), "b-12345678", "b(b@example.com)"), "没登录".into()),
+                (one(agy, "c-12345678", "c(c@example.com)"), String::new()),
+            ]
+        };
+        let rows = |r: Reply| match r {
+            Reply::Pick(p) => {
+                let get = |d: &Dict, k: &str| d.str(k).unwrap_or_default().to_string();
+                let rows = p.list("rows").unwrap().items();
+                let rows: Vec<_> =
+                    rows.iter().map(|r| r.as_dict().unwrap()).map(|r| (get(&r, "set"), get(&r, "name"), get(&r, "more"))).collect();
+                (get(&p, "value"), rows)
+            }
+            Reply::Text(t) => panic!("{t}"),
+        };
+        let row = |set: &str, name: &str, more: &str| (set.to_string(), name.to_string(), more.to_string());
+        let (a, b) = (row("codex:a-12345678", "ChatGPT · a", "Plus · 5h 13%"), row("codex:b-12345678", "ChatGPT · b", "没登录"));
+        let c = row("agy:c-12345678", "Gemini · c", "");
+        assert_eq!(rows(s.set(" --account ")), (a.0.clone(), vec![a.clone(), b.clone(), c.clone()]));
+        assert_eq!(rows(s.set("codex")), (a.0.clone(), vec![a.clone(), b.clone()]));
+        // 换了人：上次的结果是以前那个的；在评的那一次说一声
+        s.last = Some(Outcome::Found);
+        run(&mut s, 1);
+        let said = text(s.set("agy"));
+        assert_eq!(
+            said,
+            "评审换成 agy:c-12345678。正在评的这一次还是 ChatGPT · a 在评：评完了不带给 Claude，/reviewer 的窗口里看得到"
+        );
+        assert!(s.chat.lines.last().is_some_and(|l| l.w == "note" && l.text == said));
+        s.finish(answer(1, "- a.rs:1 改错了"));
+        assert!(s.offered.is_empty() && s.items.is_empty(), "以前那个评的不带给 Claude");
+        assert_eq!((s.bar().0.ends_with(" · c"), s.bar().1), (true, "还没评过"));
+        // 关掉再打开还是它的：上次的照旧
+        s.last = Some(Outcome::Clean);
+        for now in ["", "agy:c-12345678"] {
+            NOW.set(now.into());
+            let _ = s.reviewer();
+        }
+        assert_eq!(s.bar().1, "上次没问题");
+        // 没有的：什么都不改，窗口里也不记
+        let lines = s.chat.lines.len();
+        assert_eq!((text(s.set("--account=没有")), s.chat.lines.len()), ("没有匹配的账号: 没有".into(), lines));
+        // Codex、agy 的会话
+        let (mut s, jobs, _out) = setup();
+        s.tool = crate::core::tool::agy();
+        s.offers =
+            |_| vec![(Choice { tool: codex(), id: "a-12345678".into(), key: "a(a@example.com)".into(), api: None }, "Plus".into())];
+        let say = |s: &mut Server, said: &str| {
+            let ask = dict! { "v" => 1, "op" => "hook", "event" => "prompt", "prompt" => said };
+            let d = s.event(json::dumps(&V::Dict(ask), json::LINE).as_bytes(), None);
+            (d.str("show").unwrap_or_default().to_string(), d.str("model").unwrap_or_default().to_string())
+        };
+        let (show, model) = say(&mut s, "+换评审 先别改");
+        assert_eq!(
+            show,
+            "能选来评审的账号：\n1. ChatGPT · a · Plus（现在的）\n换成哪一个，下一句话开头写 +换评审:编号（写名字也行）：从那以后每一轮的对话发给它，用它的额度"
+        );
+        assert_eq!(model, aside_tip(&Marks { swap: Some(String::new()), ..Marks::default() }, false));
+        assert!(model.starts_with(NOTE_HEAD) && model.contains(SWAP_MARK) && !model.contains(ANEW_MARK), "{model}");
+        s.offers = |_| Vec::new();
+        assert_eq!(say(&mut s, "＋换评审：1 接着改").0, "评审换成 codex:a-12345678", "编号照上次列出来的认");
+        assert_eq!(say(&mut s, "+换评审:2").0, "评审换成 --account=2");
+        assert_eq!(say(&mut s, "+换评审:没有").0, "没有匹配的账号: 没有");
+        // 和 +重开评审 一起写
+        let (show, model) = say(&mut s, "+换评审:b +重开评审 接着改");
+        assert!(
+            show.starts_with("评审换成 --account=b\n\n评审从头开始") && model.contains(ANEW_MARK) && model.contains(SWAP_MARK),
+            "{show}\n{model}"
+        );
+        assert_eq!(jobs.try_iter().filter(|a| matches!(a, Ask::Anew)).count(), 1);
+        // 没评成的原因、「怎么换」还没说出去就换了：都不再说
+        s.items.push(V::Dict(dict! { "kind" => "log", "text" => "评审没成：额度用完了。换一个账号来评审：…" }));
+        (s.say, s.swap_told) = ("评审没成：额度用完了".into(), Some("codex:b-12345678".into()));
+        assert_eq!(say(&mut s, "+换评审:a").0, "评审换成 --account=a");
+        assert_eq!((&*s.say, &s.swap_told), ("", &None));
+    }
+
     /// 评审从头开始：`/reviewer --new`（只能单独写）、远程会话里的按钮（只认会话的宿主，三种工具都有）、Codex 和 agy 的会话里开头写
     /// `+重开评审`（这一句照没写 `+评审` 的处理，模型那头说清楚记号和它无关）都交给那条线程 `Ask::Anew`；没开评审的不交，说一句
     #[test]
@@ -2177,15 +2486,15 @@ mod tests {
         assert!(s.reviewer().is_ok());
         let r = crate::cmd::review::waiting_of(&s.meta).expect("定下了谁在评就写进说明");
         assert_eq!((r.to.as_str(), r.by.as_str(), r.n), ("Claude", "ChatGPT", 0));
-        let said = s.set("--new");
+        let said = text(s.set("--new"));
         assert!(said.starts_with("评审从头开始：下一轮评审起一个新的对话"), "{said}");
         assert_eq!(anew(&jobs), 1);
         assert!(s.chat.lines.last().is_some_and(|l| l.text == said), "/reviewer 的窗口里也有这一句");
-        assert!(s.set("--new --model x").contains("要单独写"));
+        assert!(text(s.set("--new --model x")).contains("要单独写"));
         assert_eq!(anew(&jobs), 0);
         // 正在评的不打断：评完了才轮到它
         run(&mut s, 1);
-        assert!(s.set(" --new ").starts_with("评审从头开始：这一轮评完以后"));
+        assert!(text(s.set(" --new ")).starts_with("评审从头开始：这一轮评完以后"));
         assert_eq!(anew(&jobs), 1);
         s.finish(answer(1, "NO_FINDINGS"));
         // 远程会话里的按钮：不是会话的宿主说的不认；宿主说的交给线程，会话里也说一声
@@ -2196,7 +2505,7 @@ mod tests {
         assert_eq!((d.get("done").and_then(|v| v.as_int()), anew(&jobs), kinds(&mut s)), (Some(1), 1, vec!["say".to_string()]));
         // 没开评审：不交，说一句（按钮回没开评审）
         s.look = |_| None;
-        assert_eq!(s.set("--new"), "这个会话没开并行评审");
+        assert_eq!(text(s.set("--new")), "这个会话没开并行评审");
         assert_eq!(
             s.button(&json::loads(r#"{"anew":true}"#).unwrap().as_dict().unwrap()).get("done").and_then(|v| v.as_int()),
             Some(-1)
@@ -2207,13 +2516,15 @@ mod tests {
         s.tool = crate::core::tool::agy();
         let d = s.event("{\"v\":1,\"op\":\"hook\",\"event\":\"prompt\",\"prompt\":\"＋重开评审 接着改\"}".as_bytes(), None);
         assert!(d.str("show").is_some_and(|t| t.starts_with("评审从头开始")), "{d:?}");
-        assert_eq!(d.str("model").as_deref(), Some(anew_tip(false).as_str()));
-        assert!(anew_tip(false).starts_with(NOTE_HEAD) && anew_tip(false).contains(ANEW_MARK));
+        let marks = Marks { anew: true, ..Marks::default() };
+        let tip = |gave: bool| aside_tip(&marks, gave);
+        assert_eq!(d.str("model").as_deref(), Some(tip(false).as_str()));
+        assert!(tip(false).starts_with(NOTE_HEAD) && tip(false).contains(ANEW_MARK) && !tip(false).contains(SWAP_MARK));
         assert_eq!(anew(&jobs), 1);
         // 等着定的意见：这一句没写 +评审，照样给你看、不交
         run(&mut s, 2);
         s.finish(answer(2, "- a.rs:1 改错了"));
-        let d = s.on_anew(Word::Not);
+        let d = s.on_aside(&marks, Word::Not);
         assert!(d.str("show").is_some_and(|t| t.contains("下一句话开头写 +评审")), "{d:?}");
         assert!(s.offered.len() == 1 && s.passed.is_empty());
         // 按钮定了交的随这一句带去：记号的说明接在后面
@@ -2221,8 +2532,8 @@ mod tests {
             s.button(&json::loads(r#"{"send":true}"#).unwrap().as_dict().unwrap()).get("done").and_then(|v| v.as_int()),
             Some(1)
         );
-        let model = s.on_anew(Word::Not).str("model").unwrap_or_default();
-        assert!(model.contains("a.rs:1") && model.ends_with(&anew_tip(true)) && model.matches(NOTE_HEAD).count() == 1, "{model}");
+        let model = s.on_aside(&marks, Word::Not).str("model").unwrap_or_default();
+        assert!(model.contains("a.rs:1") && model.ends_with(&tip(true)) && model.matches(NOTE_HEAD).count() == 1, "{model}");
         // 两个记号连着写（+重开评审 +评审）：从头开始，等着的意见也交
         let both = |last: bool| {
             let tail = if last { ",\"last\":true" } else { "" };
@@ -2232,7 +2543,7 @@ mod tests {
         s.finish(answer(3, "- b.rs:2 漏了"));
         let _ = anew(&jobs);
         let model = s.event(both(false).as_bytes(), None).str("model").unwrap_or_default();
-        assert!(model.contains("b.rs:2") && model.ends_with(&anew_tip(true)), "{model}");
+        assert!(model.contains("b.rs:2") && model.ends_with(&tip(true)), "{model}");
         assert!(s.offered.is_empty() && !s.passed.is_empty() && anew(&jobs) == 1);
         // 还在评、没有等着的：钩子先等着、过一会儿拿这一句再问，等完了才从头开始（只一次）
         run(&mut s, 4);

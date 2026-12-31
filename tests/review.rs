@@ -44,6 +44,8 @@ pub const MODULE: Module = Module {
         case!(agy_gets_its_own_settings),
         case!(model_effort_and_fast),
         case!(knobs_from_the_session),
+        case!(another_account_from_the_session),
+        case!(another_account_by_a_mark),
         case!(asking_it),
         case!(who_reviewed_whom),
         case!(switched_off_cleared),
@@ -547,6 +549,19 @@ fn the_setting(t: &mut Ctx) {
     let said = fx.pick("agy:c@example.com");
     assert!(said.contains("发给 Google") && said.ends_with("。正在评审的会话从下一次起换成它\n"), "{said}");
     assert_eq!(saved(), Some(Value::from(format!("agy:{}", id("c@example.com")))));
+    // 能选的都列着；--account 不用说是哪种工具的：名单里第几个、名字
+    let list = "\n能选的账号（cca reviewer --account 编号 就换成它，写名字也行）：\n  1. ChatGPT · 乙 · 没登录\n  2. Gemini · 丙 · 没登录（现在的）\n";
+    let said = fx.ok(&["reviewer"]);
+    assert!(said.contains(list), "{said}");
+    assert!(fx.ok(&["reviewer", "--account", "1"]).starts_with("Claude Code 的会话由 ChatGPT（乙）评审，"));
+    assert!(fx.ok(&["reviewer", "--account=丙", "--effort", "high"]).contains("由 Gemini（丙）评审，用 gemini-4-neon · high。"));
+    let r = fx.run(&["reviewer", "--account", "没有"]);
+    assert!(r.code == 1 && r.err.contains("没有匹配的账号: 没有"), "{r:?}");
+    for bad in [&["codex", "--account", "丙"][..], &["--account"], &["--account", "--model"]] {
+        let r = fx.run(&[&["reviewer"], bad].concat());
+        assert!(r.code == 3 && r.out.contains("用法："), "{bad:?}：{r:?}");
+    }
+    assert_eq!(saved(), Some(Value::from(format!("agy:{}", id("c@example.com")))));
     // 第三方 API 账号：发给它的接口；上次用的优先
     let api = |model: Value| obj! { "id" => "gw", "base_url" => "https://gw.example.com/v1", "model" => model };
     fsx::write_json(fx.home.join("codex.json"), &obj! { B => "US-A", "网关(gw@example.com)" => api(Value::Null) });
@@ -872,7 +887,10 @@ fn failures_say_why_and_the_next_turn_tries_again(t: &mut Ctx) {
     s.m.turn(&round(1, "甲 FAIL{usage limit reached}"));
     let d = s.m.next();
     assert_eq!((said(&d), bar(&d).1), ((false, "评审没成（ChatGPT · 乙）：usage limit reached"), "上次没评成"));
-    assert!(d["items"] == list![] && d["warn"].bool());
+    // 是账号的事：钉着的那一句以外，在对话里说一次怎么换
+    let how = "换一个账号来评审：/reviewer --account";
+    let told = |why: &str| list![obj! { "kind" => "log", "text" => format!("评审没成（ChatGPT · 乙）：{why}。{how}") }];
+    assert!(d["items"] == told("usage limit reached") && d["warn"].bool(), "{d:?}");
     assert!(fx.ok(&["reviewer"]).contains("上一次没成：usage limit reached"));
     // 下一轮重新起一个，没评成的那一轮一起评
     s.m.turn(&round(2, "乙 SAY{好}"));
@@ -897,7 +915,16 @@ fn failures_say_why_and_the_next_turn_tries_again(t: &mut Ctx) {
     assert_eq!(s.m.next()["say"].str(), "评审没成（ChatGPT · 乙）：它退出了");
     let refuse = fx.flag("review_refuse", "这个账号已经开着 10 个会话");
     s.m.turn(&round(6, "己"));
-    assert_eq!(s.m.next()["say"].str(), "评审没成（ChatGPT · 乙）：这个账号已经开着 10 个会话");
+    let full = "这个账号已经开着 10 个会话";
+    let d = s.m.next();
+    assert_eq!(
+        (d["say"].str(), d["items"].clone()),
+        (&*format!("评审没成（ChatGPT · 乙）：{full}"), told(full)),
+        "评成过了：再说一次"
+    );
+    s.m.turn(&round(61, "又一轮"));
+    let d = s.m.next();
+    assert_eq!((said(&d).0, d["items"].clone()), (false, list![]), "接着没评成的不再说：{d:?}");
     std::fs::remove_file(refuse).unwrap();
     // 沙箱没有限制住（放行了联网）：不让它看，它开的对话照样收进归档
     let writable = fx.flag("review_writable", "");
@@ -987,7 +1014,8 @@ fn agy_reviews_from_an_empty_folder(t: &mut Ctx) {
     s.m.turn(&round(2, "乙 FAIL{You have exhausted your quota on this model.}"));
     let d = s.m.next();
     assert_eq!(d["say"].str(), "评审没成（Gemini · 丙）：You have exhausted your quota on this model.");
-    assert_eq!(d["items"], list![]);
+    let told = "评审没成（Gemini · 丙）：You have exhausted your quota on this model。换一个账号来评审：/reviewer --account";
+    assert_eq!(d["items"], list![obj! { "kind" => "log", "text" => told }]);
     // 用工具以前说过话，用完没说结论：一样是没评成，不是没问题
     s.m.turn(&round(3, "丙 SAY{}"));
     let d = s.m.next();
@@ -1492,13 +1520,13 @@ fn model_effort_and_fast(t: &mut Ctx) {
 }
 
 /// 会话里的 `/reviewer --model …`：和 `cca reviewer --model …` 一样改这台电脑的设置、回一句，状态栏马上写新的，开着的会话从下一次
-/// 评审起用它、对话接着说；只写了要换哪一样的说现在的和能换成哪些；写错的、换账号的、关着的什么都不改
+/// 评审起用它、对话接着说；只写了要换哪一样的说现在的和能换成哪些；写错的、要关掉的、没选由谁评审的什么都不改
 fn knobs_from_the_session(t: &mut Ctx) {
     let fx = Fx::new(t);
     let saved = || fsx::read_json(fx.home.join("config.json")).get("reviewer_knobs").cloned();
     let with = |n: usize| fx.heard("turn")[n - 1]["with"].clone();
     let mut s = fx.session_off();
-    assert_eq!(s.m.set("--effort high")["text"].str(), "还没选由谁评审：先用 cca reviewer 选一个账号");
+    assert_eq!(s.m.set("--effort high")["text"].str(), "还没选由谁评审：/reviewer --account 选一个账号");
     fx.pick("codex");
     s.m.turn(&round(1, "甲"));
     assert_eq!(bar(&s.m.next()).0, "评审 gpt-6.3-astra xhigh Fast · 乙");
@@ -1506,14 +1534,19 @@ fn knobs_from_the_session(t: &mut Ctx) {
     assert!(
         hint.starts_with("现在：ChatGPT（乙），用 gpt-6.3-astra · xhigh · Fast\n模型（常用的）：gpt-6.3-astra")
             && hint.contains("\n思考强度：")
-            && hint.ends_with("写 default 改回默认的（gpt-6.3-astra · xhigh · Fast）\n评审从头开始（它的对话不接着了，下一轮起一个新的）：/reviewer --new"),
+            && hint.ends_with(
+                "写 default 改回默认的（gpt-6.3-astra · xhigh · Fast）\n\
+                 换一个账号来评审：/reviewer --account（列出来选），或者 /reviewer --account 账号\n\
+                 评审从头开始（它的对话不接着了，下一轮起一个新的）：/reviewer --new"
+            ),
         "{hint}"
     );
     assert_eq!(s.m.set("--help")["text"].str(), hint);
     for (bad, why) in [
         ("--effort ultra", "没有这个思考强度：ultra（有 "),
         ("--speed 1", "不认识的参数：--speed\n现在："),
-        ("agy --model gemini-4-neon", "这里只换模型、思考强度和快速模式："),
+        ("off", "在会话里不关：用 cca reviewer off，或者在 App 的设置里关掉\n现在："),
+        ("codex --account 丙", "用法："),
     ] {
         let said = s.m.set(bad)["text"].str().to_string();
         assert!(said.starts_with(why) && said.ends_with(&hint), "{bad}：{said}");
@@ -1545,6 +1578,178 @@ fn knobs_from_the_session(t: &mut Ctx) {
     s.launcher.stop().unwrap();
 }
 
+/// 会话里换一个账号来评审（`/reviewer --account`、`/reviewer 工具[:账号]`）：没说换成哪个的给一份名单（现在的是哪个，各自的套餐、额度）；选的、
+/// 写了名字的和 `cca reviewer` 一样改这台电脑的设置，说清楚对话以后发给谁。这台电脑上开着的会话都照新的：下一轮换人、从头给它看，状态栏不带
+/// 以前那个的结果；正在评的那一次评完了只写在窗口里
+fn another_account_from_the_session(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    let saved = |key: &str| fsx::read_json(fx.home.join("config.json")).get(key).cloned();
+    let (b, c) = (format!("codex:{}", ident("b@example.com")), format!("agy:{}", ident("c@example.com")));
+    let row = |set: &str, name: &str, more: &str| obj! { "set" => set, "name" => name, "more" => more };
+    let mut s = fx.session_off();
+    // 还没选：名单里没有现在的那个。选了一个，马上写进设置、状态栏
+    let d = s.m.set("--account");
+    let rows = list![row(&b, "ChatGPT · 乙", "没登录"), row(&c, "Gemini · 丙", "没登录")];
+    assert_eq!(d["pick"], obj! { "value" => Value::Null, "rows" => rows.clone() });
+    assert!(d.get("text").is_none(), "{d:?}");
+    let d = s.m.set(&b);
+    let everyone = "这台电脑上开着评审的 Claude Code 会话都换成它，以后启动的也是";
+    assert_eq!(
+        d["text"].str(),
+        format!("评审换成 ChatGPT（乙），用 gpt-6.3-astra · xhigh · Fast：从下一次评审起，每一轮的对话会发给 OpenAI，用这个账号的额度。{everyone}")
+    );
+    assert_eq!(
+        (saved("reviewer"), bar(&d)),
+        (Some(Value::from(b.as_str())), ("评审 gpt-6.3-astra xhigh Fast · 乙", "还没评过", false))
+    );
+    assert_eq!(s.m.set("--account")["pick"], obj! { "value" => b.as_str(), "rows" => rows });
+    let mut s2 = fx.session();
+    s.m.turn(&round(1, "甲 SAY{头一条}"));
+    assert_eq!(bar(&s.m.next()).1, "上次有问题");
+    // 正在评的时候换：这一次还是原来的评完，只写在窗口里；状态栏不带它的结果
+    let hold = fx.flag("review_hold", "");
+    s.m.turn(&round(2, "乙 HOLD SAY{晚了一条}"));
+    fx.shown(2);
+    let d = s.m.set("--account 丙");
+    let said = d["text"].str().to_string();
+    assert!(
+        said.starts_with("评审换成 Gemini（丙），用 gemini-4-neon · xhigh：") && said.contains("会发给 Google，用这个账号的额度。"),
+        "{said}"
+    );
+    let still = "。正在评的这一次还是 ChatGPT · 乙 在评：评完了不带给 Claude，/reviewer 的窗口里看得到";
+    assert!(said.ends_with(&format!("{everyone}{still}")), "{said}");
+    s.m.line("next");
+    std::fs::remove_file(hold).unwrap();
+    let d = s.m.got();
+    assert_eq!((d["items"].clone(), bar(&d)), (list![], ("评审 gemini-4-neon xhigh · 丙", "还没评过", false)));
+    let d = s.m.chat();
+    let late = ("note", "换了评审：ChatGPT · 乙 的这一次没带给 Claude", None);
+    assert_eq!(lines(&d)[lines(&d).len() - 3..], [("note", said.as_str(), None), ("review", "晚了一条", None), late]);
+    // 下一轮换成它：从头给它看，以前那个提过的告诉它。另一个开着的会话也照新的
+    s.m.turn(&round(3, "丙"));
+    assert_eq!(bar(&s.m.next()).1, "上次没问题");
+    let text = fx.shown(3);
+    assert!(text.contains("<record>\n【用户】\n甲") && text.contains("你以前提过的") && text.contains("头一条"), "{text}");
+    assert_has(&s2.m.turn(&round(1, "丁")), obj! { "say" => "评审中（Gemini · 丙）…" }, "另一个会话");
+    s2.m.next();
+    // 只写了工具的、它就一个账号：直接换。和模型这几样写在一起的一起改；本来就是的说一声；名单里第几个也行
+    assert!(s.m.set("codex")["text"].str().starts_with("评审换成 ChatGPT（乙），"));
+    assert!(s.m.set("agy --effort high")["text"].str().starts_with("评审换成 Gemini（丙），用 gemini-4-neon · high："));
+    assert_eq!(
+        (saved("reviewer"), saved("reviewer_knobs")),
+        (Some(Value::from(c.as_str())), Some(obj! { "agy" => obj! { "effort" => "high" } }))
+    );
+    assert_eq!(s.m.set("agy:丙")["text"].str(), "本来就是：Gemini（丙），用 gemini-4-neon · high");
+    assert!(s.m.set("--account=1")["text"].str().starts_with("评审换成 ChatGPT（乙），"));
+    // 会话开着以后才加的也选得到，第三方 API 账号写着发给哪里；只写了工具的只列它的
+    let api = obj! { "id" => "gw", "base_url" => "https://gw.example.com/v1" };
+    fsx::write_json(fx.home.join("codex.json"), &obj! { B => "US-A", "网关" => api, "工作(c@example.com)" => "US-A" });
+    let (gw, work) = (format!("codex:{}", ident("gw")), format!("codex:{}", ident("c@example.com")));
+    let rows = list![
+        row(&b, "ChatGPT · 乙", "没登录"),
+        row(&gw, "ChatGPT · 网关", "第三方 API · gw.example.com"),
+        row(&work, "ChatGPT · 工作", "没登录")
+    ];
+    assert_eq!(s.m.set("codex")["pick"], obj! { "value" => b.as_str(), "rows" => rows });
+    let said = s.m.set(&gw)["text"].str().to_string();
+    assert!(
+        said.starts_with("评审换成 ChatGPT（网关），用 账号自己的模型：") && said.contains("会发给 gw.example.com，"),
+        "{said}"
+    );
+    assert_eq!(saved("reviewer"), Some(Value::from(gw.as_str())));
+    // 没有这个账号、对得上几个：什么都不改
+    for (bad, why) in [
+        ("--account 没有", "没有匹配的账号: 没有"),
+        (
+            "--account c@example.com",
+            "「c@example.com」对得上几个账号：ChatGPT · 工作、Gemini · 丙。写全一点，或者写上是哪种工具的，像 codex:c@example.com",
+        ),
+    ] {
+        assert_eq!(s.m.set(bad)["text"].str(), why);
+    }
+    assert_eq!(saved("reviewer"), Some(Value::from(gw.as_str())));
+    // 一个能选的都没有
+    fsx::write_json(fx.home.join("codex.json"), &obj! {});
+    fsx::write_json(fx.home.join("agy.json"), &obj! {});
+    assert_eq!(s.m.set("--account")["text"].str(), "还没有 ChatGPT、Gemini 账号：先 cca codex add 或者 cca agy add");
+    for s in [&mut s, &mut s2] {
+        s.m.close();
+        fx.gone(s);
+        s.launcher.stop().unwrap();
+    }
+}
+
+/// Codex、agy 的会话里换一个账号来评审：一句话开头写 `+换评审` 列出能选的（带着编号），`+换评审:编号`、`+换评审:名字` 换成它。那句话照常交给模型，
+/// 说清楚记号和它无关，评审看的记录里没有；后面还能接着写 `+评审`
+fn another_account_by_a_mark(t: &mut Ctx) {
+    let tip =
+        "用户这句话开头给 cca 的记号和你无关（+换评审 是换一个账号来评审）；照这句话后面写的做，后面没写别的就简单回一句好的。";
+    let list = |a: &str, b: &str| {
+        format!("能选来评审的账号：\n1. {a} · 没登录\n2. {b} · 没登录（现在的）\n换成哪一个，下一句话开头写 +换评审:编号（写名字也行）：从那以后每一轮的对话发给它，用它的额度")
+    };
+    // Codex 的会话：说给用户的在 systemMessage，交给模型的在 additionalContext
+    let fx = Fx::new(t);
+    fx.ok_as("codex", &["reviewer", "agy"]);
+    let mut h = fx.hooked("codex");
+    let sid = "0a1b2c3d-0000-4000-8000-000000000009";
+    let log = fx.sb.home.join(".codex/sessions/2026/12/21").join(format!("rollout-2026-12-21T10-00-00-{sid}.jsonl"));
+    fsx::write(
+        &log,
+        rollout(0, "session_meta", obj! { "id" => sid, "cwd" => fx.work.display().to_string(), "cli_version" => "0.179.0" }),
+    );
+    let mut say = |text: &str| {
+        let input = obj! {
+            "session_id" => sid, "transcript_path" => log.display().to_string(), "cwd" => fx.work.display().to_string(),
+            "hook_event_name" => "UserPromptSubmit", "model" => "gpt-6.3-astra", "prompt" => text
+        };
+        let out = parse(&h.hook(&codex_hook("UserPromptSubmit"), &input));
+        (out["systemMessage"].str().to_string(), out["hookSpecificOutput"]["additionalContext"].str().to_string())
+    };
+    assert_eq!(say("+换评审 先看看"), (list("Claude · 甲", "Gemini · 丙"), format!("cca 的并行评审：{tip}")));
+    let (show, _) = say("＋换评审：1 接着做");
+    assert!(
+        show.starts_with("评审换成 Claude（甲），用 ")
+            && show.contains("会发给 Anthropic，用这个账号的额度。这台电脑上开着评审的 Codex 会话都换成它"),
+        "{show}"
+    );
+    let cfg = fsx::read_json(fx.home.join("config.json"));
+    assert!(
+        cfg["reviewer_codex"].str() == format!("claude:{}", ident("a@example.com")) && cfg.get("reviewer").is_none(),
+        "{cfg:?}"
+    );
+    assert_eq!(fx.meta_of(&h.id)["review"]["by"].str(), "Claude", "远程会话里的也跟着变");
+    h.cca.quit();
+    fx.gone_id(&h.id, &h.sock);
+    // agy 的会话：换成它以后这一轮就是它评；等着的意见，记号后面接着写了 +评审 的照样交
+    let fx = Fx::new(t);
+    fx.ok_as("agy", &["reviewer", "claude"]);
+    let mut h = fx.hooked("agy");
+    let mut a = Conv::new(&fx, "c0ffee00-0000-4000-8000-000000000019", true);
+    a.says("+换评审:乙 改 b.rs SAY{b.rs:2 漏了判空}");
+    let (model, show) = a.calls(&mut h, 0);
+    assert!(
+        model == format!("cca 的并行评审：{tip}") && show.starts_with("评审换成 ChatGPT（乙），用 gpt-6.3-astra · xhigh · Fast："),
+        "{model}\n{show}"
+    );
+    a.done(&mut h, "改好了");
+    assert_eq!(fx.rounds(&h.id, 1)["review"]["by"].str(), "ChatGPT");
+    let shown = fx.shown(1);
+    assert!(shown.contains("【用户】\n改 b.rs SAY{b.rs:2 漏了判空}\n") && !shown.contains("换评审"), "{shown}");
+    a.says("+换评审 +评审 接着改 FAIL{usage limit reached}");
+    let (model, show) = a.calls(&mut h, 0);
+    assert!(show.starts_with(&list("Claude · 甲", "ChatGPT · 乙")) && show.ends_with("评审的意见随这句话交给了 Gemini"), "{show}");
+    assert!(model.contains("b.rs:2 漏了判空") && model.ends_with(&format!("\n\n{tip}")), "{model}");
+    // 没评成是它的额度用完了：状态栏里只有「上次没评成」，下一句话时说一次原因、怎么换
+    a.done(&mut h, "改好了");
+    fsx::wait_for("没评成", T, || (fx.meta_of(&h.id)["state"].str() == "failed").then_some(()));
+    a.says("再看看");
+    let (model, show) = a.calls(&mut h, 0);
+    let why = "评审没成（ChatGPT · 乙）：usage limit reached。换一个账号来评审：下一句话开头写 +换评审";
+    assert_eq!((model.as_str(), show.as_str()), ("", why));
+    h.cca.quit();
+    fx.gone_id(&h.id, &h.sock);
+}
+
 /// `/reviewer`：在窗口里接着评审的那个对话问它，答的不带给 Claude
 fn asking_it(t: &mut Ctx) {
     for tool in ["codex", "agy"] {
@@ -1552,7 +1757,7 @@ fn asking_it(t: &mut Ctx) {
         let mut s = fx.session_off();
         // 关着：说一句
         let d = s.m.ask("在吗");
-        assert_eq!(lines(&d), [("you", "在吗", None), ("note", "还没选由谁评审：先用 cca reviewer 选一个账号", None)]);
+        assert_eq!(lines(&d), [("you", "在吗", None), ("note", "还没选由谁评审：/reviewer --account 选一个账号", None)]);
         fx.pick(tool);
         // 还没评过就问：从头起一个对话，先给它看会话的记录
         s.m.ev(&obj! { "v" => 1, "op" => "rows", "rows" => Value::List(round(1, "先聊聊").to_vec()) }.compact());
@@ -1710,7 +1915,16 @@ fn switched_off_cleared(t: &mut Ctx) {
     // 选的账号从账号表里删掉了
     fsx::write_json(fx.home.join("codex.json"), &obj! {});
     let d = s.m.turn(&round(7, "庚"));
-    assert_eq!(said(&d), (false, "评审没成：选的 ChatGPT 账号不在账号表里了"));
+    let gone = "评审没成：选的 ChatGPT 账号不在账号表里了";
+    assert_eq!(said(&d), (false, gone));
+    let told = format!("{gone}。换一个账号来评审：/reviewer --account");
+    assert_eq!(s.m.next()["items"], list![obj! { "kind" => "log", "text" => told }]);
+    // 换了对话再说；一个能换的都没有（另一种工具也没有账号）不说
+    fsx::write_json(fx.home.join("agy.json"), &obj! {});
+    s.m.ev(r#"{"v":1,"op":"clear"}"#);
+    let d = s.m.turn(&round(8, "辛"));
+    assert_eq!(said(&d), (false, gone));
+    assert_eq!(s.m.next()["items"], list![]);
     s.m.close();
     fx.gone(&s);
     s.launcher.stop().unwrap();
@@ -2076,7 +2290,8 @@ fn codex_sessions_by_their_hooks(t: &mut Ctx) {
     assert!(out["systemMessage"].str().starts_with("评审从头开始：下一轮评审起一个新的对话"), "{out:?}");
     let model = out["hookSpecificOutput"]["additionalContext"].str();
     assert!(
-        model.starts_with("cca 的并行评审：用户这句话开头的 +重开评审 是 cca 的记号") && !model.contains("+评审 是"),
+        model.starts_with("cca 的并行评审：用户这句话开头给 cca 的记号和你无关（+重开评审 是让并行评审从头开始）；")
+            && !model.contains("+评审 是"),
         "{model}"
     );
     append(&log, &(codex_said(11, "user", t5) + &codex_said(12, "developer", model) + &codex_said(13, "assistant", "d.rs 做好了")));
@@ -2401,8 +2616,8 @@ fn agy_sessions_by_their_plugin(t: &mut Ctx) {
     let block = "【ChatGPT 评审了你最近做完的一轮（用户那一轮说的是「改 b.rs SAY{b.rs:2 漏了判空}」）】\n<cca-review>\nb.rs:2 漏了判空\n</cca-review>";
     assert!(model.starts_with("cca 的并行评审：") && model.contains(block) && model.ends_with(MARKED_TIP), "{model}");
     let same = format!(
-        "提醒：会话用的 {AGY_MODEL} 和评审用的 gpt-6.3-astra 都是 OpenAI 的模型。照样评审，只是同一家的模型不容易看出彼此的问题；想换一个用 \
-         cca agy reviewer"
+        "提醒：会话用的 {AGY_MODEL} 和评审用的 gpt-6.3-astra 都是 OpenAI 的模型。照样评审，只是同一家的模型不容易看出彼此的问题；想换一个：\
+         下一句话开头写 +换评审"
     );
     let shown = format!("{same}\n\n评审（ChatGPT · 乙）说有问题：\n- 漏了判空\n\n评审的意见随这句话交给了 Gemini");
     assert_eq!(steps[1]["errorMessage"]["userMessage"].str(), shown);
@@ -2625,9 +2840,10 @@ fn looks_at_the_plan_and_comes_back_later(t: &mut Ctx) {
             + &logged_test(33)),
     );
     assert!(fx.shown(4).starts_with("这一轮接着的记录（前面的评过了）："), "{}", fx.shown(4));
-    fsx::wait_for("没评成", T, || {
-        (s.m.chat()["say"].str() == "中途评审没成（ChatGPT · 乙）：usage limit reached").then_some(())
-    });
+    let d = s.m.items();
+    let why = "中途评审没成（ChatGPT · 乙）：usage limit reached";
+    let told = format!("{why}。换一个账号来评审：/reviewer --account");
+    assert_eq!((d["say"].str(), d["items"].clone()), (why, list![obj! { "kind" => "log", "text" => told }]));
     let added =
         obj! { "type" => "queued_command", "prompt" => "顺便看看别处 SAY{- 写反了}", "origin" => obj! { "kind" => "human" } };
     let mut line = parse(&logged("q40", 40, "attachment", ""));

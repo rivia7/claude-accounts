@@ -2,7 +2,8 @@
 // （含子代理）和工作区真实 Diff；读不到落盘记录时回退交 `rows`。一轮做到一半时它自己接着读记录、到了时候也评，所以开着评审的会话里一直
 // 等着它的 `/next`（`watch`）。评审回来了在对话里显示出来（`finding` 交不交给 Claude 由用户定：输入框上面两个按钮，按了交给的马上写进
 // 对话，没按的在用户提交下一句话时问一句；`notice` 仅提醒用户留意）。
-// 状态栏里多一段：用的模型、账号和上次的结果。`/reviewer` 打开一个窗口，接着评审的那个对话问它；`/reviewer --model …` 换它用的模型。
+// 状态栏里多一段：用的模型、账号和上次的结果。`/reviewer` 打开一个窗口，接着评审的那个对话问它；`/reviewer --account` 换一个账号来评审（没写
+// 是哪个的在窗口里列出来选），`/reviewer --model …` 换它用的模型。
 import type { Register } from 'claude-code'
 
 // 旁路读不到 `.jsonl` 时回退 `rows` 的截断上限：正文、副作用工具参数、只读工具参数、工具结果
@@ -20,11 +21,8 @@ const SEND = '交给 Claude'
 const SKIP = '不交'
 // 一句话开头写了它：等着的意见不问就交（记号不带给 Claude；Codex、agy 的会话里只认它，review.rs 的 MARK）
 const MARK = '+评审'
-// 中文输入法打出来的全角「＋」也认（review.rs 的 `marked` 一样认）；两种写法一样长
-const MARKS = [MARK, '＋评审']
-// 一句话开头写了它：评审从头开始，和 /reviewer --new 一样（review.rs 的 ANEW_MARK、`anew_marked`）。记号不带给 Claude，只写了它的不发
-const ANEW = '+重开评审'
-const ANEWS = [ANEW, '＋重开评审']
+// 接收进程没回话时说的
+const GONE = '评审的接收进程不在了，重新打开这个会话就有了'
 
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'ToolSearch', 'TodoRead', 'TodoWrite', 'TaskList', 'TaskGet'])
 
@@ -32,10 +30,13 @@ const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'ToolSearch', 'TodoRea
 // <cca-review> 里的意见），`give` 没回话时用；旧的接收进程没有，照 note、text 拼
 type FindingItem = { kind: 'finding'; id?: number; title: string; text: string; note: string; claude?: string; isShown?: boolean }
 type NoticeItem = { kind: 'notice'; title: string; text: string; isShown?: boolean }
-type Item = FindingItem | NoticeItem | { kind: 'say'; text: string }
+// say：弹一下就好的一句；log：留在对话里的一句（没评成是账号的事：完整的原因、怎么换）
+type Item = FindingItem | NoticeItem | { kind: 'say' | 'log'; text: string }
 // 窗口里的一行：你问的、它答的、它评审的意见、别的
 type Line = { w: 'you' | 'it' | 'review' | 'note'; t: string; live?: boolean; doing?: string }
 type Chat = { v: number; from: number; lines: Line[] }
+// 能选来评审的账号：现在的是哪个，各是什么（set：选了它交回去的；more：套餐、额度）
+type Pick = { value?: string | null; rows: Array<{ set: string; name: string; more: string }> }
 type Next = {
   busy?: boolean
   talking?: boolean
@@ -48,8 +49,9 @@ type Next = {
   needRows?: boolean
   items?: Item[]
   chat?: Chat
-  // set（/reviewer --model …）回给用户的一句
+  // set（/reviewer --account …、--model …）回给用户的一句；没说换成哪个账号的是给他选的名单
   text?: string
+  pick?: Pick
   // give 回的：这几次的意见合成交给 Claude 的一段（不认得的是空的）
   claude?: string
 }
@@ -81,6 +83,10 @@ let isWarning = false
 let chat: Chat = { v: 0, from: 0, lines: [] }
 let isTalking = false
 let asked = 0
+// 窗口里正在选由谁评审；翻到第几页（没翻过的是现在的那个在的一页）；窗口是为了选才打开的（选完就关上，不回到对话）
+let pick: Pick | undefined
+let page: number | undefined
+let isOnlyPick = false
 // 带修饰的方向键还要多翻几行（往下是正）：ui.key 记下，紧接着的 ui.scroll 用掉
 let extra = 0
 // /clear、换到别的对话以后，还没告诉接收进程现在的记录在哪
@@ -237,6 +243,30 @@ function isSetting(args: string): boolean {
   return first.startsWith('-') || (/^(codex|agy|off)(:|$)/i.test(first) && (second === undefined || second.startsWith('-')))
 }
 
+// 照用户写的改这台电脑的设置（和 cca reviewer 一样），回给他的一句，或者一份名单
+async function setting($: any, text: string): Promise<Next> {
+  try {
+    const a = await post($, { op: 'set', text })
+    tell($, a)
+    return a
+  } catch {
+    return { text: '没有改成：' + GONE }
+  }
+}
+
+// 一句话开头的记号（review.rs 的 `marks` 一样认：全角的「＋」「：」也算，可以接着写几个），和去掉它们以后的话。只认开头的
+function marksOf(said: string) {
+  const m = { isGive: false, isAnew: false, swap: undefined as string | undefined, rest: said.trimStart() }
+  for (;;) {
+    const hit = /^[+＋](重开评审|换评审(?:[:：]\s*(\S*))?|评审)\s*/.exec(m.rest)
+    if (!hit) return m
+    if (hit[1] === '评审') m.isGive = true
+    else if (hit[1] === '重开评审') m.isAnew = true
+    else m.swap = hit[2] ?? ''
+    m.rest = m.rest.slice(hit[0].length)
+  }
+}
+
 // 有要等的（评着、答着，或者开着评审：一轮做到一半时评出来的也从这里来）就等着
 function listen($: any, d: Next) {
   if (d.busy === true || d.talking === true || d.watch === true) void poll($)
@@ -273,6 +303,8 @@ async function show($: any, d: Next) {
       $.ui.invalidate('ui.render')
     } else if (x.kind === 'notice') {
       held.push(x)
+    } else if (x.kind === 'log') {
+      $.ui.log(x.text)
     } else {
       $.ui.toast(x.text, { timeoutMs: 10000 })
     }
@@ -453,17 +485,141 @@ async function ask($: any, text: string) {
     await hear($, a.chat)
     listen($, a)
   } catch {
-    chat = { ...chat, lines: [...chat.lines, { w: 'note', t: '没问成：评审的接收进程不在了，重新打开这个会话就有了' }] }
+    chat = { ...chat, lines: [...chat.lines, { w: 'note', t: '没问成：' + GONE }] }
     tell($, { bar: '' })
     $.ui.invalidate('ui.render')
   }
   toEnd($)
 }
 
+// 打开窗口：要放几行、标题
+async function open($: any, title: string, rows: number) {
+  return $.ui.open({ id: PANE, title, focus: true, closeOnEscape: true, rows, columns: 72 })
+}
+
+// 换了画面以后，键盘落在窗口里的哪一个上（还没画出来的引擎等一下）：它按第几个记着，不说的话落在同一个位置的别的上；autoFocus 只在窗口
+// 刚拿到键盘时算。窗口没拿着键盘的不动
+function focusOn($: any, key: string | undefined) {
+  if (key) void $.ui.focus({ requestId: PANE, key }).catch(() => undefined)
+}
+
+// 打开名单，键盘落在现在的那个上
+async function grab($: any, p: Pick) {
+  const opened = isOnlyPick ? await open($, '换谁评审', p.rows.length + 1) : await open($, '评审', 24)
+  if (opened.isPlaced) focusOn($, (p.rows.find((x) => x.set === p.value) ?? p.rows[0])?.set)
+  return opened
+}
+
+// 在窗口里列出来给他选。窗口本来开着对话的，选完、按了 Esc 回到对话。回的是说给他的（打开了的不说）
+async function choose($: any, p: Pick): Promise<{ isTextDisplayOnly: true } | { text: string; isTextDisplayOnly: true }> {
+  isOnlyPick = !(await isOpen($))
+  pick = p
+  page = undefined
+  $.ui.invalidate('ui.render')
+  const opened = await grab($, p)
+  if (opened.isPlaced) return { isTextDisplayOnly: true }
+  pick = undefined
+  const names = p.rows.map((x) => x.name).join('、')
+  return { text: '名单打不开：' + opened.reason + '\n写上是哪个账号就行：/reviewer --account 账号（' + names + '）', isTextDisplayOnly: true }
+}
+
+// 只写了给 cca 的记号、没有发出去的一句：引擎把它退回了输入框，拿掉它（用户接着改了的不动）。list 是刚打开的要他选的名单：那时输入框里
+// 有字，窗口拿不到键盘，再要一次
+async function takeBack($: any, said: string, list?: Pick) {
+  try {
+    for (let i = 0; i < 40; i++) {
+      await new Promise((ok) => $.clock.after(50, ok))
+      const box = await $.prompt.read()
+      if (box.text === '') continue
+      if (box.text.trim() !== said.trim()) return
+      await $.prompt.fill({ text: '' })
+      break
+    }
+    if (list && pick === list) await grab($, list)
+  } catch {}
+}
+
+// 从选账号回到对话：停在最后，接着问它（按了 Esc 的，键盘已经还给了主输入框：再要过来）
+async function toChat($: any) {
+  pick = undefined
+  $.ui.invalidate('ui.render')
+  await open($, '评审', 24).catch(() => undefined)
+  focusOn($, 'ask-' + asked)
+  toEnd($)
+}
+
+// 选了一个
+async function chosen($: any, set: string) {
+  if (isOnlyPick) {
+    pick = undefined
+    void $.ui.close({ id: PANE }).catch(() => undefined)
+  } else await toChat($)
+  $.ui.log((await setting($, set)).text || '没有改成')
+}
+
+// 截到最多占几格
+function clip(s: string, max: number): string {
+  if (cells(s) <= max) return s
+  let out = ''
+  for (const c of s) {
+    if (cells(out + c) >= max) break
+    out += c
+  }
+  return out + '…'
+}
+
+// 选由谁评审：一个账号一行，↑↓ 走、回车或者前面的数字选。一行放不下的截短、窗口矮的分页：放不下的话方向键就变成翻窗口了
+function picker($: any, e: any, p: Pick) {
+  const { Box, Text, Button } = $.ui.resolve(e)
+  const height = e.props.scroll?.bodyRows ?? 24
+  const isTight = height < 5
+  const room = Math.max(2, isTight ? height : height - 1)
+  const per = p.rows.length <= room ? p.rows.length : room - 1
+  const pages = Math.ceil(p.rows.length / per)
+  const now = Math.max(0, p.rows.findIndex((x) => x.set === p.value))
+  const at = (page ?? Math.floor(now / per)) % pages
+  const shown = p.rows.slice(at * per, (at + 1) * per)
+  const first = shown.some((x) => x.set === p.value) ? p.value : shown[0]?.set
+  return (
+    <Box flexDirection="column">
+      {!isTight && <Text dimColor wrap="truncate-end">选了就把每一轮的对话发给它，用它的额度 · ↑↓ 选，回车换，Esc 不换</Text>}
+      {shown.map((x, i) => {
+        // 前面九个有数字键（引擎画成「1: 」，占三格）
+        const wide = (e.props.bodyColumns ?? 60) - 3
+        const name = clip(x.name + (x.set === p.value ? ' ✓' : ''), wide)
+        const left = wide - cells(name) - 3
+        return (
+          <Button key={x.set} plain hotkey={i < 9 ? String(i + 1) : undefined} autoFocus={x.set === first || undefined} onPress={() => chosen($, x.set)}>
+            {(i < 9 ? '' : '   ') + name}
+            <Text dimColor>{x.more && left > 5 ? ' · ' + clip(x.more, left) : ''}</Text>
+          </Button>
+        )
+      })}
+      {pages > 1 && (
+        <Button
+          key="more"
+          plain
+          hotkey="0"
+          onPress={() => {
+            page = (at + 1) % pages
+            $.ui.invalidate('ui.render')
+            focusOn($, p.rows[page * per]?.set)
+          }}
+        >
+          {'下一页（第 ' + (at + 1) + ' 页，共 ' + pages + ' 页）'}
+        </Button>
+      )}
+    </Box>
+  )
+}
+
 // /reviewer 的窗口。对话自己滚（isSplit：overflowY），上面那一行、下面问它的那一格留在原处；不分的是整个窗口一起滚。远程会话里手指按着
 // 对话拖的就是它，照窗口的边框、开头的「↑↓ 翻看」（ScreenPanel.ours）、「↑ 45 more」那一行认的（docs/dev/ios.md「滚动」）
 function pane($: any, e: any, isSplit: boolean) {
-  const { Box, Text, Markdown, Input } = $.ui.resolve(e)
+  if (pick) return picker($, e, pick)
+  const { Box, Text, Markdown, Input, Button } = $.ui.resolve(e)
+  // 窄的（手机上）「换账号」在问它的那一格下面，不留空行
+  const isNarrow = (e.props.bodyColumns ?? 60) < 52
   const said = chat.lines.map((l, i) => (
     <Box key={'line-' + (chat.from + i)} flexDirection="column" marginTop={isSplit && i === 0 ? 0 : 1}>
       {l.w === 'you' && <Text color="suggestion">{'› ' + l.t}</Text>}
@@ -485,18 +641,30 @@ function pane($: any, e: any, isSplit: boolean) {
       ) : (
         said
       )}
-      <Box marginTop={1}>
-        <Input
-          key={'ask-' + asked}
-          label="问评审"
-          placeholder="它看得到项目，也能在副本里跑"
-          submitLabel="问"
-          autoFocus
-          onSubmit={(text: string) => ask($, text)}
-        />
+      <Box marginTop={isNarrow ? 0 : 1} flexDirection={isNarrow ? 'column' : 'row'} gap={isNarrow ? 0 : 2}>
+        <Box width={isNarrow ? undefined : (e.props.bodyColumns ?? 60) - 8} flexShrink={0}>
+          <Input
+            key={'ask-' + asked}
+            label="问评审"
+            placeholder="它看得到项目，也能在副本里跑"
+            submitLabel="问"
+            autoFocus
+            onSubmit={(text: string) => ask($, text)}
+          />
+        </Box>
+        <Button key="swap" plain onPress={() => swap($)}>
+          换账号
+        </Button>
       </Box>
     </Box>
   )
+}
+
+// 窗口里「问评审」后面的「换账号」（Tab 到它、回车）
+async function swap($: any) {
+  const a = await setting($, '--account')
+  if (a.pick) await choose($, a.pick)
+  else $.ui.log(a.text || '没有改成')
 }
 
 // /reviewer。注册不了（用户自己有一个同名的）时照样评审，只是没有这个命令
@@ -504,8 +672,8 @@ async function registerCommand($: any) {
   try {
     await $.command.register({
       name: 'reviewer',
-      description: '接着问并行评审，或者换它用的模型（cca）',
-      argumentHint: '[要问的 | --model 模型 --effort 强度 --fast on|off]',
+      description: '接着问并行评审，或者换一个账号、模型来评审（cca）',
+      argumentHint: '[要问的 | --account [账号] | --model 模型 --effort 强度 --fast on|off]',
       immediate: true,
     })
   } catch {}
@@ -546,19 +714,15 @@ export const register: Register = (on) => {
 
   on('command.run', { command: 'reviewer' }, async ($, e) => {
     if (!sock) return { text: '这个会话没有并行评审' }
-    // --model、--effort、--fast：改这台电脑的设置（和 cca reviewer --model 一样），回一句，不开窗口；写了账号、off 的说一句去哪改
+    // --account、--model、--effort、--fast：改这台电脑的设置（和 cca reviewer 一样），回一句，不开窗口；没说换成哪个账号的列出来选
     const args = e.args.trim()
     if (isSetting(args)) {
-      try {
-        const a = await post($, { op: 'set', text: args })
-        tell($, a)
-        return { text: a.text || '没有改成', isTextDisplayOnly: true }
-      } catch {
-        return { text: '没有改成：评审的接收进程不在了，重新打开这个会话就有了', isTextDisplayOnly: true }
-      }
+      const a = await setting($, args)
+      return a.pick ? choose($, a.pick) : { text: a.text || '没有改成', isTextDisplayOnly: true }
     }
-    const opened = await $.ui.open({ id: PANE, title: '评审', focus: true, closeOnEscape: true, rows: 24, columns: 72 })
-    if (e.args.trim()) void ask($, e.args)
+    pick = undefined
+    const opened = await open($, '评审', 24)
+    if (args) void ask($, e.args)
     else void post($, { op: 'chat' }).then((d) => hear($, d.chat), () => undefined).then(() => toEnd($))
     return opened.isPlaced ? { isTextDisplayOnly: true } : { text: '评审的窗口打不开：' + opened.reason, isTextDisplayOnly: true }
   })
@@ -572,20 +736,28 @@ export const register: Register = (on) => {
         void queue(() => hello($))
       }
       if (e.command !== undefined || e.isMeta === true) return next(e)
-      let said = typeof e.text === 'string' ? e.text.trimStart() : ''
-      // 开头写了 +重开评审：评审从头开始（接收进程照 /reviewer --new 做），说一声；后面的话照常发，后面没写别的这一句不发
-      if (ANEWS.some((m) => said.startsWith(m))) {
-        const a = (await within($, post($, { op: 'set', text: '--new' }), 2000)) as Next | undefined
-        if (a) tell($, a)
-        const text = a?.text || '没有改成：评审的接收进程不在了，重新打开这个会话就有了'
-        said = said.slice(ANEW.length).trimStart()
-        if (!said) return { drop: text }
-        $.ui.log(text)
-        e = { ...e, text: said }
+      // 开头写了 +换评审、+重开评审：换一个账号来评审、评审从头开始（接收进程照 /reviewer --account、--new 做），说一声；后面的话照常发，后面没写
+      // 别的这一句不发。没写换成哪个账号的列出来选
+      const said = typeof e.text === 'string' ? e.text : ''
+      const { isGive: isMarked, isAnew, swap: who, rest } = marksOf(said)
+      if (isAnew || who !== undefined) {
+        const texts: string[] = []
+        let list: Pick | undefined
+        for (const args of [who === undefined ? '' : who ? '--account=' + who : '--account', isAnew ? '--new' : '']) {
+          if (!args) continue
+          const a = (await within($, setting($, args), 6000)) as Next | undefined
+          list = a?.pick ?? list
+          const shown = a?.pick ? await choose($, a.pick) : { text: a?.text || '没有改成：' + GONE }
+          texts.push('text' in shown ? shown.text : '换成哪一个：在下面选')
+        }
+        if (!rest && !isMarked) {
+          void takeBack($, said, list)
+          return { drop: texts.join('\n') }
+        }
+        $.ui.log(texts.join('\n'))
+        e = { ...e, text: rest || MARK }
       }
       // 开头写了 +评审：等着的意见不问就交；记号不带给 Claude（只写了它的照原样发）
-      const isMarked = MARKS.some((m) => said.startsWith(m))
-      const rest = isMarked ? said.slice(MARK.length).trimStart() : ''
       if (isMarked && rest) e = { ...e, text: rest }
       await within($, line, 2000)
       // 刚按了交给 Claude、还在往对话里写的：写完了它随这句话带去。还在评的不等：评完了在下一轮里照样交得进去
@@ -687,6 +859,7 @@ export const register: Register = (on) => {
   // 窗口里的 ↑、↓：翻一行（问它的那一格有焦点，引擎自己不翻）。远程会话里手指拖它的发的是带修饰的，一下翻几行写在修饰里：⇧ 1、⌥ 2、
   // ⌃ 4，换成 F7（往上）、F8 的再加 7（ScreenPanel.bytes）。Claude Code 几下一起读到的不交给这里，所以那边一次只发一下
   on('ui.key', { component: 'Pane', requestId: PANE, key: ['up', 'down', 'f7', 'f8'] }, ($, e, next) => {
+    if (pick) return next(e) // 正在选由谁评审：一个一个走
     const isUp = e.key === 'up' || e.key === 'f7'
     const rows = (e.key.startsWith('f') ? 7 : 0) + (e.shift ? 1 : 0) + (e.meta ? 2 : 0) + (e.ctrl ? 4 : 0)
     extra = Math.max(0, rows - 1) * (isUp ? -1 : 1)
@@ -699,6 +872,16 @@ export const register: Register = (on) => {
     // 只管上面那几个键（一行、不是滚轮）：翻页键、滚轮、窗口自己滚的照引擎的
     if (more === 0 || e.origin.kind !== 'person' || e.pointer || Math.abs(e.by) !== 1) return next(e)
     return next({ ...e, offset: Math.max(0, Math.min(e.contentRows - e.bodyRows, e.offset + more)) })
+  }).catch(($, e, next) => next(e))
+
+  // Esc、窗口的 ✕：从对话那里来选账号的，不选了回到对话（回一个 value 就是不关；什么都不回算出错，照关）；别的照关
+  on('ui.close', { id: PANE }, ($, e, next) => {
+    if (pick && !isOnlyPick && e.origin.kind === 'person') {
+      void toChat($)
+      return { value: undefined }
+    }
+    pick = undefined
+    return next(e)
   }).catch(($, e, next) => next(e))
 
   // 旧版 Claude Code 不认 overflowY（那棵树整个不收）：照以前的画

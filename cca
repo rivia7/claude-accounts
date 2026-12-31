@@ -8102,17 +8102,17 @@ session_open() {
 }
 session_close() { rm -f "$ACC_DIR/cli-$$.json" "$ACC_DIR/live/cli-$$.json"; }   # 连同状态栏记下的这次会话花了多少（辅助程序的 meter/live.rs）。要紧跟着工具退出：agy 排着的通知到点时照登记在不在看会话结束了没有（agy.rs 的 to_deliver）
 
-cmd_reviewer() {   # cca [codex|agy] reviewer [工具[:账号]] [--model 模型] [--effort 强度] [--fast on|off] | off | log [--json] | --json：并行评审
+cmd_reviewer() {   # cca [codex|agy] reviewer [工具[:账号] | --account 账号] [--model 模型] [--effort 强度] [--fast on|off] | off | log [--json] | --json：并行评审
 	# （docs/dev/review.md）这种工具的会话由哪个账号（另外两种工具的）评审、用什么模型（config.json 的 reviewer、reviewer_codex、reviewer_agy、reviewer_knobs，
 	# py reviewer 照 TOOL 认是哪一项），log 是评过哪些会话。只是选好，不打开：启动时带了 --review 的会话才评审（REVIEW_ON）；不选了、换账号、换模型，正在
-	# 评审的会话也照新的。Mac App 的设置、手机的远程管理也改它
+	# 评审的会话也照新的。Mac App 的设置、手机的远程管理、会话里的 /reviewer --account 和 +换评审（review.rs 的 change）也改它
 	local out pre="cca" others
 	case "$TOOL" in
 		codex) pre="cca codex" others="claude[:账号] | agy[:账号]" ;;
 		agy) pre="cca agy" others="claude[:账号] | codex[:账号]" ;;
 		*) others="codex[:账号] | agy[:账号]" ;;
 	esac
-	local use="用法: ${pre} reviewer [${others}] [--model 模型] [--effort 强度] [--fast on|off]、${pre} reviewer off、${pre} reviewer log"
+	local use="用法: ${pre} reviewer [${others} | --account 账号] [--model 模型] [--effort 强度] [--fast on|off]、${pre} reviewer off、${pre} reviewer log"
 	case "${1:-}" in
 		"") out=$(py reviewer) || die "没能读 config.json"; say "$out" ;;
 		--json) py reviewer --json || die "没能读 config.json" ;;
@@ -13915,11 +13915,14 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              了你的项目，命令不联网），有问题的在会话里显示出来，配对过的手机收到通知。Claude Code 的会话里输入框上
                              面按 1 交给 Claude、按 2 不交（都没按的你发下一句话时问一句；开头写 +评审 的不问就交），在会话里输入
                              /reviewer 接着问它、/reviewer --model 模型 换它用的模型；Codex、agy 的会话里下一句话开头写 +评审 才交
-                             给 ChatGPT、Gemini（cca App、手机上接着会话时点按钮），不写就不交。要它从头开始（它的对话不接着了，下
-                             一轮起一个新的）：Claude Code 的会话里输入 /reviewer --new，Codex、agy 的会话里一句话开头写 +重开评审
-                             （cca App、手机上接着会话时在菜单里）。状态栏里有它用的模型、账号和上次的结果。每一轮的对话会发给评审
-                             的那一家，用那个账号的额度（中途看的也用）。默认用 opus xhigh、gpt-6.3-astra xhigh Fast、gemini-4-neon
-                             xhigh（只换模型这几样时不用写账号，写 default 是改回默认的）。不写是看现在的
+                             给 ChatGPT、Gemini（cca App、手机上接着会话时点按钮），不写就不交。换一个账号来评审（这台电脑上这种工
+                             具的会话都跟着换）：Claude Code 的会话里输入 /reviewer --account，能选的列出来用方向键选；Codex、agy
+                             的会话里一句话开头写 +换评审 列出来，写 +换评审:编号 换。要它从头开始（它的对话不接着了，下一轮起一个
+                             新的）：Claude Code 的会话里输入 /reviewer --new，Codex、agy 的会话里一句话开头写 +重开评审（cca App、
+                             手机上接着会话时在菜单里）。状态栏里有它用的模型、账号和上次的结果。每一轮的对话会发给评审的那一家，用
+                             那个账号的额度（中途看的也用）。默认用 opus xhigh、gpt-6.3-astra xhigh Fast、gemini-4-neon xhigh（只换
+                             模型这几样时不用写账号，写 default 是改回默认的）。不写是看现在的、能选的账号；--account 编号或者名字
+                             也是换成它，不用说是哪种工具的
   cca [codex|agy] reviewer off
                              不选了：这种工具正在评审的会话也停下
   cca reviewer log [--json]  评审过的会话（三种工具的，30 天）：各自请过谁、每一轮有没有问题

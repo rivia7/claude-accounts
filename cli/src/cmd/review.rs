@@ -2,7 +2,8 @@
 //! 账号在旁边看一遍；有问题的在会话里显示出来，交不交给会话的模型由用户定（Claude Code 的在输入框上面按、提交下一句话时问；Codex、agy 的
 //! 下一句话开头写 `+评审`，远程会话里点按钮），交的进它正在做的这一轮，停着的随用户的下一句话带去（不替用户开新的一轮）。
 //!
-//! - 选哪个账号、用什么模型（`cca [codex|agy] reviewer`，config.json 的 `reviewer`、`reviewer_codex`、`reviewer_agy`、`reviewer_knobs`）：这个文件
+//! - 选哪个账号、用什么模型（`cca [codex|agy] reviewer`，会话里的 `/reviewer --account`、`+换评审`；config.json 的 `reviewer`、
+//!   `reviewer_codex`、`reviewer_agy`、`reviewer_knobs`）：这个文件
 //! - 选了账号不等于开着：启动时带了 `--review` 的会话才评审（bash 的 `cca_args`、`REVIEW_ON`）。`review-ready` 看选好由谁评审了没有
 //! - `review-open`（bash 的 `review_prepare`）：交互的会话启动前准备好接收进程（mods.rs），Claude Code 的再带上 mod
 //! - `review-serve`（serve.rs）：接收进程，收会话的记录（Claude Code 的 mod 交来的、Codex 和 agy 的钩子说了在哪的，transcript.rs、record.rs），
@@ -28,11 +29,13 @@ pub use log::{last, logs, map, sessions, Links, Logged};
 
 use super::kid;
 use super::mods::Area;
+use super::swarm::quota;
+use super::usage::sync::Synced;
 use super::Cmd;
 use crate::core::base::{sh, Lock, CFG};
 use crate::core::ctx::{cfg_save, ctx};
-use crate::core::model::{acct_id, api_host, base_order, cfg_load, name_of};
-use crate::core::tool::{t, tools, Kind, Tool, Using};
+use crate::core::model::{acct_id, api_host, base_order, cfg_load, ident, name_of, parse_key};
+use crate::core::tool::{t, tools, Kind, Tool};
 use crate::dict;
 use crate::out;
 use crate::py::obj::{Dict, List, V};
@@ -42,6 +45,7 @@ use std::io;
 
 pub const CMDS: &[Cmd] = &[
     Cmd::all("reviewer", cmd_reviewer),
+    Cmd::all("review-accounts", cmd_review_accounts),
     Cmd::all("review-ready", cmd_review_ready),
     Cmd::all("review-open", cmd_review_open),
     Cmd::all("review-serve", serve::cmd_review_serve),
@@ -63,7 +67,7 @@ pub fn cfg_key(reviewed: &Tool) -> &'static str {
 /// cca 会把整串当成账号
 const KNOBS_KEY: &str = "reviewer_knobs";
 
-/// 这个会话的 mod（plugin/）。hooks 是评审要用的那几样（窗口里翻着看的 ui.key、ui.scroll 不算在里面）
+/// 这个会话的 mod（plugin/）。hooks 是评审要用的那几样（窗口里翻着看、选账号的 ui.key、ui.scroll、ui.close 不算在里面）
 const AREA: Area = Area {
     name: "review",
     files: &[
@@ -205,7 +209,7 @@ fn target_of(c: &Dict, reviewed: &Tool) -> Option<(&'static Tool, String)> {
 pub fn picked(c: &Dict, reviewed: &Tool) -> Option<Picked> {
     let (tool, id) = target_of(c, reviewed)?;
     let table = fs::load_quiet(&tool.table).and_then(|v| v.as_dict()).unwrap_or_default();
-    let key = table.keys().into_iter().find(|k| acct_id(k, tool) == id).map(|k| k.to_string());
+    let key = table.items().into_iter().find(|(k, v)| id_in(tool, k, v) == id).map(|(k, _)| k.to_string());
     let entry = key.as_deref().and_then(|k| table.get(k)).and_then(|v| v.as_dict());
     let own = entry.as_ref().and_then(|d| d.str("model")).map(|m| m.to_string()).unwrap_or_default();
     let api = entry.map(|d| api_host(&d));
@@ -213,9 +217,161 @@ pub fn picked(c: &Dict, reviewed: &Tool) -> Option<Picked> {
     Some(Picked { tool, id, key, api, own, knobs })
 }
 
+/// 账号目录名，照这一项自己写的认：`acct_id` 认第三方 API 账号靠程序开始时读的（`load_ids`），接收进程一直开着，以后加的它不认得
+fn id_in(tool: &Tool, key: &str, v: &V) -> String {
+    let id = v.as_dict().and_then(|d| d.str("id")).filter(|id| !id.is_empty() && parse_key(key).1.is_empty());
+    id.map_or_else(|| acct_id(key, tool), |id| ident(&id))
+}
+
 /// 能当这种工具的会话的评审的：另外两种（要的是另一家的模型来看，同一种工具自己评自己不行）
 fn reviewer_tool(name: &str, reviewed: &Tool) -> Option<&'static Tool> {
     tools().iter().find(|t| t.name == name && t.kind != reviewed.kind)
+}
+
+/// 能选来评审的一个账号
+#[derive(Clone)]
+pub struct Choice {
+    pub tool: &'static Tool,
+    /// 账号目录名、账号表里的键
+    pub id: String,
+    pub key: String,
+    /// 第三方 API 账号的接口在哪（域名）；官方账号是 None
+    pub api: Option<String>,
+}
+
+impl Choice {
+    /// 照这样写就是选它，config.json 里也这样写：`codex:账号目录名`
+    pub fn pick(&self) -> String {
+        format!("{}:{}", self.tool.name, self.id)
+    }
+
+    /// `ChatGPT · 工作`
+    pub fn name(&self) -> String {
+        format!("{} · {}", self.tool.label, name_of(&self.key))
+    }
+
+    /// 套餐、额度（`quota::brief`，只读缓存）；第三方 API 账号是它的接口在哪（选了它，对话就发到那里）
+    fn more(&self, synced: &Synced) -> String {
+        match &self.api {
+            Some(host) => format!("第三方 API · {host}"),
+            None => quota::row(self.tool, &self.key, synced).map(|r| quota::brief(&r)).unwrap_or_default(),
+        }
+    }
+}
+
+/// 找账号时看的账号表（能当评审的那两种工具的）
+struct Tables(Vec<(&'static Tool, Dict)>);
+
+/// 没找到要的账号，说给用户的一句。usage：是没写对、还没有账号（命令行的退出码 3），不是没有这个账号
+struct Miss {
+    said: String,
+    usage: bool,
+}
+
+impl Tables {
+    fn of(reviewed: &Tool, table: impl Fn(&Tool) -> Option<Dict>) -> Tables {
+        Tables(tools().iter().filter(|t| t.kind != reviewed.kind).map(|t| (t, table(t).unwrap_or_default())).collect())
+    }
+
+    /// 命令行：先对账（Team 新给的账号也在里面）
+    fn synced(reviewed: &Tool) -> R<Tables> {
+        ctx()?;
+        Ok(Tables::of(reviewed, |t| t.tab()))
+    }
+
+    /// 接收进程：照文件里现在的，和 `picked` 一样
+    fn on_disk(reviewed: &Tool) -> Tables {
+        Tables::of(reviewed, |t| fs::load_quiet(&t.table).and_then(|v| v.as_dict()))
+    }
+
+    /// 能选的，照 `TOOLS`、账号表的先后
+    fn choices(&self) -> Vec<Choice> {
+        let of = |(tool, table): &(&'static Tool, Dict)| -> Vec<Choice> {
+            let one = |(k, v): (std::rc::Rc<str>, V)| Choice {
+                tool,
+                id: id_in(tool, &k, &v),
+                key: k.to_string(),
+                api: v.as_dict().map(|d| api_host(&d)),
+            };
+            table.items().into_iter().map(one).collect()
+        };
+        self.0.iter().flat_map(of).collect()
+    }
+
+    /// 要换到的账号：`工具:账号`（账号目录名，或者照 `account_named`：编号、别名、邮箱、唯一的开头；不写是这种工具上次用的）、
+    /// `--account 账号`（不说是哪种工具的，两种里找）
+    fn find(&self, asked: &Asked, c: &Dict, reviewed: &Tool) -> Result<(&'static Tool, String), Miss> {
+        let target = asked.target.as_deref().unwrap_or_default();
+        if let Some(who) = &asked.account {
+            return self.named(who).map(|c| (c.tool, c.id)).map_err(|said| Miss { said, usage: false });
+        }
+        let (name, who) = target.split_once(':').unwrap_or((target, ""));
+        let Some((tool, table)) = self.0.iter().find(|(t, _)| t.name == name) else {
+            return Err(Miss { said: usage(reviewed), usage: true });
+        };
+        if table.is_empty() {
+            return Err(Miss { said: format!("还没有 {} 账号：先 {} add", tool.label, tool.cmd), usage: true });
+        }
+        let by_id = table.items().into_iter().find(|(k, v)| id_in(tool, k, v) == who).map(|(k, _)| k.to_string());
+        let key = match by_id {
+            Some(k) => k,
+            None if !who.is_empty() => {
+                super::table::account_named(table, who).map_err(|e| Miss { said: e.to_string(), usage: false })?
+            }
+            // 没写：上次用的那个，没有就照账号表头一个
+            None => {
+                let last = tool.state(c, false).str("last").filter(|k| table.has(k)).map(|k| k.to_string());
+                last.or_else(|| base_order(c, table, tool).first().map(|k| k.to_string())).unwrap_or_default()
+            }
+        };
+        Ok((tool, id_in(tool, &key, &table.at(&key))))
+    }
+
+    /// 只写了账号的：账号目录名、别名、邮箱一样的；名单（`choices`）里第几个；唯一的开头。对得上几个的（同一个邮箱两种工具都有）说一声怎么写
+    fn named(&self, who: &str) -> Result<Choice, String> {
+        let all = self.choices();
+        let q = who.to_lowercase();
+        let hits = |same: fn(&str, &str) -> bool| -> Vec<&Choice> {
+            let names = |c: &Choice| {
+                let (alias, mail) = parse_key(&c.key);
+                [c.id.clone(), c.key.clone(), alias, mail].map(|x| x.to_lowercase())
+            };
+            all.iter().filter(|c| names(c).iter().any(|x| !x.is_empty() && same(x, &q))).collect()
+        };
+        let nth = who.parse::<usize>().ok().and_then(|n| all.get(n.checked_sub(1)?));
+        for hits in [hits(|x, q| x == q), nth.into_iter().collect(), hits(|x, q| x.starts_with(q))] {
+            match hits[..] {
+                [] => {}
+                [one] => return Ok(one.clone()),
+                _ => {
+                    let names: Vec<String> = hits.iter().map(|c| c.name()).collect();
+                    let like = format!("{}:{who}", hits[0].tool.name);
+                    return Err(format!(
+                        "「{who}」对得上几个账号：{}。写全一点，或者写上是哪种工具的，像 {like}",
+                        names.join("、")
+                    ));
+                }
+            }
+        }
+        Err(format!("没有匹配的账号: {who}"))
+    }
+}
+
+/// 接收进程列给用户选的账号（serve.rs 的 `offers`）
+pub fn choices_now(reviewed: &Tool) -> Vec<Choice> {
+    Tables::on_disk(reviewed).choices()
+}
+
+/// `review-accounts`（`CCA_TOOL` 是被评的那种工具）：能选来评审的账号各是什么套餐、用了多少额度，一个一行「工具:账号目录名<TAB>套餐、额度」。
+/// 接收进程列名单时起它（serve.rs 的 `offers`）：看登录、对账是另一个进程的事，不耽误它自己
+fn cmd_review_accounts(args: &[String]) -> R<()> {
+    crate::cmd::arity("cmd_review_accounts", args, 0, 0)?;
+    let all = Tables::synced(t())?.choices();
+    let synced = Synced::load();
+    for c in &all {
+        out!("{}\t{}", c.pick(), c.more(&synced));
+    }
+    Ok(())
 }
 
 /// 给 App 的（`_gui state` 的 config.reviewer、config.reviewers、`cca reviewer --json`）：哪种工具、账号目录名、账号表的键、显示的名字；
@@ -272,8 +428,8 @@ fn picks(reviewed: &Tool) -> String {
 fn usage(reviewed: &Tool) -> String {
     let cmd = command(reviewed);
     format!(
-        "用法：{}，后面可以加 --model 模型、--effort low|medium|high|xhigh|max、--fast on|off（写 default 是改回默认的；只换这几样时\
-不用写账号），不选了：{cmd} off，评过哪些会话：{cmd} log。选好以后，启动时加 --review 的会话才评审：{}",
+        "用法：{}，不说是哪种工具的：{cmd} --account 账号；后面可以加 --model 模型、--effort low|medium|high|xhigh|max、--fast on|off\
+（写 default 是改回默认的；只换这几样时不用写账号），不选了：{cmd} off，评过哪些会话：{cmd} log。选好以后，启动时加 --review 的会话才评审：{}",
         picks(reviewed),
         opener(reviewed)
     )
@@ -282,7 +438,10 @@ fn usage(reviewed: &Tool) -> String {
 /// 命令行上给的。模型这几样：None 是没提，Some(None) 是改回默认的
 #[derive(Debug, Default, PartialEq)]
 struct Asked {
+    /// `工具[:账号]`、`off`
     target: Option<String>,
+    /// `--account 账号`：不说是哪种工具的
+    account: Option<String>,
     model: Option<Option<String>>,
     effort: Option<Option<String>>,
     fast: Option<Option<bool>>,
@@ -302,13 +461,16 @@ impl Asked {
                 continue;
             }
             let (flag, value) = w.split_once('=').map_or((w, None), |(f, v)| (f, Some(v)));
-            if !matches!(flag, "--model" | "--effort" | "--fast") {
+            if !matches!(flag, "--account" | "--model" | "--effort" | "--fast") {
                 return Err(format!("不认识的参数：{flag}\n{usage}"));
             }
             let v =
                 value.or_else(|| words.next()).filter(|v| !v.is_empty()).ok_or_else(|| format!("{flag} 后面要写值\n{usage}"))?;
             let set = (v != "default").then(|| v.to_string());
             match flag {
+                // 后面接的是另一个参数（写成 --account=-x 的照名字找）
+                "--account" if value.is_none() && v.starts_with('-') => return Err(format!("{flag} 后面要写账号\n{usage}")),
+                "--account" => a.account = Some(v.to_string()),
                 "--model" if set.as_deref().is_some_and(|m| !model_ok(m)) => return Err(format!("模型的名字不对：{v}")),
                 "--model" => a.model = Some(set),
                 "--effort" => a.effort = Some(set),
@@ -321,10 +483,16 @@ impl Asked {
                 }
             }
         }
-        if a.target.as_deref() == Some("off") && a != (Asked { target: a.target.clone(), ..Asked::default() }) {
+        let off = a.target.as_deref() == Some("off") && a != (Asked { target: a.target.clone(), ..Asked::default() });
+        if off || (a.target.is_some() && a.account.is_some()) {
             return Err(usage);
         }
         Ok(a)
+    }
+
+    /// 写了要换到哪个账号
+    fn moves(&self) -> bool {
+        self.target.is_some() || self.account.is_some()
     }
 
     /// 照这个工具核对、写进 `reviewer_knobs` 的那一项
@@ -370,9 +538,36 @@ impl Asked {
     }
 }
 
-/// `reviewer [--json]|off|log [--json]|[工具[:账号]] [--model 模型] [--effort 强度] [--fast on|off]`（bash 的 `cca reviewer`）。没有参数：
-/// 现在选的、正在评审的会话、怎么改。工具[:账号]：选它（账号照 `account_named` 找：别名、邮箱、编号；不写是这种工具上次用的）。改
-/// config.json，手机上那台电脑的一栏跟着变，打印改完的那一句。不认得的、写错了的打印怎么用，退出码 3
+/// 改完了：原来选了没有、换没换账号、是不是本来就这样
+struct Changed {
+    had: bool,
+    moved: bool,
+    same: bool,
+}
+
+/// 照要的改 c（还没存）：换到 target（None 是不选了）、它的模型这几样。Err：模型这几样写得不对，c 不能存
+fn put(c: &Dict, target: Option<&(&'static Tool, String)>, asked: &Asked, reviewed: &Tool) -> Result<Changed, String> {
+    let key = cfg_key(reviewed);
+    let state = || (c.str(key).map(|s| s.to_string()), json::dumps(&c.get(KNOBS_KEY).unwrap_or(V::None), json::LINE));
+    let was = state();
+    match target {
+        Some((tool, id)) => {
+            c.set(key, format!("{}:{id}", tool.name));
+            let api = picked(c, reviewed).is_some_and(|p| p.api.is_some());
+            asked.save(c, tool, &slot(tool, id, api))?;
+        }
+        None => {
+            c.pop(key);
+        }
+    }
+    let now = state();
+    Ok(Changed { had: was.0.is_some(), moved: was.0 != now.0, same: was == now })
+}
+
+/// `reviewer [--json]|off|log [--json]|[工具[:账号] | --account 账号] [--model 模型] [--effort 强度] [--fast on|off]`（bash 的 `cca reviewer`）。
+/// 没有参数：现在选的、能选的账号、正在评审的会话、怎么改。工具[:账号]：选它（账号照 `account_named` 找：别名、邮箱、编号；不写是这种
+/// 工具上次用的）；--account：两种工具里找（`Tables::named`）。改 config.json，手机上那台电脑的一栏跟着变，打印改完的那一句。不认得的、
+/// 写错了的打印怎么用，退出码 3
 fn cmd_reviewer(args: &[String]) -> R<()> {
     let reviewed = t();
     match args.first().map(|s| s.trim()) {
@@ -388,46 +583,44 @@ fn cmd_reviewer(args: &[String]) -> R<()> {
             return exit(3);
         }
     };
-    let target = match asked.target.as_deref() {
-        Some("off") => None,
-        Some(t) => Some(find_account(t, reviewed)?),
-        None => match target_of(&cfg_load()?, reviewed) {
+    let target = if asked.target.as_deref() == Some("off") {
+        None
+    } else if asked.moves() {
+        match Tables::synced(reviewed)?.find(&asked, &cfg_load()?, reviewed) {
+            Ok(t) => Some(t),
+            Err(Miss { said, usage: true }) => {
+                out!("{said}");
+                return exit(3);
+            }
+            Err(Miss { said, .. }) => return die(said),
+        }
+    } else {
+        match target_of(&cfg_load()?, reviewed) {
             Some(t) => Some(t),
             None => {
                 out!("还没选 {} 的会话由谁评审：先选一个账号（{}），或者把模型和账号写在一起", reviewed.product, picks(reviewed));
                 return exit(3);
             }
-        },
+        }
     };
-    let key = cfg_key(reviewed);
-    let (was, now, bad) = {
+    let (c, done) = {
         let _lock = Lock::acquire()?;
         let c = cfg_load()?;
-        let state = |c: &Dict| (c.str(key).map(|s| s.to_string()), json::dumps(&c.get(KNOBS_KEY).unwrap_or(V::None), json::LINE));
-        let was = state(&c);
-        let mut bad = None;
-        match &target {
-            Some((tool, id)) => {
-                c.set(key, format!("{}:{id}", tool.name));
-                let api = picked(&c, reviewed).is_some_and(|p| p.api.is_some());
-                bad = asked.save(&c, tool, &slot(tool, id, api)).err();
-            }
-            None => {
-                c.pop(key);
-            }
-        }
-        if bad.is_none() && was != state(&c) {
+        let done = put(&c, target.as_ref(), &asked, reviewed);
+        if done.as_ref().is_ok_and(|d| !d.same) {
             cfg_save(&c)?;
         }
-        (was.clone(), (c.copy(), was.0 != state(&c).0, was == state(&c)), bad)
+        (c, done)
     };
-    if let Some(why) = bad {
-        out!("{why}");
-        return exit(3);
-    }
-    let (c, moved, same) = now;
+    let done = match done {
+        Ok(d) => d,
+        Err(why) => {
+            out!("{why}");
+            return exit(3);
+        }
+    };
     let p = picked(&c, reviewed);
-    if same {
+    if done.same {
         out!("本来就是：{}", p.map_or("没选".into(), |p| p.text()));
         return Ok(());
     }
@@ -435,14 +628,14 @@ fn cmd_reviewer(args: &[String]) -> R<()> {
     match p {
         None => out!("{} 的会话不请评审了：正在评审的会话也停下", reviewed.product),
         // 选了不等于开着：启动时带 `--review` 的会话才评审。已经带着它开着的会话，每做完一轮重新看一次设置，换了账号的从下一次起换人
-        Some(p) if moved => out!(
+        Some(p) if done.moved => out!(
             "{} 的会话由 {}评审，用 {}。启动时打开了的会话才评审（终端里是 {}）：每一轮的对话会发给 {}，用这个账号的额度{}",
             reviewed.product,
             p.name(),
             p.used(),
             opener(reviewed),
             p.sent_to(),
-            if was.0.is_some() { "。正在评审的会话从下一次起换成它" } else { "" }
+            if done.had { "。正在评审的会话从下一次起换成它" } else { "" }
         ),
         Some(p) => out!("评审改用 {}：正在评审的会话从下一次起用它", p.used()),
     }
@@ -452,12 +645,6 @@ fn cmd_reviewer(args: &[String]) -> R<()> {
 /// Codex、agy 的会话里交评审的意见：下一句话开头写它（远程会话里点按钮）；Claude Code 的会话里写了也照交，不再问
 pub const MARK: &str = "+评审";
 
-/// 这句话开头（前面的空白不算）写了记号没有：中文输入法打出来的全角「＋」也认（register.tsx 的 `MARKS` 一样认）
-pub fn marked(said: &str) -> bool {
-    let s = said.trim_start();
-    s.starts_with(MARK) || s.starts_with("＋评审")
-}
-
 /// 让评审从头开始的记号：Codex、agy 的会话里一句话开头写它（Claude Code 的会话是 `/reviewer --new`，`ANEW_FLAG`）。它的那个对话不接着了，
 /// 下一轮起一个新的（serve.rs 的 `anew`）
 pub const ANEW_MARK: &str = "+重开评审";
@@ -465,54 +652,126 @@ pub const ANEW_MARK: &str = "+重开评审";
 /// `/reviewer --new`：Claude Code 的会话里让评审从头开始
 pub const ANEW_FLAG: &str = "--new";
 
-/// 这句话开头（前面的空白不算）写了让评审从头开始的记号没有：全角的「＋」也认
-pub fn anew_marked(said: &str) -> bool {
-    let s = said.trim_start();
-    s.starts_with(ANEW_MARK) || s.starts_with("＋重开评审")
+/// 换一个账号来评审的记号：后面接着 `:账号`（全角的「：」也认）就换成它，没写的列出能选的，写法见 `marks`（Claude Code 的会话是
+/// `/reviewer --account`，`ACCOUNT_FLAG`）
+pub const SWAP_MARK: &str = "+换评审";
+
+/// `/reviewer --account`：Claude Code 的会话里换一个账号来评审，后面没写账号的给一份名单选
+pub const ACCOUNT_FLAG: &str = "--account";
+
+/// 一句话开头写的记号
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Marks {
+    /// `+评审`：等着的意见交给会话的模型
+    pub give: bool,
+    /// `+重开评审`
+    pub anew: bool,
+    /// `+换评审[:账号]`：没写账号的是空的
+    pub swap: Option<String>,
 }
 
-/// 去掉开头的记号（交评审的、让评审从头开始的，全角的「＋」也认）：记录里不留它们，是给 cca 的
+impl Marks {
+    /// 接着的另一句写的也算上（换评审照后写的）
+    pub fn and(self, o: Marks) -> Marks {
+        Marks { give: self.give || o.give, anew: self.anew || o.anew, swap: o.swap.or(self.swap) }
+    }
+}
+
+/// 一句话开头（前面的空白不算）的记号，可以接着写几个，和去掉它们以后的话。中文输入法打出来的全角「＋」「：」也认（register.tsx 的 `marksOf`
+/// 一样认）；`+换评审:` 后面的账号到空白为止
+pub fn marks(said: &str) -> (Marks, &str) {
+    let (mut m, mut rest) = (Marks::default(), said.trim());
+    while let Some(s) = rest.strip_prefix(['+', '＋']) {
+        rest = if let Some(s) = s.strip_prefix("重开评审") {
+            m.anew = true;
+            s
+        } else if let Some(s) = s.strip_prefix("换评审") {
+            let who = s.strip_prefix([':', '：']).map(str::trim_start).unwrap_or_default();
+            let end = who.find(char::is_whitespace).unwrap_or(who.len());
+            m.swap = Some(who[..end].to_string());
+            if who.is_empty() {
+                s.trim_start_matches([':', '：'])
+            } else {
+                &who[end..]
+            }
+        } else if let Some(s) = s.strip_prefix("评审") {
+            m.give = true;
+            s
+        } else {
+            break;
+        }
+        .trim_start();
+    }
+    (m, rest)
+}
+
+/// 去掉开头的记号：记录里不留它们，是给 cca 的
 pub fn unmarked(said: &str) -> &str {
-    let s = said.trim();
-    [MARK, "＋评审", ANEW_MARK, "＋重开评审"].iter().find_map(|m| s.strip_prefix(m)).map_or(s, str::trim_start)
+    marks(said).1
 }
 
 /// 没选由谁评审时说的（`/reviewer` 问它、换模型：会话开着的时候设置里去掉了）
-const OFF: &str = "还没选由谁评审：先用 cca reviewer 选一个账号";
+const OFF: &str = "还没选由谁评审：/reviewer --account 选一个账号";
 /// 接收进程里等 `sync.lock` 最多几秒：别的命令拿着它的时候，别让整个接收进程卡住
 const LOCK_WAIT: f64 = 5.0;
 
-/// 会话里的 `/reviewer --model 模型 --effort 强度 --fast on|off`（接收进程收到的 `set`，serve.rs）：和 `cca reviewer --model …` 一样
-/// 改 config.json 里现在选的那个账号的，这台电脑上开着的会话从下一次评审起都用它，以后启动的也是。换账号、关掉不在这里（对话发给
-/// 谁、用谁的额度，那一句在 `cca reviewer` 和 App 的设置里说）。Ok、Err 都是回给用户的一句（Err：没有改）
-pub fn set_knobs(text: &str) -> Result<String, String> {
-    let reviewed = crate::core::tool::claude();
+/// `/reviewer` 后面写的是要一份名单选账号：`--account` 没写账号的（两种工具的都列），只写了工具的（只列它的）。别的（照写的改）是 None
+pub fn wants_list(text: &str, reviewed: &Tool) -> Option<Option<&'static Tool>> {
+    let text = text.trim();
+    if text == ACCOUNT_FLAG {
+        return Some(None);
+    }
+    reviewer_tool(text.strip_suffix(':').unwrap_or(text), reviewed).map(Some)
+}
+
+/// 会话里换评审的账号、模型这几样：`/reviewer [工具[:账号] | --account 账号] [--model 模型] [--effort 强度] [--fast on|off]`（接收进程收到的 `set`，
+/// serve.rs）、一句话开头写的 `+换评审:账号`。和 `cca reviewer …` 一样改 config.json：这台电脑上开着的会话从下一次评审起都照新的，以后启动的
+/// 也是。Ok：回给用户的一句（换了账号的说清楚对话以后发给谁、用谁的额度），和换没换账号；Err：没有改，为什么。关掉不在这里
+pub fn change(text: &str, reviewed: &Tool) -> Result<(String, bool), String> {
     let args: Vec<String> = text.split_whitespace().map(str::to_string).collect();
-    let now = picked(&fs::load_quiet(&CFG).and_then(|c| c.as_dict()).unwrap_or_default(), reviewed).ok_or(OFF)?;
+    let now = picked(&fs::load_quiet(&CFG).and_then(|c| c.as_dict()).unwrap_or_default(), reviewed);
     // 只写了要换哪一样、--help：说现在的、能换成哪些
     if args.iter().all(|a| matches!(a.as_str(), "--model" | "--effort" | "--fast" | "-h" | "--help")) {
-        return Err(knobs_hint(&now));
+        return Err(now.as_ref().map_or_else(|| OFF.into(), knobs_hint));
     }
-    let why = |w: &str| format!("{}\n{}", w.lines().next().unwrap_or_default(), knobs_hint(&now));
+    let why = |w: &str| {
+        let hint = now.as_ref().map(knobs_hint).unwrap_or_else(|| OFF.into());
+        format!("{}\n{hint}", w.lines().next().unwrap_or_default())
+    };
     let asked = Asked::parse(&args, reviewed).map_err(|w| why(&w))?;
-    if asked.target.is_some() {
-        return Err(why("这里只换模型、思考强度和快速模式：换账号、关掉用 cca reviewer 或者 App 的设置"));
+    if asked.target.as_deref() == Some("off") {
+        return Err(why(&format!("在会话里不关：用 {} off，或者在 App 的设置里关掉", command(reviewed))));
     }
     let not = |e: crate::py::fail::Fail| format!("没有改成：{e}");
+    let target = match asked.moves() {
+        true => {
+            let c = cfg_load().map_err(not)?;
+            Some(Tables::on_disk(reviewed).find(&asked, &c, reviewed).map_err(|m| m.said)?)
+        }
+        false => None,
+    };
     let _lock = Lock::within(LOCK_WAIT).map_err(not)?.ok_or("没有改成：cca 正在改别的设置，过一会儿再试")?;
     let c = cfg_load().map_err(not)?;
-    let Some((tool, id)) = target_of(&c, reviewed) else { return Err(OFF.into()) };
-    let knobs = |c: &Dict| json::dumps(&c.get(KNOBS_KEY).unwrap_or(V::None), json::LINE);
-    let was = knobs(&c);
-    let api = picked(&c, reviewed).is_some_and(|p| p.api.is_some());
-    asked.save(&c, tool, &slot(tool, &id, api)).map_err(|w| why(&w))?;
+    let target = target.or_else(|| target_of(&c, reviewed)).ok_or(OFF)?;
+    let done = put(&c, Some(&target), &asked, reviewed).map_err(|w| why(&w))?;
     let p = picked(&c, reviewed).ok_or(OFF)?;
-    if knobs(&c) == was {
-        return Ok(format!("本来就是：{}", p.text()));
+    if done.same {
+        return Ok((format!("本来就是：{}", p.text()), false));
     }
     cfg_save(&c).map_err(not)?;
     crate::cmd::remote::status_kick(); // 手机上那台电脑的一栏跟着变（remote/status.rs）
-    Ok(format!("评审改用 {}：这台电脑上的会话从下一次评审起都用它", p.used()))
+    let said = if done.moved {
+        format!(
+            "评审换成 {}，用 {}：从下一次评审起，每一轮的对话会发给 {}，用这个账号的额度。这台电脑上开着评审的 {} 会话都换成它，以后启动的也是",
+            p.name(),
+            p.used(),
+            p.sent_to(),
+            reviewed.product
+        )
+    } else {
+        format!("评审改用 {}：这台电脑上的会话从下一次评审起都用它", p.used())
+    };
+    Ok((said, done.moved))
 }
 
 /// `/reviewer --model` 这样没写值的、写错了的：现在用的、能换成哪些、怎么写
@@ -525,34 +784,9 @@ fn knobs_hint(p: &Picked) -> String {
     let fast = if p.tool.has_fast { " --fast on|off" } else { "" };
     let usual = Knobs::usual(p.tool, p.api.is_some()).text(&p.own);
     out.push(format!("换：/reviewer --model 模型 --effort 强度{fast}，写 default 改回默认的（{usual}）"));
+    out.push(format!("换一个账号来评审：/reviewer {ACCOUNT_FLAG}（列出来选），或者 /reviewer {ACCOUNT_FLAG} 账号"));
     out.push(format!("评审从头开始（它的对话不接着了，下一轮起一个新的）：/reviewer {ANEW_FLAG}"));
     out.join("\n")
-}
-
-/// `工具[:账号]` 是哪个账号：(工具, 账号目录名)。不认得的说怎么用，退出码 3
-fn find_account(want: &str, reviewed: &Tool) -> R<(&'static Tool, String)> {
-    let (name, who) = want.split_once(':').unwrap_or((want, ""));
-    let Some(tool) = reviewer_tool(name, reviewed) else {
-        out!("{}", usage(reviewed));
-        return exit(3);
-    };
-    let _u = Using::tool(tool);
-    let (c, table, _) = ctx()?;
-    if table.is_empty() {
-        out!("还没有 {} 账号：先 {} add", tool.label, tool.cmd);
-        return exit(3);
-    }
-    let by_id = table.keys().into_iter().find(|k| acct_id(k, tool) == who).map(|k| k.to_string());
-    let key = match by_id {
-        Some(k) => k,
-        None if !who.is_empty() => super::table::account_named(&table, who)?,
-        // 没写：上次用的那个，没有就照账号表头一个
-        None => {
-            let last = tool.state(&c, false).str("last").filter(|k| table.has(k)).map(|k| k.to_string());
-            last.or_else(|| base_order(&c, &table, tool).first().map(|k| k.to_string())).unwrap_or_default()
-        }
-    };
-    Ok((tool, acct_id(&key, tool)))
 }
 
 /// 接收进程的说明里记着评的是哪种工具的会话（旧版的没有这一项：都是 Claude Code 的）
@@ -643,6 +877,17 @@ fn show(reviewed: &Tool) -> R<()> {
             out!("  模型：{}（别的也能写）", p.tool.models.join("、"));
         }
         out!("  思考强度：{}{}", p.tool.efforts.join("、"), if p.tool.has_fast { "；快速模式：on、off" } else { "" });
+    }
+    let all = Tables::synced(reviewed)?.choices();
+    if !all.is_empty() {
+        out!("能选的账号（{} --account 编号 就换成它，写名字也行）：", command(reviewed));
+        let synced = Synced::load();
+        for (i, a) in all.iter().enumerate() {
+            let more = a.more(&synced);
+            let sep = if more.is_empty() { "" } else { " · " };
+            let is_now = p.as_ref().is_some_and(|p| p.tool.kind == a.tool.kind && p.id == a.id);
+            out!("  {}. {}{sep}{more}{}", i + 1, a.name(), if is_now { "（现在的）" } else { "" });
+        }
     }
     let live = live_of(reviewed);
     if !live.is_empty() {
@@ -880,27 +1125,108 @@ mod tests {
     use super::*;
     use crate::core::tool::{agy, claude, codex};
 
-    /// 记号要在这句话的开头：前面的空白不算，全角的「＋」也认；写在当中的、拆开写的不算
+    /// 记号要在这句话的开头：前面的空白不算，全角的「＋」「：」也认，可以接着写几个；写在当中的、拆开写的不算。记录里去掉它们
     #[test]
     fn the_mark_starts_the_prompt() {
-        for s in ["+评审 看看", "  +评审", "\n＋评审 修一下", "＋评审"] {
-            assert!(marked(s), "{s:?}");
-        }
-        for s in ["评审", "看看 +评审", "+ 评审", "", "+评"] {
-            assert!(!marked(s), "{s:?}");
-        }
-        // 让评审从头开始的记号：一样要在开头；和交评审的那个互不相认
-        for s in ["+重开评审", "  ＋重开评审 接着改"] {
-            assert!(anew_marked(s) && !marked(s), "{s:?}");
-        }
-        for s in ["+评审", "重开评审", "再 +重开评审", "+重开"] {
-            assert!(!anew_marked(s), "{s:?}");
-        }
-        // 记录里去掉开头的记号（两种、全角半角）
-        for (s, want) in [("+评审 看看", "看看"), ("＋重开评审\n改一下", "改一下"), ("＋评审", ""), ("看看 +评审", "看看 +评审")]
+        let of = |s: &'static str| {
+            let (m, rest) = marks(s);
+            assert_eq!(unmarked(s), rest, "{s:?}");
+            (m.give, m.anew, m.swap, rest)
+        };
+        for (s, rest) in [("+评审 看看", "看看"), ("  +评审", ""), ("\n＋评审 修一下", "修一下"), ("＋评审", "")]
         {
-            assert_eq!(unmarked(s), want, "{s:?}");
+            assert_eq!(of(s), (true, false, None, rest), "{s:?}");
         }
+        for s in ["评审", "看看 +评审", "+ 评审", "", "+评", "重开评审", "再 +重开评审", "+重开", "+换", "换评审:乙", "+1"]
+        {
+            assert_eq!(of(s), (false, false, None, s), "{s:?}");
+        }
+        for (s, rest) in [("+重开评审", ""), ("  ＋重开评审 接着改", "接着改"), ("＋重开评审\n改一下", "改一下")]
+        {
+            assert_eq!(of(s), (false, true, None, rest), "{s:?}");
+        }
+        for (s, who, rest) in [
+            ("+换评审", "", ""),
+            ("＋换评审 先别改", "", "先别改"),
+            ("+换评审:2", "2", ""),
+            ("+换评审：工作 接着改", "工作", "接着改"),
+            ("+换评审: b@example.com\n改一下", "b@example.com", "改一下"),
+            ("+换评审： ", "", ""),
+            ("+换评审:-x", "-x", ""),
+            ("+换评审成 Gemini", "", "成 Gemini"),
+        ] {
+            assert_eq!(of(s), (false, false, Some(who.into()), rest), "{s:?}");
+        }
+        assert_eq!(of("+重开评审 +评审 再改"), (true, true, None, "再改"));
+        assert_eq!(of("+评审 ＋换评审:乙+评审"), (true, false, Some("乙+评审".into()), ""));
+        assert_eq!(of("+换评审:乙 +评审 +重开评审"), (true, true, Some("乙".into()), ""));
+        let two = marks("+换评审:甲").0.and(marks("+评审 +换评审:乙").0);
+        assert_eq!((two.give, two.swap.as_deref()), (true, Some("乙")), "几句都写了：照后写的");
+    }
+
+    /// 会话里 `/reviewer` 后面写的：只写了工具、`--account` 没写账号的要一份名单
+    #[test]
+    fn which_ask_for_the_list() {
+        let of = |s: &str| wants_list(s, claude()).map(|t| t.map(|t| t.name));
+        assert_eq!(
+            [of("--account"), of(" --account "), of("codex"), of("agy:")],
+            [Some(None), Some(None), Some(Some("codex")), Some(Some("agy"))]
+        );
+        for s in ["--account 乙", "codex:乙", "codex --model x", "claude", "off", "--model", ""] {
+            assert_eq!(of(s), None, "{s:?}");
+        }
+    }
+
+    /// 只写了账号的在两种工具里找：编号目录名、别名、邮箱一样的，名单里第几个，唯一的开头；对得上几个的说清楚
+    #[test]
+    fn finds_an_account_by_name() {
+        let table = |rows: &[(&str, V)]| {
+            let d = Dict::new();
+            rows.iter().for_each(|(k, v)| d.set(*k, v.clone()));
+            d
+        };
+        let api = V::Dict(dict! { "id" => "gw", "base_url" => "https://gw.example.com/v1" });
+        let codex_table =
+            table(&[("工作(a@example.com)", V::from("US-A")), ("备用(b@example.com)", V::from("US-A")), ("网关", api)]);
+        let agy_table = table(&[("工具(a@example.com)", V::from("US-A")), ("(2c@example.com)", V::from("US-A"))]);
+        let t = Tables(vec![(codex(), codex_table), (agy(), agy_table)]);
+        let of = |who: &str| t.named(who).map(|c| c.name()).unwrap_or_else(|e| e);
+        for (who, want) in [
+            ("工作", "ChatGPT · 工作"),
+            ("b@example.com", "ChatGPT · 备用"),
+            ("B@Example", "ChatGPT · 备用"),
+            ("工具(a@example.com)", "Gemini · 工具"),
+            ("网", "ChatGPT · 网关"),
+            ("2", "ChatGPT · 备用"),
+            ("5", "Gemini · 2c@example.com"),
+            ("2c", "Gemini · 2c@example.com"),
+            ("没有", "没有匹配的账号: 没有"),
+            ("0", "没有匹配的账号: 0"),
+            ("a@example.com", "「a@example.com」对得上几个账号：ChatGPT · 工作、Gemini · 工具。写全一点，或者写上是哪种工具的，像 codex:a@example.com"),
+            ("工", "「工」对得上几个账号：ChatGPT · 工作、Gemini · 工具。写全一点，或者写上是哪种工具的，像 codex:工"),
+        ] {
+            assert_eq!(of(who), want, "{who}");
+        }
+        // 第三方 API 账号照账号表里它自己的编号认：程序开始以后才加的也认得
+        let all = t.choices();
+        assert_eq!((all[2].id.as_str(), all[2].api.as_deref()), (ident("gw").as_str(), Some("gw.example.com")));
+        assert_eq!(of(&all[2].id), "ChatGPT · 网关");
+        assert_eq!(all[0].pick(), format!("codex:{}", ident("a@example.com")));
+        // 写着工具的
+        let find = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            t.find(&Asked::parse(&args, claude()).unwrap(), &Dict::new(), claude())
+                .map(|(t, id)| format!("{}:{id}", t.name))
+                .map_err(|m| (m.said, m.usage))
+        };
+        assert_eq!(find(&["codex:备用"]), Ok(format!("codex:{}", ident("b@example.com"))));
+        assert_eq!(find(&["agy:1"]), Ok(format!("agy:{}", ident("a@example.com"))));
+        assert_eq!(find(&["agy"]), Ok(format!("agy:{}", ident("a@example.com"))));
+        assert_eq!(find(&["--account", "备用", "--effort", "high"]), Ok(format!("codex:{}", ident("b@example.com"))));
+        assert_eq!(find(&[&all[2].pick()]), Ok(all[2].pick()));
+        assert_eq!(find(&["codex:没有"]), Err(("没有匹配的账号: 没有".into(), false)));
+        assert_eq!(find(&["--account=-x"]), Err(("没有匹配的账号: -x".into(), false)), "+换评审:-x");
+        assert_eq!(find(&["claude:甲"]), Err((usage(claude()), true)));
     }
 
     #[test]

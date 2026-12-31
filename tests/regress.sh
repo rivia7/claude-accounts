@@ -3909,7 +3909,7 @@ ok "评审的那个进程没人看着，不停下来问：风险检测、启动�
 run CCA_RISK= cca codex risk banned erin </dev/null >/dev/null 2>&1
 rv "$rvs1"; o1=$rvn; rv_done
 run CCA_RISK= cca codex risk unban erin@example.com >/dev/null 2>&1; cedit 'j.pop("erin@example.com", None)'; run cca ls >/dev/null 2>&1
-ok "评审的账号用着封号的账号用过的节点：照样不启动，会话里说为什么、怎么办" 'printf "%s" "$o1" | jok "d[\"items\"] == [] and d[\"say\"].startswith(\"评审没成（ChatGPT · dave@example.com）：没有启动：\") and \"换个节点\" in d[\"say\"]"'
+ok "评审的账号用着封号的账号用过的节点：照样不启动，会话里说为什么、怎么办；对话里另说一次可以换一个账号来评审" 'printf "%s" "$o1" | jok "d[\"say\"].startswith(\"评审没成（ChatGPT · dave@example.com）：没有启动：\") and \"换个节点\" in d[\"say\"] and [x[\"kind\"] for x in d[\"items\"]] == [\"log\"] and d[\"items\"][0][\"text\"].startswith(d[\"say\"]) and d[\"items\"][0][\"text\"].endswith(\"。换一个账号来评审：/reviewer --account\")"'
 # Claude 当评审：账号没登录；「远程会话」开着
 P=$(ls "$H"/.cca/accounts/alice-example-com-*/claude/.claude.json); cp -p "$P" "$T/rv-claude.json"; "$T/cca-test" claude-logout "$P"
 rvc "$rvs1"; o1=$rvm; n1=$(grep -c '^ARGS: auth login' claude.log); rv_done; cp -p "$T/rv-claude.json" "$P"

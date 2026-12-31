@@ -31,7 +31,7 @@ paths:
 - 评审的窗口开头「↑↓ 翻看」：`register.tsx` 的 `pane` ↔ `ScreenPanel.ours` ↔ `Scroll.kt` 的 `OURS` ↔ 假客户端的 `scroll N pane`（`tests/android_kit.rs` 的 `same_panel` 查一样）。改了它，旧的 App 就拖不动新的窗口：手机上的 App 不和 cca 一起更新，别随便换
 - 一下翻几行写在键的修饰里（⇧ 1、⌥ 2、⌃ 4；F7、F8 再加 7，最多 14）：`ScreenPanel.bytes`、`stride` ↔ `register.tsx` 的 `ui.key`（记下多翻几行）和 `ui.scroll`（照着多翻）↔ 假客户端的 `Look::key` ↔ KitTests 的 `bytes` 那几项。只能加新的键，原来的不能改意思（同上）。
   Claude Code 一次读到几下键时一下都不交给 mod：`strides` 一次只有一下在路上（`WheelPacer` 的 `single`）。不能用带修饰的 PageUp / PageDown（问授权时会挪选中的那一项），不能给 Codex 发带修饰的（换推理强度）
-- mod 里的 `ui.key`、`ui.scroll` 不进 `review.rs` 的 `AREA.hooks`（那是要向用户说清楚的几样），假 claude 说的那几行（`tests/setup.sh`、`tests/review.rs`）也不加；比 2.1.333 新的事件名不能用（mod 要的最低就是这一版；它不认识的事件 `plugin validate` 不过，整个评审就开不了）
+- mod 里的 `ui.key`、`ui.scroll`、`ui.close` 不进 `review.rs` 的 `AREA.hooks`（那是要向用户说清楚的几样），假 claude 说的那几行（`tests/setup.sh`、`tests/review.rs`）也不加；比 2.1.333 新的事件名不能用（mod 要的最低就是这一版；它不认识的事件 `plugin validate` 不过，整个评审就开不了）
 - App 那一头：`WheelPacer(means:panel:screen:rtt:leading:step:)` 照它定一次几下、最多几行没见到（不再各写各的 `burst` / `rush`）；`known` 连着是哪一块（`ScreenPanel.same`）、一下几行（`step`）一起记；发的都经 `push`（滚轮报在 `inside` 里，别的是 `bytes`）；
   不见了 0.2 秒、换了地方、打了字就到此为止（`ScreenWatch.gone`、`typed`），手指还按着的只接着认那一块、不改去翻回滚（Mac 的 `startRoll` ↔ `TermRoll.decide` 的 `onPanel`）：两份 `SizedTerminalView` ↔ `TermRoll.kt`。盖着的那一层只盖它那几列（`ScrollVeil` 的 `span` ↔ `ScrollVeil.kt`、`term.js` 的 `g{…"c":…}`）
 - 只有 Mac 有的：鼠标的滚轮也替它发（`notch`、`payOwed`）。只有 Android 有的：屏幕在页面里，头一帧才定拖的是什么（`TermRoll.decide`）：`term.js` 的 `r 第几次 2`、`i`、`R…`（带不带字、停靠着的窗口的竖线）↔ `TermView.kt` 开头的说明 ↔ `PanelRollTest` 的假页面 ↔ `tests/android_term.mjs`
