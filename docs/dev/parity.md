@@ -23,6 +23,7 @@
 | 记下的 key 经 Team 同步给别的设备（keyshare） | ✓ | ✓ | ✗ |
 | 设备标识、共享白名单、配置三方合并 | ✓ | ✓ | ✓ |
 | 跨账号续接（换个账号接着做以前的会话） | ✓（`--resume`、`--continue`：别的账号的换成脱敏的副本，isolation.md） | ✓（`cca codex resume` / `fork`：0.168 起 Codex 自己的列表里只有当前账号的，cca 列出所有账号的，别的账号的分叉一份，accounts.md「Codex 的跨账号续接」；会话里的 `/resume` 不行，见「做不了的」） | ✓（`--continue`、`--conversation`：会话库共用，agy 不分账号） |
+| 续接以前的会话（`cca resume`，App 和手机「会话与评审」里的「续接」：用原来的账号、在原来的文件夹里打开，账号没有了的先选一个；accounts.md「续接以前的会话」、launch.md「在手机上续接会话」） | ✓（关了状态栏时认不出它是不是还开着） | ✓（`cca codex resume` 照旧是 Codex 自己的；归档了的要先 `codex unarchive`） | ✓（`cca agy resume` 只列它的；有的会话库里没记文件夹：终端里在当前文件夹打开，手机上续接不了） |
 | 继承的环境变量过滤、启动前查设置、`settings` 的说明 | ✓ | ✓ | ✓（只有 `gcp` 一类） |
 | `settings fix` | ✓ | ✗（TOML，见「做不了的」） | ✓（只去掉 `gcp` 一类） |
 | 挡住 `~/.cca` 里的凭证（`CCA_DIR_PRIVATE`，isolation.md） | ✓（`--add-dir`、`--disallowedTools`） | ✓（`-c` 定义、选中的权限配置，macOS、Linux 都加；扩展 `:workspace` 的再把 ~/.cca 本身写成只读；用户自己定了沙箱时不加、说一句） | ✓（`--settings` 的 `permissions`；终端里的命令也挡住，2026-11-29 在登录着的会话里核实） |

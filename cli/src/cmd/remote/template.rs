@@ -576,8 +576,9 @@ impl LaunchDoc {
 
     /// 封给一台手机的那一份（p：和它配对的密钥）：`{"v":1,"machine","t":[模板…],"more","accounts":[{"i","k","n","aid"}…],"rv":{工具:工具…}}`。
     /// `rv`：模板用到的工具里起会话时能打开并行评审的，各由哪种工具评审（一个都没选好是空的；旧版的 cca 没有这一项）。
-    /// launch：它能不能远程启动（不能的话不放模板、账号，带上 `"launch":false`：只让远程管理的手机）；manage：能远程管理的带上 `"m":true`
-    pub fn for_peer(&self, p: &[u8], launch: bool, manage: bool) -> Dict {
+    /// launch：它能不能远程启动（不能的话不放模板、账号，带上 `"launch":false`：只让远程管理、续接会话的手机）；manage：能远程管理的带上
+    /// `"m":true`；resume：能续接会话的带上 `"rs":true`
+    pub fn for_peer(&self, p: &[u8], launch: bool, manage: bool, resume: bool) -> Dict {
         let accounts: Vec<V> = if launch {
             self.picks
                 .iter()
@@ -606,13 +607,16 @@ impl LaunchDoc {
         if manage {
             d.set("m", true);
         }
+        if resume {
+            d.set("rs", true);
+        }
         d
     }
 
     /// 和配对无关的样子（变了才重发、量多长）：账号的编号用一把全是 0 的密钥算，账号变了它也跟着变，长度和真的一样（按最长的那一种：
-    /// 能远程启动、也能远程管理）
+    /// 几样都能）
     pub fn text(&self) -> String {
-        json::dumps(&V::Dict(self.for_peer(&[0u8; 32], true, true)), json::Fmt::new().utf8().compact())
+        json::dumps(&V::Dict(self.for_peer(&[0u8; 32], true, true, true)), json::Fmt::new().utf8().compact())
     }
 }
 
@@ -1327,14 +1331,14 @@ mod tests {
             reviews: vec![("claude", "codex"), ("agy", "claude")],
         };
         let (p1, p2) = ([1u8; 32], [2u8; 32]);
-        let mine = doc.for_peer(&p1, true, false);
+        let mine = doc.for_peer(&p1, true, false, false);
         let accts: Vec<Dict> = mine.list("accounts").unwrap().items().iter().map(|v| v.as_dict().unwrap()).collect();
         // 编号和手机上「账号」页里的同一个账号一样（status.rs：按配对、工具、账号目录名算），别的配对算出来的不一样
         let want = account_tag(&p1, "claude", &acct_id("工作(alice@example.com)", claude));
         assert_eq!(accts[0].str("i").as_deref(), Some(want.as_str()));
         assert!(peers::lower_hex(&want, 16));
         assert_ne!(
-            doc.for_peer(&p2, true, false).list("accounts").unwrap().items()[0].as_dict().unwrap().str("i"),
+            doc.for_peer(&p2, true, false, false).list("accounts").unwrap().items()[0].as_dict().unwrap().str("i"),
             accts[0].str("i")
         );
         assert_eq!(pick("主力(alice@example.com)", "主力").tag(&p1), want, "按邮箱认：改别名不算");
@@ -1348,12 +1352,17 @@ mod tests {
         assert_eq!(json::dumps(&mine.get("rv").unwrap(), json::LINE), r#"{"claude": "codex"}"#);
         // 能远程启动的那一份和原来一样（不带 launch、m）；只让远程管理的不带模板、账号
         assert!(mine.get("launch").is_none() && mine.get("m").is_none());
-        let both = doc.for_peer(&p1, true, true);
+        let both = doc.for_peer(&p1, true, true, true);
         assert_eq!((both.get("m").and_then(|v| v.as_bool()), both.list("accounts").unwrap().len()), (Some(true), 2));
-        let only = doc.for_peer(&p1, false, true);
+        let only = doc.for_peer(&p1, false, true, false);
         assert_eq!(
             json::dumps(&V::Dict(only), json::Fmt::new().utf8().compact()),
             r#"{"v":1,"machine":"box","t":[],"more":0,"accounts":[],"launch":false,"m":true}"#
+        );
+        // 只让续接会话的
+        assert_eq!(
+            json::dumps(&V::Dict(doc.for_peer(&p1, false, false, true)), json::Fmt::new().utf8().compact()),
+            r#"{"v":1,"machine":"box","t":[],"more":0,"accounts":[],"launch":false,"rs":true}"#
         );
         assert!(text.len() >= json::dumps(&V::Dict(both), json::Fmt::new().utf8().compact()).len(), "量长短按最长的那一种");
     }

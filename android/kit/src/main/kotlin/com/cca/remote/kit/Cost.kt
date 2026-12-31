@@ -793,8 +793,8 @@ data class HostRemovedShare(
 
 /**
  * 那台电脑上最近的一个会话（宿主的 sessions_doc 给的一项：`[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, [输入, 输出, 缓存读, 缓存写],
- * 记号, 其中补上的美分, 没算钱的请求数, [模型…], 内容简介, 评审]`，取自 cca 的 cost_sessions，PROTOCOL 2.2；后面没有的几样不写）。不带会话的编号
- * （手机上用不上：续接要在电脑上）。开始晚于最后的当作同一刻，金额、次数负的算 0，认不出的记号是 0
+ * 记号, 其中补上的美分, 没算钱的请求数, [模型…], 内容简介, 评审, 续接]`，取自 cca 的 cost_sessions，PROTOCOL 2.2；后面没有的几样不写）。会话的
+ * id 不放上来：能续接的（HostResume）只有按配对算的编号。开始晚于最后的当作同一刻，金额、次数负的算 0，认不出的记号是 0
  */
 class HostSession(
     /** claude、codex、agy */
@@ -820,6 +820,8 @@ class HostSession(
     val reviewed: SessionReviewed? = null,
     /** 这是评审自己的对话：评的那个会话的内容简介（说不出来的是 ""）；不是评审的对话是 null */
     val reviewOf: String? = null,
+    /** 怎么续接它；那台电脑没让这台手机续接（HostStatus.canResume）、续接不了的（记录没了、评审自己的对话）是 null */
+    val resume: HostResume? = null,
     /** 在那台电脑给的列表（sessions 或者 sessions_by_usd）里第几个（宿主排好的先后） */
     val index: Long,
 ) {
@@ -854,15 +856,15 @@ class HostSession(
         other is HostSession && tool == other.tool && account == other.account && dir == other.dir && firstEpoch == other.firstEpoch &&
             lastEpoch == other.lastEpoch && cents == other.cents && requests == other.requests && tokens == other.tokens &&
             mark == other.mark && gapCents == other.gapCents && unpricedRequests == other.unpricedRequests && models == other.models &&
-            topic == other.topic && reviewed == other.reviewed && reviewOf == other.reviewOf && index == other.index
+            topic == other.topic && reviewed == other.reviewed && reviewOf == other.reviewOf && resume == other.resume && index == other.index
 
     override fun hashCode(): Int =
-        listOf(tool, account, dir, cents, requests, tokens, mark, gapCents, unpricedRequests, models, topic, reviewed, reviewOf, index).hashCode()
+        listOf(tool, account, dir, cents, requests, tokens, mark, gapCents, unpricedRequests, models, topic, reviewed, reviewOf, resume, index).hashCode()
 
     override fun toString(): String =
         "HostSession(tool=$tool, account=$account, dir=$dir, firstEpoch=$firstEpoch, lastEpoch=$lastEpoch, cents=$cents, requests=$requests, " +
             "tokens=$tokens, mark=$mark, gapCents=$gapCents, unpricedRequests=$unpricedRequests, models=$models, topic=$topic, " +
-            "reviewed=$reviewed, reviewOf=$reviewOf, index=$index)"
+            "reviewed=$reviewed, reviewOf=$reviewOf, resume=$resume, index=$index)"
 
     companion object {
         /** 内容简介最多认几个字（宿主的 TOPIC_PHONE 还有富余） */
@@ -892,8 +894,31 @@ class HostSession(
                 topic = if (l.size > 12) Texts0.nonEmpty(clean(l[12], topicMax)) else null,
                 reviewed = if (l.size > 13) SessionReviewed.fromJson(l[13]) else null,
                 reviewOf = if (l.size > 13 && l[13] is String) clean(l[13], topicMax) else null,
+                resume = if (l.size > 14) HostResume.fromJson(l[14]) else null,
                 index = index,
             )
+        }
+    }
+}
+
+/**
+ * 怎么续接以前的一个会话（宿主的 Again 给的：`[会话的编号, 用哪个账号]`；会话用量的第 15 样、评审导图的第 8 样）：那台电脑让这台手机续接会话时
+ * 才有
+ */
+data class HostResume(
+    /** 会话的编号（16 个小写的十六进制字符，按配对算的）：续接时带回去（LAUNCH 的 s） */
+    val id: String,
+    /**
+     * 原来的账号在这个配对里的编号（AccountStatus.id）；null：它在这里用不了（不在那台电脑的账号表里了、Team 不再分配、这个配对看不到），先选一个
+     */
+    val account: String? = null,
+) {
+    companion object {
+        /** 宿主给的一项；不是数组、编号不是那个样子的是 null */
+        fun fromJson(x: Any?): HostResume? {
+            val l = jsonArray(x) ?: return null
+            val id = (l.firstOrNull() as? String)?.takeIf { lowerHex(it, 16) } ?: return null
+            return HostResume(id, (l.getOrNull(1) as? String)?.takeIf { lowerHex(it, 16) })
         }
     }
 }

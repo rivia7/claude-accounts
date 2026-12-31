@@ -242,6 +242,7 @@ fn entry(
         hub,
         launch: false,
         manage: false,
+        resume: false,
     };
     all.push(peer.clone());
     (peer, old)
@@ -379,16 +380,18 @@ fn row(p: &Peer, note: &str) -> String {
     let kind = if p.web { "（手机）" } else { "" };
     let launch = if p.launch { "、能用模板新建会话" } else { "" };
     let manage = if p.manage { "、能在手机上管理这台机器" } else { "" };
+    let resume = if p.resume { "、能续接以前的会话" } else { "" };
     // 记在哪个 Team 的服务器上（经它看得到的是这个 Team 的账号的会话）
     let via = format!("  经{}", relay::label(p.hub));
     format!(
-        "{}  {}{}  对方{}{}{}  {} 配对{}{}",
+        "{}  {}{}  对方{}{}{}{}  {} 配对{}{}",
         &p.pid[..8],
         p.name,
         kind,
         p.incoming.text(),
         launch,
         manage,
+        resume,
         strftime_local("%Y-%m-%d", p.at),
         via,
         note
@@ -610,13 +613,14 @@ fn pick<'a>(all: &'a [Peer], who: &str) -> R<&'a Peer> {
 }
 
 const ALLOW_USAGE: &str =
-    "用法：remote-allow 名字 control|view|none | remote-allow 名字 launch on|off | remote-allow 名字 manage on|off | remote-allow --show 名字";
+    "用法：remote-allow 名字 control|view|none | remote-allow 名字 launch|manage|resume on|off | remote-allow --show 名字";
 
 /// `remote-allow 名字 control|view|none`：对方能对这台机器的会话做什么。开着的会话几秒钟内照新的来
-/// （不让了的、改成只看的，正接着的那一处会被断开；不再是看和操作都让的，远程启动也一起关上）。stdout 一行：对方的名字。
+/// （不让了的、改成只看的，正接着的那一处会被断开；不再是看和操作都让的，下面三样也一起关上）。stdout 一行：对方的名字。
 /// `remote-allow 名字 launch on|off`：能不能用这台机器上的模板新建会话（launch.rs）：只给看和操作都让的，手机、配对过的电脑都行（同意 bash 问过）。
 /// `remote-allow 名字 manage on|off`：能不能在手机上管理这台机器（ops.rs）：只给看和操作都让的手机（同意 bash 问过）。
-/// `remote-allow --show 名字`：只是找出是哪一个（bash 照它问同意）：一行 `配对编号<TAB>名字<TAB>手机 1|0<TAB>control|view|none<TAB>远程启动 1|0<TAB>在哪个 Team 的服务器上配的（Team 的编号）<TAB>远程管理 1|0`
+/// `remote-allow 名字 resume on|off`：能不能在手机上续接这台机器上以前的会话（launch.rs）：同上。
+/// `remote-allow --show 名字`：只是找出是哪一个（bash 照它问同意）：一行 `配对编号<TAB>名字<TAB>手机 1|0<TAB>control|view|none<TAB>远程启动 1|0<TAB>在哪个 Team 的服务器上配的（Team 的编号）<TAB>远程管理 1|0<TAB>续接会话 1|0`
 pub fn cmd_remote_allow(args: &[String]) -> R<()> {
     arity("cmd_remote_allow", args, 2, 3)?;
     if args[0] == "--show" {
@@ -625,8 +629,8 @@ pub fn cmd_remote_allow(args: &[String]) -> R<()> {
         }
         let all = peers::load();
         let p = pick(&all, &args[1])?;
-        let (web, launch, manage) = (u8::from(p.web), u8::from(p.launch), u8::from(p.manage));
-        crate::out!("{}\t{}\t{web}\t{}\t{launch}\t{}\t{manage}", p.pid, p.name, p.incoming.word(), p.hub.team());
+        let (web, launch, manage, resume) = (u8::from(p.web), u8::from(p.launch), u8::from(p.manage), u8::from(p.resume));
+        crate::out!("{}\t{}\t{web}\t{}\t{launch}\t{}\t{manage}\t{resume}", p.pid, p.name, p.incoming.word(), p.hub.team());
         return Ok(());
     }
     let _lock = Lock::acquire()?;
@@ -641,15 +645,19 @@ pub fn cmd_remote_allow(args: &[String]) -> R<()> {
             }
             p.launch = on;
         }
-        ("manage", Some(word @ ("on" | "off"))) => {
+        (what @ ("manage" | "resume"), Some(word @ ("on" | "off"))) => {
             let on = word == "on";
             if on && !p.web {
-                return die(format!("「{}」不是手机：远程管理只给手机上的 cca App（电脑上的 cca App 只管它自己那一台）", p.name));
+                let only = match what {
+                    "manage" => "远程管理只给手机上的 cca App（电脑上的 cca App 只管它自己那一台）",
+                    _ => "续接会话只给手机上的 cca App（以前的会话只列给手机看）",
+                };
+                return die(format!("「{}」不是手机：{only}", p.name));
             }
             if on && p.incoming != Incoming::Control {
                 return die(format!("「{}」现在{}：先让它能看和操作（cca remote allow 名字 control）", p.name, p.incoming.text()));
             }
-            p.manage = on;
+            *(if what == "manage" { &mut p.manage } else { &mut p.resume }) = on;
         }
         (word, None) => {
             let Some(incoming) = Incoming::parse(word) else { return die(ALLOW_USAGE) };
@@ -657,6 +665,7 @@ pub fn cmd_remote_allow(args: &[String]) -> R<()> {
             if incoming != Incoming::Control {
                 p.launch = false;
                 p.manage = false;
+                p.resume = false;
             }
         }
         _ => return die(ALLOW_USAGE),

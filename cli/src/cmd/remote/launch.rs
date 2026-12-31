@@ -8,6 +8,8 @@
 //!   顶掉原来那一条），把模板的说明（`template::launch_doc`）封给每个允许的手机（ANNOUNCE；密钥和会话的说明不一样，旧的 App 解不开、
 //!   当它不存在）。手机接进来（JOIN）分出一个子进程：握手、等它说起哪个（LAUNCH）、现读配对表和模板再查一遍、起会话、回话
 //!   （LAUNCHED），在 `launch.log` 记一行（不记开场白）
+//! - 续接以前的会话（配对表里的 `resume`，另外同意；docs/dev/launch.md「在手机上续接会话」）：手机说的是会话的编号（LAUNCH 的 `s`，「账号的状态」里
+//!   给它的），用哪个账号、在哪个文件夹、什么参数都是这里照 cmd/past.rs 定的，后面和照模板起的一样
 //! - 起的会话：`remote-host --headless --sid 编号 --size 列x行 工具 账号键 名字 -- cca [codex|agy] @账号键 -- [模型这些] 模板的参数… [开场白]`
 //!   （模型、思考强度、快速模式：模板另外设的，template.rs 的 `knob_args`；开场白：claude、codex 是 `-- 开场白`，agy 是
 //!   `--prompt-interactive=开场白`，template.rs 的 `line_args`），
@@ -23,15 +25,20 @@ use super::peers::{self, Peer};
 use super::pty::{self, Size};
 use super::relay::{self, ctl_frame, Tunnel};
 use super::spawn::{keep_env, new_sid, spawn_headless, Spec};
-use super::template::{self, LaunchDoc, Pick, Template};
+use super::status::session_tag;
+use super::template::{self, LaunchDoc, Pick, TplSwarm};
 use super::{crypto, ops, sig};
 use crate::cmd::arity;
 use crate::cmd::fingerprint;
 use crate::cmd::hub::{HubKind, TeamTag};
+use crate::cmd::past::{self, Miss};
 use crate::cmd::presence::{flock, records_kick};
 use crate::cmd::session::proc_starts;
 use crate::core::base::{CFG, SELF_PATH};
+use crate::core::ctx::ctx;
+use crate::core::model::acct_id;
 use crate::core::team::forget_grants;
+use crate::core::tool::{tools, Tool};
 use crate::dict;
 use crate::py::fs;
 use crate::py::hash::sha256_hex;
@@ -49,7 +56,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 
-const USAGE: &str = "用法：remote-launcher [status] | serve [--if-down] | stop | plist cca的路径 | wanted [launch|manage] | log";
+const USAGE: &str =
+    "用法：remote-launcher [status] | serve [--if-down] | stop | plist cca的路径 | wanted [launch|manage|resume] | log";
 /// LaunchAgent 的名字（bash 的 remote_launcher_install 也用它）
 const LABEL: &str = "local.cca.remote-launcher";
 /// 一台服务器上最多给几台手机放说明：一台一份、最长 4 KB 多，控制连接上一帧最多 32 KB
@@ -124,9 +132,15 @@ pub fn manage_peers(hub: Option<HubKind>) -> Vec<Peer> {
     peers::load().into_iter().filter(|p| p.manages() && hub.is_none_or(|h| p.hub == h)).collect()
 }
 
-/// 启动器要接着的：允许远程启动的、允许远程管理的
+/// 允许续接会话的手机（同上）
+pub fn resume_peers(hub: Option<HubKind>) -> Vec<Peer> {
+    peers::load().into_iter().filter(|p| p.resumes() && hub.is_none_or(|h| p.hub == h)).collect()
+}
+
+/// 启动器要接着的：允许远程启动、远程管理、续接会话里哪一样的都算
 fn served_peers(hub: Option<HubKind>) -> Vec<Peer> {
-    peers::load().into_iter().filter(|p| (p.launches() || p.manages()) && hub.is_none_or(|h| p.hub == h)).collect()
+    let served = |p: &Peer| p.launches() || p.manages() || p.resumes();
+    peers::load().into_iter().filter(|p| served(p) && hub.is_none_or(|h| p.hub == h)).collect()
 }
 
 /// `remote-launcher wanted …`：有的话退出码 0，没有 1
@@ -160,10 +174,12 @@ pub fn cmd_remote_launcher(args: &[String]) -> R<()> {
             crate::out!("{}", plist_text(cca)?);
             Ok(())
         }
-        // 有没有允许远程启动、远程管理的手机：bash 的 remote_launcher_sync 照它装上 / 卸掉后台进程；launch、manage：只看这一样（给人看的说明）
+        // 有没有允许远程启动、远程管理、续接会话的手机：bash 的 remote_launcher_sync 照它装上 / 卸掉后台进程；launch、manage、resume：只看这一样
+        //（给人看的说明）
         [a] if a == "wanted" => wanted(&served_peers(None)),
         [a, w] if a == "wanted" && w == "launch" => wanted(&launch_peers(None)),
         [a, w] if a == "wanted" && w == "manage" => wanted(&manage_peers(None)),
+        [a, w] if a == "wanted" && w == "resume" => wanted(&resume_peers(None)),
         [a] if a == "log" => print_log(),
         _ => die(USAGE),
     }
@@ -419,10 +435,15 @@ fn status() -> R<()> {
             names.join("、")
         );
     }
+    let resumers = resume_peers(None);
+    if !resumers.is_empty() {
+        let names: Vec<String> = resumers.iter().map(|p| clean(&p.name, 40)).collect();
+        crate::out!("续接会话开着：{} 台手机能续接这台电脑上以前的会话（{}）", resumers.len(), names.join("、"));
+    }
     if running() {
         let pid = state_int(&state(), "pid");
         crate::out!("后台进程：在运行（进程号 {pid}）");
-    } else if !phones.is_empty() || !managers.is_empty() {
+    } else if !phones.is_empty() || !managers.is_empty() || !resumers.is_empty() {
         crate::out!("后台进程：没在运行（cca remote launcher serve 起它；装上了的话登录以后自己起来）");
     }
     crate::out!("模板：{} 个（cca remote template 看）", template::load().len());
@@ -433,7 +454,7 @@ fn status() -> R<()> {
     Ok(())
 }
 
-/// `remote-launcher log`：哪台手机什么时候用哪个模板起了会话（launch.log.1 在前）
+/// `remote-launcher log`：哪台手机什么时候用哪个模板起了会话、续接了哪个会话（launch.log.1 在前）
 fn print_log() -> R<()> {
     let mut any = false;
     for f in [format!("{}.1", file("launch.log")), file("launch.log")] {
@@ -452,14 +473,14 @@ fn print_log() -> R<()> {
 // 转接进程（一台服务器一个）
 // ---------------------------------------------------------------------------
 
-/// 这台服务器上允许远程启动、远程管理的手机，各带配对的密钥；读不出密钥的另外交出来
+/// 这台服务器上允许远程启动、远程管理、续接会话的手机，各带配对的密钥；读不出密钥的另外交出来
 fn allowed_now(hub: HubKind) -> (Vec<Allowed>, Vec<Peer>) {
     link::with_secrets(served_peers(Some(hub)), PEERS_MAX)
 }
 
-/// 各台手机能做哪几样（远程启动、远程管理）：变了要重新说一遍说明（`Link::refresh` 只看配对和看 / 操作变没变）
-fn served_shape(allowed: &[Allowed]) -> Vec<(String, bool, bool)> {
-    allowed.iter().map(|a| (a.peer.pid.clone(), a.peer.launches(), a.peer.manages())).collect()
+/// 各台手机能做哪几样（远程启动、远程管理、续接会话）：变了要重新说一遍说明（`Link::refresh` 只看配对和看 / 操作变没变）
+fn served_shape(allowed: &[Allowed]) -> Vec<(String, [bool; 3])> {
+    allowed.iter().map(|a| (a.peer.pid.clone(), [a.peer.launches(), a.peer.manages(), a.peer.resumes()])).collect()
 }
 
 /// ANNOUNCE：同一份说明给每台手机各封一份（账号的编号按各自的配对算：`LaunchDoc::for_peer`；只让远程管理的手机那一份不带模板、账号；
@@ -467,7 +488,7 @@ fn served_shape(allowed: &[Allowed]) -> Vec<(String, bool, bool)> {
 fn announce(sid: &str, allowed: &[Allowed], doc: Option<&LaunchDoc>) -> Vec<u8> {
     let blobs = Dict::new();
     for a in allowed {
-        let plain = doc.map_or_else(Dict::new, |d| d.for_peer(&a.secret, a.peer.launches(), a.peer.manages()));
+        let plain = doc.map_or_else(Dict::new, |d| d.for_peer(&a.secret, a.peer.launches(), a.peer.manages(), a.peer.resumes()));
         if let Ok(b) = crypto::launch_seal(&a.secret, &a.peer.pid, sid, &plain) {
             blobs.set(a.peer.pid.as_str(), b);
         }
@@ -550,7 +571,7 @@ pub fn cmd_launcher_link(args: &[String]) -> R<()> {
             }
             unread = link.missing.iter().map(|p| p.pid.clone()).collect();
             // 模板、账号表、各个 Team 的配置变了（隔一阵也重新算一遍）：说明不一样了就在原来的控制连接上再说一遍（服务器整份换掉）；
-            // 手机能做的变了（开关了远程启动、远程管理）也是
+            // 手机能做的变了（开关了远程启动、远程管理、续接会话）也是
             let t = template::stamp();
             let mut again = false;
             if tstamp.as_ref() != Some(&t) || now - built >= DOC_EVERY {
@@ -609,7 +630,7 @@ fn kid_serve(j: &Join, hub: HubKind, busy: Busy) -> i32 {
     let mut what = String::new();
     let outcome = match Ask::parse(&raw) {
         Some(ask) => {
-            what = ask.id.clone();
+            what = ask.what.name();
             launch_checked(hub, j.a, &ask, busy.soon || busy.full, &mut what)
         }
         None => LaunchOut::Code("bad"),
@@ -617,6 +638,7 @@ fn kid_serve(j: &Join, hub: HubKind, busy: Busy) -> i32 {
     let (reply, log_res) = match &outcome {
         LaunchOut::Sid(sid) => (dict! { "v" => 1, "ok" => true, "sid" => sid.as_str() }, Ok(sid.clone())),
         LaunchOut::Code(code) => (dict! { "v" => 1, "ok" => false, "code" => *code, "text" => fail_text(code) }, Err(*code)),
+        LaunchOut::Said(code, text) => (dict! { "v" => 1, "ok" => false, "code" => *code, "text" => text.as_str() }, Err(*code)),
         LaunchOut::RiskBlock(msg) => {
             (dict! { "v" => 1, "ok" => false, "code" => "risk_blocked", "text" => msg.as_str() }, Err("risk_blocked"))
         }
@@ -659,42 +681,115 @@ fn kid_serve(j: &Join, hub: HubKind, busy: Busy) -> i32 {
 enum LaunchOut {
     Sid(String),
     Code(&'static str),
+    /// 同上，另有一句说得更具体的
+    Said(&'static str, String),
     RiskBlock(String),
-    RiskAsk { scope: String, default_pick: &'static str, title: String, text: String, how: String, choices: Vec<(String, String)> },
+    RiskAsk {
+        scope: String,
+        default_pick: &'static str,
+        title: String,
+        text: String,
+        how: String,
+        choices: Vec<(String, String)>,
+    },
 }
 
-/// 照手机说的起会话：每一样都现读、现查（配对表、模板、账号表、文件夹、参数、这台服务器上的会话数、启动前风控硬冲突）。
+/// 要起的会话：照模板的，或者接着以前的一个
+struct Plan {
+    pick: Pick,
+    dir: String,
+    /// 给工具的参数。续接的只给风控看：起的时候由 `cca resume` 定（Codex 的账号还没登录时，这里看不出那个会话是不是别人的）
+    args: Vec<String>,
+    swarm: Option<TplSwarm>,
+    /// 接着的是哪个会话（会话 id）
+    past: Option<String>,
+}
+
+/// 起不了：原因码，和说得更具体的一句（没有的照 `fail_text`）
+type No = (&'static str, Option<String>);
+
+/// 照模板起（name：launch.log 里写的模板名）
+fn of_template(hub: HubKind, p: &[u8], ask: &Ask, id: &str, digest: &str, name: &mut String) -> Result<Plan, No> {
+    let Some(t) = template::load().into_iter().find(|t| t.id == id) else {
+        return Err(("no_template", None));
+    };
+    name.clone_from(&t.name);
+    if t.digest() != digest {
+        return Err(("changed", None));
+    }
+    let pick = pick_account(&template::picks(t.tool()), hub, p, ask.account.as_deref()).map_err(|c| (c, None))?;
+    if !path::isdir(&t.dir) {
+        return Err(("no_dir", None));
+    }
+    if !template::args_problems(t.tool(), &t.args, &t.dir).is_ok_and(|p| p.is_empty()) {
+        return Err(("bad_args", None));
+    }
+    if ask.line.is_some() && !t.line_ok() {
+        return Err(("bad", None));
+    }
+    let mut args = t.knob_args(pick.api);
+    args.extend(t.args.iter().cloned());
+    if let Some(l) = &ask.line {
+        args.extend(t.line_args(l));
+    }
+    Ok(Plan { pick, args, dir: t.dir, swarm: t.swarm, past: None })
+}
+
+/// 接着以前的一个会话（tag：它按这个配对算的编号）：照 `cca resume` 的办法定账号、文件夹和参数（cmd/past.rs）。没说用哪个账号的用它原来的，
+/// 原来的用不了的（不在账号表里了、Team 不再分配、认不出是谁的）要手机挑一个
+fn of_session(hub: HubKind, p: &[u8], ask: &Ask, tag: &str) -> Result<Plan, No> {
+    let miss = |m: Miss| (m.code(), Some(m.text()));
+    let broken = |e: crate::py::Fail| {
+        e.swallowed();
+        ("spawn", None)
+    };
+    let (cfg, _, _) = ctx().map_err(broken)?; // 各张账号表、对账：Team 刚收走的账号不当还在
+    let rows = past::sessions(None).map_err(broken)?;
+    let is = |r: &&Dict| {
+        let (tool, id) = (r.str("tool").unwrap_or_default(), r.str("id").unwrap_or_default());
+        session_tag(p, &tool, &id) == tag
+    };
+    let old = past::look(rows.iter().find(is).ok_or(("no_record", None))?).map_err(miss)?;
+    if old.dir.is_empty() {
+        return Err(miss(Miss::NoDir(String::new())));
+    }
+    let tool: &'static Tool = tools().iter().find(|t| t.kind == old.tool).expect("三种工具里的");
+    let picks = template::picks(tool);
+    let own = || picks.iter().find(|x| x.key == old.account).map(|x| x.tag(p));
+    let account = ask.account.clone().or_else(own).ok_or(("need_account", None))?;
+    let pick = pick_account(&picks, hub, p, Some(&account)).map_err(|c| (c, None))?;
+    if past::dropped(&cfg).contains(&(tool.name, acct_id(&pick.key, tool))) {
+        return Err(("dropped", None)); // 手机上不列它（账号的状态里的 dropped）：列出来以后 Team 才不再分配的
+    }
+    let (args, _) = past::args(tool, &old.id, &pick.key);
+    Ok(Plan { pick, args, dir: old.dir, swarm: None, past: Some(old.id) })
+}
+
+/// 照手机说的起会话：每一样都现读、现查（配对表、模板或者以前的会话、账号表、文件夹、参数、这台服务器上的会话数、启动前风控硬冲突）。
 fn launch_checked(hub: HubKind, a: &Allowed, ask: &Ask, limited: bool, what: &mut String) -> LaunchOut {
     forget_grants();
-    if !launch_peers(Some(hub)).iter().any(|p| p.pid == a.peer.pid) {
-        return LaunchOut::Code("denied");
+    let allowed = |ps: Vec<Peer>| ps.iter().any(|p| p.pid == a.peer.pid);
+    match &ask.what {
+        What::Template { .. } if !allowed(launch_peers(Some(hub))) => return LaunchOut::Code("denied"),
+        What::Session(_) if !allowed(resume_peers(Some(hub))) => return LaunchOut::Said("denied", RESUME_DENIED.into()),
+        _ => {}
     }
     if limited {
         return LaunchOut::Code("rate");
     }
-    let Some(t) = template::load().into_iter().find(|t| t.id == ask.id) else {
-        return LaunchOut::Code("no_template");
+    let plan = match &ask.what {
+        What::Template { id, digest } => of_template(hub, &a.secret, ask, id, digest, what),
+        What::Session(tag) => of_session(hub, &a.secret, ask, tag),
     };
-    what.clone_from(&t.name);
-    if t.digest() != ask.digest {
-        return LaunchOut::Code("changed");
-    }
-    let pick = match pick_account(&template::picks(t.tool()), hub, &a.secret, ask.account.as_deref()) {
+    let plan = match plan {
         Ok(p) => p,
-        Err(c) => return LaunchOut::Code(c),
+        Err((code, None)) => return LaunchOut::Code(code),
+        Err((code, Some(text))) => return LaunchOut::Said(code, text),
     };
-    if !path::isdir(&t.dir) {
-        return LaunchOut::Code("no_dir");
-    }
-    if !template::args_problems(t.tool(), &t.args, &t.dir).is_ok_and(|p| p.is_empty()) {
-        return LaunchOut::Code("bad_args");
-    }
-    if ask.line.is_some() && !t.line_ok() {
-        return LaunchOut::Code("bad");
-    }
+    let (pick, tool) = (&plan.pick, plan.pick.tool);
     if ask.review {
         let cfg = fs::load_quiet(&CFG).and_then(|c| c.as_dict()).unwrap_or_default();
-        if crate::cmd::review::reviewer_for(&cfg, t.tool()).is_none() {
+        if crate::cmd::review::reviewer_for(&cfg, tool).is_none() {
             return LaunchOut::Code("no_reviewer");
         }
     }
@@ -707,37 +802,31 @@ fn launch_checked(hub: HubKind, a: &Allowed, ask: &Ask, limited: bool, what: &mu
     let mut risk_grants: Vec<String> = Vec::new(); // 同意过的，照 preflight 认的写法
     let risk = crate::cmd::risk::settings::RiskSettings::current();
     if !pick.api && !risk.env_off {
-        let mut preview_args = t.knob_args(pick.api);
-        preview_args.extend(t.args.iter().cloned());
-        if let Some(l) = &ask.line {
-            preview_args.extend(t.line_args(l));
-        }
-        let table_val =
-            fs::load_quiet(&t.tool().table).and_then(|v| v.as_dict()).and_then(|d| d.get(&pick.key)).unwrap_or(V::from(""));
+        let table_val = fs::load_quiet(&tool.table).and_then(|v| v.as_dict()).and_then(|d| d.get(&pick.key)).unwrap_or(V::from(""));
         // 没开启动前检查的不问别的设备在不在用，只看确认过封禁的那一半
-        let online = risk.asks(t.tool()).then(|| crate::cmd::risk::sync::fetch_online_view(t.tool(), &pick.key, &table_val, 3));
-        let mode = if t.swarm.is_some() { "swarm" } else { "cli" };
+        let online = risk.asks(tool).then(|| crate::cmd::risk::sync::fetch_online_view(tool, &pick.key, &table_val, 3));
+        let mode = if plan.swarm.is_some() { "swarm" } else { "cli" };
         // 几样冲突一样一样地问，手机每次只带回最后选的那一项（`g`）：前面同意过的（prior）写在后一样的授权前面，一起带回来
         let said: Vec<&str> = ask.grant.as_deref().unwrap_or_default().split(',').collect();
         let mut prior = String::new();
         loop {
             let dec = crate::cmd::risk::preflight::evaluate_preflight(&crate::cmd::risk::preflight::PreflightInput {
-                tool: t.tool(),
+                tool,
                 mode,
                 key: &pick.key,
                 val: &table_val,
                 fresh_ip: None,
                 fresh_cc: None,
                 online_view: online.as_ref(),
-                cwd: &t.dir,
-                user_args: &preview_args,
+                cwd: &plan.dir,
+                user_args: &plan.args,
                 grants: &risk_grants.join(","),
                 cmds: false,
             });
             match dec {
                 crate::cmd::risk::preflight::PreflightDecision::Allow { rewritten_args, mute_repo_to_save, .. } => {
                     if let Some(rh) = mute_repo_to_save {
-                        let _ = crate::cmd::risk::store::add_muted_repo(t.tool().name, &rh);
+                        let _ = crate::cmd::risk::store::add_muted_repo(tool.name, &rh);
                     }
                     overridden_args = rewritten_args;
                     break;
@@ -777,7 +866,7 @@ fn launch_checked(hub: HubKind, a: &Allowed, ask: &Ask, limited: bool, what: &mu
             }
         }
     }
-    match spawn_session(&t, &pick, ask, overridden_args, risk_grants) {
+    match spawn_session(&plan, ask, overridden_args, risk_grants) {
         Ok(sid) => LaunchOut::Sid(sid),
         Err(c) => LaunchOut::Code(c),
     }
@@ -847,15 +936,33 @@ fn wait_ask(tun: &mut Tunnel, parent: libc::pid_t) -> Option<(u8, Vec<u8>)> {
     }
 }
 
+/// 手机要起的是什么
+#[derive(Debug, PartialEq)]
+enum What {
+    /// 照模板：模板的编号、手机列出来那时候它的摘要
+    Template { id: String, digest: String },
+    /// 接着以前的一个会话：它按配对算的编号（status.rs 的 `session_tag`）
+    Session(String),
+}
+
+impl What {
+    /// launch.log 里怎么写（模板找到了换成它的名字）
+    fn name(&self) -> String {
+        match self {
+            What::Template { id, .. } => id.clone(),
+            What::Session(_) => "续接以前的会话".into(),
+        }
+    }
+}
+
 /// 手机要起的（LAUNCH 的内容：`{"v":1,"t":模板编号,"h":摘要,"c":列,"r":行,"l":开场白,"a":账号的编号,"rv":true,"g":风控放行授权}`；
-/// l、a、rv、g 可以不带）
+/// l、a、rv、g 可以不带）。续接以前的会话时 t、h 换成 `"s":会话的编号`，没有 l
 #[derive(Debug, PartialEq)]
 struct Ask {
-    id: String,
-    digest: String,
+    what: What,
     size: Size,
     line: Option<String>,
-    /// 用哪个账号（说明里 accounts 的那个编号，16 个小写的十六进制字符）；旧版的 App、cca 不带
+    /// 用哪个账号（说明里 accounts 的那个编号，16 个小写的十六进制字符；续接时是「账号的状态」里的，一样算）；旧版的 App、cca 不带
     account: Option<String>,
     /// 这个会话打开并行评审（说明的 `rv` 里有这个工具的才说）
     review: bool,
@@ -879,8 +986,15 @@ impl Ask {
         if int("v") != Some(1) {
             return None;
         }
-        let id = d.str("t").filter(|t| peers::lower_hex(t, 8))?.to_string();
-        let digest = d.str("h").filter(|h| peers::lower_hex(h, 16))?.to_string();
+        let what = match d.get("s") {
+            None | Some(V::None) => What::Template {
+                id: d.str("t").filter(|t| peers::lower_hex(t, 8))?.to_string(),
+                digest: d.str("h").filter(|h| peers::lower_hex(h, 16))?.to_string(),
+            },
+            // 两样只能说一样；续接不带开场白
+            Some(_) if ["t", "h", "l"].iter().any(|k| d.get(k).is_some_and(|v| !v.is_none())) => return None,
+            Some(v) => What::Session(v.as_str().filter(|s| peers::lower_hex(s, 16))?.to_string()),
+        };
         let cols = u16::try_from(int("c")?).ok().filter(|c| (20..=500).contains(c))?;
         let rows = u16::try_from(int("r")?).ok().filter(|r| (5..=300).contains(r))?;
         let line = match d.get("l") {
@@ -905,33 +1019,25 @@ impl Ask {
             None | Some(V::None) => None,
             Some(v) => Some(v.as_str().filter(|s| grant_ok(s))?.to_string()),
         };
-        Some(Ask { id, digest, size: Size { cols, rows }, line, account, review, grant })
+        Some(Ask { what, size: Size { cols, rows }, line, account, review, grant })
     }
 }
 
 /// risk_grants：启动前的检查里同意过的（照 preflight 认的写法；手机带来的原文不往会话里传，里面可能夹着别的同意项）
 fn spawn_session(
-    t: &Template,
-    pick: &Pick,
+    plan: &Plan,
     ask: &Ask,
     overridden_args: Option<Vec<String>>,
     risk_grants: Vec<String>,
 ) -> Result<String, &'static str> {
-    let (key, name) = (pick.key.as_str(), pick.name.as_str());
-    let args = if let Some(ov) = overridden_args {
-        ov
-    } else {
-        let mut a = t.knob_args(pick.api);
-        a.extend(t.args.iter().cloned());
-        if let Some(l) = &ask.line {
-            a.extend(t.line_args(l));
-        }
-        a
-    };
+    let (key, name, tool) = (plan.pick.key.as_str(), plan.pick.name.as_str(), plan.pick.tool);
+    // 风控改过参数的（复制好了一份、改成开新对话）照改过的起，不再是接着原来的那个
+    let past = plan.past.clone().filter(|_| overridden_args.is_none());
+    let args = overridden_args.unwrap_or_else(|| plan.args.clone());
     let (mut swarm, mut opts, mut extra) = (None, Vec::new(), Vec::new());
     let mut grants: Vec<String> = Vec::new();
-    if let Some(sw) = &t.swarm {
-        let Ok(Some((allow, grant))) = crate::cmd::swarm::template_lead(t.tool(), key, &sw.allow, sw.max) else {
+    if let Some(sw) = &plan.swarm {
+        let Ok(Some((allow, grant))) = crate::cmd::swarm::template_lead(tool, key, &sw.allow, sw.max) else {
             return Err("swarm");
         };
         let id = crate::cmd::swarm::new_id();
@@ -947,7 +1053,7 @@ fn spawn_session(
         extra.push(("CCA_GRANT".to_string(), grants.join(",")));
     }
     let sid = new_sid();
-    if let Err((block, _)) = crate::cmd::session::limit::reserve_headless(t.tool(), key, &sid) {
+    if let Err((block, _)) = crate::cmd::session::limit::reserve_headless(tool, key, &sid) {
         return Err(match block {
             crate::cmd::session::limit::SessionBlock::AccountFull { .. } => "account_busy",
             crate::cmd::session::limit::SessionBlock::RateLimited { .. } => "rate",
@@ -955,16 +1061,17 @@ fn spawn_session(
     }
     let up = spawn_headless(Spec {
         sid: sid.clone(),
-        tool: &t.tool,
+        tool: tool.name,
         key,
         name,
-        dir: &t.dir,
+        dir: &plan.dir,
         args,
         size: ask.size,
         env: keep_env(),
         extra,
         swarm,
         opts,
+        past,
     });
     if up.is_some() {
         crate::cmd::session::limit::confirm_headless(&sid);
@@ -974,6 +1081,9 @@ fn spawn_session(
     up.ok_or("spawn")
 }
 
+/// 续接不了：没开（`denied` 平常说的是远程启动的开关）
+const RESUME_DENIED: &str = "这台手机现在不能续接会话（在那台电脑上运行 cca remote allow 它的名字 resume on）";
+
 /// 给手机、电脑看的原因（LAUNCHED 的 text；新的 cca、App 照 code 自己说，这句给不认识这个 code 的）
 fn fail_text(code: &str) -> &'static str {
     match code {
@@ -982,6 +1092,7 @@ fn fail_text(code: &str) -> &'static str {
         "changed" => "模板在那台机器上改过了：刷新一下再选",
         "no_account" => "选的账号在那台机器的账号表里没有了：刷新一下再选",
         "need_account" => "要选一个账号才能起：把 App（或者这台设备上的 cca）更新到最新版",
+        "dropped" => "Team 不再分配选的这个账号了：先在那台机器上定下删除还是保留（cca team dropped），或者换一个账号",
         "no_dir" => "模板的文件夹在那台机器上没有了",
         "bad_args" => "模板的参数在那台机器上用不了（启动前的检查过不了）",
         "other_hub" => "选的账号现在走别的 Team 的服务器：到那个 Team 里起",
@@ -990,6 +1101,7 @@ fn fail_text(code: &str) -> &'static str {
         "rate" => "起得太勤了：过一会儿再试",
         "spawn" => "会话没起来（在那台机器上运行 cca remote launcher log 看看）",
         "swarm" => "模板圈给队员的账号在那台机器上都没有了，或者只剩你选的这一个：换一个账号当领队，或者在那台机器上改模板",
+        "no_record" => "那台机器上没有这个会话的记录了：刷新一下",
         "no_reviewer" => "那台机器上还没选由谁评审，或者选的账号不在了：在那台机器上重新选，或者关掉「并行评审」再起",
         "risk_blocked" => "没有启动：这个账号或它的出口涉及封号（在那台机器上换个节点，或者撤销封号标记）",
         "risk_confirm" => "启动前发现风险，要确认后才能启动",
@@ -997,7 +1109,7 @@ fn fail_text(code: &str) -> &'static str {
     }
 }
 
-/// launch.log 记一行：什么时候、哪台手机、哪个模板、起没起成（不记开场白、参数）
+/// launch.log 记一行：什么时候、哪台手机、哪个模板（续接的只说是续接，不说是哪个会话）、起没起成（不记开场白、参数）
 fn log(peer: &str, what: &str, result: &Result<String, &'static str>) {
     let tail = match result {
         Ok(sid) => format!("起了会话 {}", local::short(sid)),
@@ -1030,7 +1142,10 @@ mod tests {
     #[test]
     fn asks() {
         let ok = ask(r#"{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24}"#).unwrap();
-        assert_eq!((ok.id.as_str(), ok.size, ok.line), ("0123abcd", Size { cols: 80, rows: 24 }, None));
+        assert_eq!(ok.what, What::Template { id: "0123abcd".into(), digest: "0123456789abcdef".into() });
+        assert_eq!((ok.size, ok.line), (Size { cols: 80, rows: 24 }, None));
+        let old = ask(r#"{"v":1,"s":"00112233aabbccdd","c":80,"r":24,"a":"0011223344556677"}"#).unwrap();
+        assert_eq!((old.what, old.account.as_deref()), (What::Session("00112233aabbccdd".into()), Some("0011223344556677")));
         let line = ask(r#"{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":20,"r":300,"l":"看看 README"}"#).unwrap();
         assert_eq!(line.line.as_deref(), Some("看看 README"));
         assert!(ask(r#"{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"l":null}"#).unwrap().line.is_none());
@@ -1057,6 +1172,11 @@ mod tests {
             r#"{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"a":7}"#,
             r#"{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"a":"工作"}"#,
             r#"{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"rv":1}"#,
+            // 续接：编号的样子不对；又说模板又说会话；带着开场白
+            r#"{"v":1,"s":"00112233AABBCCDD","c":80,"r":24}"#,
+            r#"{"v":1,"s":7,"c":80,"r":24}"#,
+            r#"{"v":1,"s":"00112233aabbccdd","t":"0123abcd","h":"0123456789abcdef","c":80,"r":24}"#,
+            r#"{"v":1,"s":"00112233aabbccdd","c":80,"r":24,"l":"看看 README"}"#,
             "[]",
             // 缺了哪一项都是看不懂（不能崩：崩了手机那头收不到回话）
             r#"{"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24}"#,
@@ -1128,6 +1248,7 @@ mod tests {
             "changed",
             "no_account",
             "need_account",
+            "dropped",
             "no_dir",
             "bad_args",
             "other_hub",
@@ -1136,6 +1257,7 @@ mod tests {
             "rate",
             "spawn",
             "swarm",
+            "no_record",
             "no_reviewer",
         ] {
             assert_ne!(fail_text(code), fail_text("bad"), "{code}");

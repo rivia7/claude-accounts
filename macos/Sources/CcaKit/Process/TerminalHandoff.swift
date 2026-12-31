@@ -146,6 +146,15 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
         return h
     }
 
+    /// 在终端里续接以前的一个会话（`cca resume <会话的 id> [@账号] [--review]`，PROTOCOL 6）。key 是换成的账号（账号表的键），不给是它原来的那个（cca 自己认，
+    /// 用不了了在终端里问）；文件夹是会话原来的，也是 cca 定的：这里不 `cd`。review 同 session
+    static func resume(_ session: String, key: String? = nil, title: String, review: Bool = false) -> Handoff {
+        var h = Handoff(arguments: ["resume", session] + (key.map { ["@" + $0] } ?? []) + (review ? ["--review"] : []), title: title)
+        h.staysOpen = true
+        h.systemTerminal = false
+        return h
+    }
+
     /// 开一次多账号协作（PROTOCOL 9.6）：在 directory 里运行 `cca [codex] swarm @领队 --allow 工具:账号的编号,… --max N [--review]`（review：领队的
     /// 会话打开并行评审）。cca 在终端里说明这次协作
     /// （能用的账号、队员在哪改）、问同意，同意了领队在这个终端里开始；领队退出后留在 shell 里（接着看队员的分支、合并）。和别的 App 发起的命令一样

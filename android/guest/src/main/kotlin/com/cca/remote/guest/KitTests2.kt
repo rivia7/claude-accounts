@@ -7,6 +7,7 @@ import com.cca.remote.kit.AccountCost
 import com.cca.remote.kit.AccountDropped
 import com.cca.remote.kit.Frame
 import com.cca.remote.kit.HostToolReviewer
+import com.cca.remote.kit.HostResume
 import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.Review
@@ -334,6 +335,7 @@ internal fun statusChecks(v: Map<String, Any?>) {
                     tool = "agy", account = null, name = "旧账号", count = 1, found = 1, rounds = listOf(HostReviewRound(now - 3000, ReviewResult.Failed)),
                 ),
             ),
+            resume = HostResume("7".repeat(16)),
         ),
         HostReview(
             account = null, name = "以前的", topic = null, dir = null, atEpoch = now - 7000, index = 1,
@@ -505,6 +507,11 @@ internal fun statusChecks(v: Map<String, Any?>) {
         s?.inlineOn == true && s?.lanOn == false && s?.reviewPerSession == true,
         "那台电脑的普通屏幕、局域网直连开关，并行评审启动时才打开：${s?.inlineOn} ${s?.lanOn} ${s?.reviewPerSession}",
     )
+    val oldHostStatus = HostStatus.fromJson(mapOf("v" to 1L), 0.0, now)
+    check(
+        s?.resumeLaunch == true && s.canResume && oldHostStatus?.resumeLaunch == false && !oldHostStatus.canResume,
+        "那台电脑能让手机续接会话、让这台手机续接；旧版的宿主不给",
+    )
     check(
         s?.ccaVersion == wm["cca"] as? String && s?.update == wm["update"] as? String && s?.androidApp == wm["android"] as? String &&
             s?.remoteOn == true && s?.allow == "view" &&
@@ -568,7 +575,8 @@ internal fun statusChecks(v: Map<String, Any?>) {
             tool = "claude", account = "a".repeat(16), dir = "~/work/app", firstEpoch = now - 7200, lastEpoch = now - 60, cents = 1243, requests = 186,
             tokens = CostTokens(input = 41230, output = 98211, cacheRead = 8233190, cacheWrite = 412003), mark = 1, gapCents = 41, unpricedRequests = 2,
             models = listOf(HostSessionModel(name = "claude-sonnet-5-6", cents = 900, requests = 20, pricedAs = "claude-sonnet-5-5")),
-            topic = "改登录", reviewed = SessionReviewed(count = 9, found = 2, last = ReviewResult.Found), index = 0,
+            topic = "改登录", reviewed = SessionReviewed(count = 9, found = 2, last = ReviewResult.Found),
+            resume = HostResume("5".repeat(16), "a".repeat(16)), index = 0,
         ),
         HostSession(
             tool = "codex", account = null, dir = null, firstEpoch = now - 90000, lastEpoch = now - 86400, cents = 185, requests = 40,
@@ -576,7 +584,7 @@ internal fun statusChecks(v: Map<String, Any?>) {
         ),
         HostSession(
             tool = "agy", account = null, dir = null, firstEpoch = now - 100, lastEpoch = now - 100, cents = 0, requests = 2, tokens = null, mark = 2,
-            index = 5,
+            resume = HostResume("6".repeat(16)), index = 5,
         ),
         HostSession(
             tool = "claude", account = null, dir = "~/y", firstEpoch = now - 300, lastEpoch = now - 200, cents = 7, requests = 1,
@@ -588,6 +596,11 @@ internal fun statusChecks(v: Map<String, Any?>) {
         gotSessions == wantSessions && s?.cost?.sessionsLeftOut == false && gotSessions.map { it.estimated } == listOf(true, false, false, false) &&
             gotSessions.map { it.allUnpriced } == listOf(false, false, true, false),
         "会话用量：${gotSessions}",
+    )
+    check(
+        HostResume.fromJson(listOf("5".repeat(16))) == HostResume("5".repeat(16)) && HostResume.fromJson(listOf("5555", "a".repeat(16))) == null &&
+            HostResume.fromJson(emptyList<Any?>()) == null && HostResume.fromJson("x") == null,
+        "怎么续接一个会话：没说账号的是要先选一个，编号不像的、不是数组的不能续接",
     )
     // 会话里的一个模型：没写名字的（""）照样要，请求都没算钱的是 allUnpriced；名字不是字符串、不到四样的不要
     val unpricedModel = HostSessionModel.fromJson(listOf("", 0L, 2L, 2L, null))

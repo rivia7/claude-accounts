@@ -24,7 +24,7 @@ mod transcript;
 mod watch;
 
 pub use agent::{agy_pick, agy_split};
-pub use log::{logs, map, Links};
+pub use log::{last, logs, map, sessions, Links, Logged};
 
 use super::kid;
 use super::mods::Area;

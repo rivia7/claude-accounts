@@ -27,6 +27,8 @@
 //                           那台机器的启动器；--account、--review（这个会话打开并行评审）原样放进 LAUNCH（不查是不是能挑的、打不打得开）。
 //                           stdout：launched 新会话的编号，没起是 refused 原因码
 //                           原因、没问到是 fail 原因（退出码 1）
+//   resume 配对编号 会话的编号 [--size 列x行] [--account 账号的编号] [--review] [--grant 授权]   续接那台机器上以前的一个会话（会话的编号是 list 里
+//                           sessions、reviews 每一项的 resume 给的）：参数、stdout 同 launch
 //   share 配对编号 list 会话编号 | to 会话编号 设备编号,… 多久 [--control] [--granted] | link 会话编号 多久 [--granted] | stop 共享编号
 //                           把那台机器上的会话共享出去（Share.swift，RemoteClient.sharing）：经那台机器的启动器。stdout 一行：
 //                           list {team, members: [{id, name, seen_age}]（没问到服务器是 null）, more, shares: [共享], error}、
@@ -130,7 +132,8 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
             [x.tool, x.account ?? NSNull(), x.dir ?? NSNull(), x.firstEpoch, x.lastEpoch, x.cents, x.requests,
              x.tokens.map { [$0.input, $0.output, $0.cacheRead, $0.cacheWrite] } ?? NSNull(), x.mark, x.gapCents, x.unpricedRequests,
              x.models.map { [$0.name, $0.cents, $0.requests, $0.unpricedRequests, $0.pricedAs ?? NSNull()] as [Any] },
-             x.topic ?? NSNull(), x.reviewed.map { [$0.count, $0.found, $0.last.rawValue] as [Any] } ?? NSNull(), x.reviewOf ?? NSNull()]
+             x.topic ?? NSNull(), x.reviewed.map { [$0.count, $0.found, $0.last.rawValue] as [Any] } ?? NSNull(), x.reviewOf ?? NSNull(),
+             resumeJSON(x.resume)]
         }
     }
     let cost: Any = s.cost.map { c -> [String: Any] in
@@ -157,13 +160,16 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
             "allow": s.allow ?? NSNull(), "problems": problems, "update": s.update ?? NSNull(), "manage": s.manage,
             "cost_line": s.costLine ?? NSNull(), "cost_review": reviewJSON(s.costReview), "fp_threshold": thresholdJSON(s.fpThreshold),
             "session_limits": limitsJSON(s.sessionLimits), "reviewer": reviewerJSON(s.reviewer), "reviewer_knobs": knobsJSON(s.reviewerKnobs),
-            "reviewers": reviewersJSON(s.reviewers), "review_launch": s.reviewPerSession,
+            "reviewers": reviewersJSON(s.reviewers), "review_launch": s.reviewPerSession, "resume_launch": s.resumeLaunch, "resume": s.canResume,
             "reviews": s.reviews.map(reviewedJSON), "reviews_left_out": s.reviewsLeftOut, "browser_macs": macsJSON(s.macs), "browser_all": s.browserAll,
             "browser_now": s.browserNow, "browser_now_one": s.browserNowOne,
             "relay": s.relays.map(relayJSON), "swarm": s.swarm,
             "risk_settings": riskSettingsJSON(s.riskSettings), "risk": hostRiskJSON(s.risk),
             "cemetery": hostCemeteryJSON(s.cemetery), "safeguard": hostSafeguardJSON(s.safeguard), "act": actualJSON(s.actualModels)]
 }
+
+/// 怎么续接一个会话：[会话的编号, 用哪个账号（要先选一个的是 null）]，不能续接是 null
+func resumeJSON(_ r: HostResume?) -> Any { r.map { [$0.id, $0.account ?? NSNull()] as [Any] } ?? NSNull() }
 
 /// 实际模型（一个账号的，或者整机里无法识别账号的那一份）：解开、清理以后的样子（rows 是 [结论, 来源, 选的模型, 实际模型, 几次, 头一次, 最近一次]，
 /// 一致的那几行选的模型是 null；没有请求记录、旧版的宿主不给是 null）
@@ -213,13 +219,13 @@ func knobsJSON(_ k: HostReviewerKnobs?) -> Any {
     return ["now": one(k.now), "default": one(k.usual), "models": k.models, "efforts": k.efforts, "fast": k.hasFast] as [String: Any]
 }
 
-/// 评过的一个会话：解开、清理以后的样子（[账号编号, 名字, 内容简介, 目录, 时间, [评审…], 会话的工具]；评审是 [工具, 账号编号, 名字, 模型, 思考强度,
+/// 评过的一个会话：解开、清理以后的样子（[账号编号, 名字, 内容简介, 目录, 时间, [评审…], 会话的工具, 怎么续接]；评审是 [工具, 账号编号, 名字, 模型, 思考强度,
 /// 快速模式, 几次, 几次有问题, [[时间, 结果, 确凿, 待核实]…]]）
 func reviewedJSON(_ r: HostReview) -> [Any] {
     [r.account ?? NSNull(), r.name ?? NSNull(), r.topic ?? NSNull(), r.dir ?? NSNull(), r.atEpoch, r.by.map { t in
         [t.tool, t.account ?? NSNull(), t.name ?? NSNull(), t.model ?? NSNull(), t.effort ?? NSNull(), t.fast, t.count, t.found,
          t.rounds.map { [$0.atEpoch, $0.result.rawValue, $0.confirmed, $0.suspects] as [Any] }] as [Any]
-    }, r.tool]
+    }, r.tool, resumeJSON(r.resume)]
 }
 
 /// 并行评审等着定交不交的意见（REVIEW 帧、会话的说明里的 review）：解开、清理以后的样子（没有是 null）
@@ -399,7 +405,7 @@ func launcherJSON(_ l: HostLauncher) -> [String: Any] {
         list.map { a -> [String: Any] in ["i": a.id, "k": a.tool, "n": a.name, "aid": a.aid] }
     } ?? NSNull()
     return ["sid": l.sid, "online": l.online, "busy": l.busy, "machine": l.info.machine, "more": l.info.more, "t": t, "accounts": accounts,
-            "rv": l.info.reviews.map { $0 as Any } ?? NSNull(), "launch": l.info.canLaunch, "m": l.info.canManage]
+            "rv": l.info.reviews.map { $0 as Any } ?? NSNull(), "launch": l.info.canLaunch, "m": l.info.canManage, "rs": l.info.canResume]
 }
 
 /// 模板的「协作」：照说明里的样子（m、a 里的 k、n）
@@ -646,7 +652,7 @@ case "rename":
             finish(1)
         }
     }
-case "launch":
+case "launch", "resume":
     guard args.count >= 3, let peer = client.peers().first(where: { $0.pid == args[1] }) else {
         print("fail no_peer")
         finish(1)
@@ -660,12 +666,18 @@ case "launch":
             print("fail no_launcher")
             finish(1)
         }
-        guard let t = l.info.templates.first(where: { $0.id == args[2] }) else {
-            print("fail no_template")
-            finish(1)
+        let review = args.contains("--review")
+        let got: LaunchResult
+        if cmd == "resume" {
+            got = await client.resume(peer, launcher: l.sid, session: args[2], cols: cols, rows: rows, account: account, review: review, grant: grant)
+        } else {
+            guard let t = l.info.templates.first(where: { $0.id == args[2] }) else {
+                print("fail no_template")
+                finish(1)
+            }
+            got = await client.launch(peer, launcher: l.sid, template: t, cols: cols, rows: rows, line: line, account: account, review: review, grant: grant)
         }
-        switch await client.launch(peer, launcher: l.sid, template: t, cols: cols, rows: rows, line: line, account: account,
-                                   review: args.contains("--review"), grant: grant) {
+        switch got {
         case .launched(let sid):
             print("launched \(sid)")
             finish(0)

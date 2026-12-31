@@ -4,9 +4,11 @@ import SwiftUI
 /// 会话与评审（Mac App 的 CostSessionsPage；折合金额页上那一行点进来），两样，标题下面切换（AppModel.sessionsMode，记着）：
 /// - 「用量」：各台电脑放上来的会话（cost.sessions：近 14 天、每台电脑每种工具最多 20 个）在做什么（内容简介）、折合多少，按工具分组（Claude Code、
 ///   Codex、Antigravity），各台电脑的放在一起、最后使用的在前（几台电脑时每一行写上是哪台的）；「按金额」换成各台电脑按金额挑的
-///   cost.sessions_by_usd（近 14 天金额最多的在前，记着选的）；每组先列 `initial` 个，「显示全部」列出全部。点一行展开：起止时间、请求、token、模型、评审
-/// - 「评审导图」（reviews，ReviewMap.swift）：并行评审评过的会话、各自请过谁、结果怎样。折合金额关着也有；电脑上的 cca 都没有并行评审时不给切换
-/// 会话的编号不放上来，两边不能互相跳（Mac 上能）。只是记录，接不进会话：不叫「会话」，免得当成「远程会话」。会话只记在那台电脑上，不经 Team
+///   cost.sessions_by_usd（近 14 天金额最多的在前，记着选的）；每组先列 `initial` 个，「显示全部」列出全部。点一行展开：起止时间、请求、token、模型、评审，
+///   和「续接」（SessionResumeRow）
+/// - 「评审导图」（reviews，ReviewMap.swift）：并行评审评过的会话、各自请过谁、结果怎样，会话的卡片上也能续接。折合金额关着也有；电脑上的 cca 都没有
+///   并行评审时不给切换
+/// 两边不能互相跳（Mac 上能）。正在运行的会话不在这里接入：不叫「会话」，免得当成「远程会话」。会话只记在那台电脑上，不经 Team
 /// 同步；数字都是电脑上的 cca 算好的，这里只排版
 struct CostSessionsView: View {
     @Environment(AppModel.self) private var model
@@ -112,7 +114,7 @@ struct CostSessionsView: View {
             VStack(spacing: 0) {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { i, x in
                     if i > 0 { Divider().padding(.leading, StatsColumns.inset + StatsColumns.lead) }
-                    CostSessionRow(item: x, machines: machines, now: now, open: open.contains(x.id)) {
+                    CostSessionRow(item: x, host: model.status(x.peer), machines: machines, now: now, open: open.contains(x.id)) {
                         withAnimation(motion(.snappy(duration: 0.2))) {
                             if open.contains(x.id) { open.remove(x.id) } else { open.insert(x.id) }
                         }
@@ -182,9 +184,11 @@ struct CostSessionsEntry: View {
 
 /// 一个会话一行（Mac App 的 CostSessionRow）：左边是账号的头像（认不出是哪个账号的、没放上来的是一个问号），标题是内容简介（长的折成两行；以前的
 /// cca 没有，写用过的账号），下面一行小字是哪台电脑（几台电脑时）、用过的账号、目录（是哪个工具看组的标题），评审过的再有一个小标记；右边是金额，
-/// 下面是最后使用的时间。点了展开 / 收起细节：时间、请求、token、模型、评审和几句说明
+/// 下面是最后使用的时间。点了展开 / 收起细节：时间、请求、token、模型、评审和几句说明，能续接的有「续接」（那台电脑还没让这台手机续接的说怎么打开）
 private struct CostSessionRow: View {
     let item: CostSessionItem
+    /// 那台电脑（让不让续接看它）
+    let host: HostStatus?
     /// 几台电脑的会话放在一起：那一行写上是哪台电脑的
     let machines: Bool
     let now: Double
@@ -197,8 +201,8 @@ private struct CostSessionRow: View {
     var body: some View {
         let s = item.session
         let title = Texts.costSessionTitle(item)
-        Button(action: toggle) {
-            VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 0) {
+            Button(action: toggle) {
                 HStack(alignment: .center, spacing: 10) {
                     avatar
                     VStack(alignment: .leading, spacing: 3) {
@@ -233,17 +237,34 @@ private struct CostSessionRow: View {
                         .foregroundStyle(.tertiary)
                         .rotationEffect(.degrees(open ? 90 : 0))
                 }
-                if open { details(s) }
+                .padding(.horizontal, StatsColumns.inset)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, StatsColumns.inset)
-            .padding(.vertical, 10)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title)
+            .accessibilityValue(spoken(s))
+            .accessibilityHint(open ? "收起这个会话的细节" : "展开这个会话的细节")
+            if open {
+                VStack(alignment: .leading, spacing: 10) {
+                    // 细节读屏在上面那一行里一起念了；点它照样收起
+                    details(s)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: toggle)
+                        .accessibilityHidden(true)
+                    if let r = s.resume {
+                        SessionResumeRow(past: PastSession(peer: item.peer, tool: s.tool, resume: r, topic: s.topic, dir: s.dir))
+                    } else if let host, host.resumeLaunch, !host.canResume, host.allow == "control", s.reviewOf == nil {
+                        Text(Texts.resumeAsk).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.leading, StatsColumns.inset + StatsColumns.lead)
+                .padding(.trailing, StatsColumns.inset)
+                .padding(.bottom, 12)
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-        .accessibilityValue(spoken(s))
-        .accessibilityHint(open ? "收起这个会话的细节" : "展开这个会话的细节")
     }
 
     /// 账号的头像（不画在用的绿点：说的是这个会话，不是账号现在在不在用）；认不出的是一个问号（同「无法识别账号」那一组）
@@ -296,6 +317,112 @@ private struct CostSessionRow: View {
             }
         }
         .font(.caption)
-        .padding(.leading, StatsColumns.lead)
+    }
+}
+
+/// 展开的会话下面的两个按钮（Mac App 的 SessionResumeRow）：「续接」用它原来的账号，「换个账号续接」挑别的；原来的账号在这里用不了的只有「选一个账号
+/// 续接」和一句为什么。请电脑的启动器接着它（AppModel.startResume），起来了打开它的终端
+private struct SessionResumeRow: View {
+    @Environment(AppModel.self) private var model
+    let past: PastSession
+
+    var body: some View {
+        let mine = model.resumeAccount(past)
+        VStack(alignment: .leading, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { buttons(mine) }
+                VStack(alignment: .leading, spacing: 8) { buttons(mine) }
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(.small)
+            .disabled(!SessionResumeItems.ready(model, past))
+            if let note = SessionResumeItems.note(model, past, mine: mine) {
+                Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func buttons(_ mine: AccountStatus?) -> some View {
+        let working = model.resuming[past.peer.pid] == past.resume.id
+        if let mine {
+            Button { model.startResume(past) } label: {
+                Label(working ? Texts.resuming : Texts.resume, systemImage: "terminal").font(.caption.weight(.medium))
+            }
+            .disabled(mine.whyCLI != nil)
+            .accessibilityHint("用原来的账号 \(mine.name) 在电脑上接着这个会话")
+        }
+        if SessionResumeItems.offered(model, past, mine: mine) {
+            Menu {
+                SessionResumeItems(past: past, mine: mine)
+            } label: {
+                Label(mine == nil ? (working ? Texts.resuming : Texts.resumePick) : Texts.resumeOther, systemImage: "person.2").font(.caption.weight(.medium))
+            }
+        }
+    }
+}
+
+/// 续接的菜单里的几项（用量里「换个账号续接」、导图卡片上的「续接」共用）：那台电脑上这种工具别的账号，名字下面写着现在怎么样；那台电脑上选好了由谁
+/// 评审的另有「带并行评审续接」，里面原来的账号也有
+struct SessionResumeItems: View {
+    @Environment(AppModel.self) private var model
+    let past: PastSession
+    let mine: AccountStatus?
+    /// 头一项是用原来的账号续接（导图上只有这一个菜单）
+    var whole = false
+
+    /// 有没有别的可选
+    @MainActor
+    static func offered(_ model: AppModel, _ past: PastSession, mine: AccountStatus?) -> Bool {
+        !model.resumeAccounts(past).isEmpty || (mine != nil && model.resumeReviewer(past) != nil)
+    }
+
+    /// 这会儿能不能请电脑续接：它的启动器在、没在等它回话
+    @MainActor
+    static func ready(_ model: AppModel, _ past: PastSession) -> Bool {
+        model.resumer(past.peer)?.usable == true && !model.launching.contains(past.peer.pid)
+    }
+
+    /// 按钮下面的一句：电脑收不到请求，或者原来的账号用不了
+    @MainActor
+    static func note(_ model: AppModel, _ past: PastSession, mine: AccountStatus?) -> String? {
+        if model.resumer(past.peer)?.usable != true { return Texts.resumeAsleep }
+        if let mine { return mine.whyCLI.map { Texts.canWhy($0, tool: mine.tool) } }
+        return model.resumeAccounts(past).isEmpty ? Texts.resumeNoAccount(past.tool) : Texts.resumeWhy
+    }
+
+    var body: some View {
+        let others = model.resumeAccounts(past), now = Date().timeIntervalSince1970
+        if whole, let mine {
+            item(mine, title: Texts.resumeWith(mine.name), review: false, now: now)
+            if !others.isEmpty { Menu(Texts.resumeOther) { items(others, review: false, now: now) } }
+        } else {
+            items(others, review: false, now: now)
+        }
+        if let by = model.resumeReviewer(past) {
+            if !whole, !others.isEmpty { Divider() }
+            Menu(Texts.resumeReview) {
+                Section(Texts.resumeReviewNote(by)) {
+                    if let mine { item(mine, title: mine.name, review: true, now: now) }
+                    items(others, review: true, now: now)
+                }
+            }
+        }
+    }
+
+    private func items(_ accounts: [AccountStatus], review: Bool, now: Double) -> some View {
+        ForEach(accounts) { a in item(a, title: a.name, review: review, now: now) }
+    }
+
+    private func item(_ a: AccountStatus, title: String, review: Bool, now: Double) -> some View {
+        let mood = MoodLine.text(AccountMood(a, now: now), now: now)
+        return Button {
+            model.startResume(past, as: a.id == past.resume.account ? nil : a, review: review)
+        } label: {
+            MenuLabel(title, note: a.whyCLI.map { Texts.canWhy($0, tool: a.tool) } ?? (a.isAPI ? "第三方 API · " : "") + mood,
+                      systemImage: "person.crop.circle")
+        }
+        .disabled(a.whyCLI != nil)
     }
 }

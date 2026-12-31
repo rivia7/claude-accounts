@@ -306,6 +306,39 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
         return LaunchResult.Launched(sid)
     }
 
+    /** 续接以前的会话（只有工作室的 Mac mini 让）：导图里那个还开着的 Codex 会话说还开着，没记下文件夹的说不行，别的照样起来 */
+    override fun resume(
+        peer: Peer,
+        launcher: HostLauncher,
+        session: String,
+        account: String?,
+        cols: Int,
+        rows: Int,
+        review: Boolean,
+        grant: String?,
+    ): LaunchResult {
+        Thread.sleep(900)
+        if (!launcher.usable) return LaunchResult.Failed(RemoteFailure("nohost"))
+        val host = statusOf(peer) ?: return LaunchResult.Refused("no_record", "")
+        if (session == DemoAccounts.past(9)) return LaunchResult.Refused("running", "这个会话还开着：先关掉那一边的，再续接")
+        val old = host.cost?.sessions?.firstOrNull { it.resume?.id == session } ?: return LaunchResult.Refused("no_record", "")
+        val id = account ?: old.resume?.account
+        val who = host.accounts.firstOrNull { it.id == id } ?: return LaunchResult.Refused("need_account", "")
+        if (who.dropped != null) return LaunchResult.Refused("dropped", "")
+        val dir = old.dir ?: return LaunchResult.Refused("no_dir", "没有记下这个会话原来在哪个文件夹：只能在电脑的终端里续接（cca resume）")
+        if (synchronized(this) { who.id in tweaks.riskBanned }) {
+            return LaunchResult.Refused("risk_blocked", "没有启动：这个账号已标记为封号，继续用会牵连其他账号。已经解封的话，先撤销标记")
+        }
+        val sid = random(16).hex
+        val by = if (review) launcher.info.reviews?.get(old.tool) else null
+        val info = SessionInfo(
+            peer.name, old.tool, who.name, dir, nowEpoch(), false, who.aid, canEnd = true, topic = old.topic ?: "",
+            review = by?.let { Review(Texts.toolName(old.tool), 0, emptyList(), Texts.toolName(it)) },
+        )
+        synchronized(this) { launched += Launched(peer.pid, RemoteSession(sid, info, online = true, viewers = 0), null) }
+        return LaunchResult.Launched(sid)
+    }
+
     /**
      * 远程管理：工作室的 Mac mini 让这台手机管理它（MacBook Air 没让：看不到这几样操作）。查用量、统计一下就“做完了”；改别名、恢复默认别名
      * （改成那个 Team 给的）、排序、远程会话和状态栏里的本次金额的开关、模型检测的阈值、代理中转照着改；重置额度、一起恢复默认别名、删除 Team 不再分配的
@@ -1317,6 +1350,7 @@ object DemoLaunch {
                 ),
                 reviews = reviews,
                 canManage = true,
+                canResume = true,
             ),
             online = true,
         )

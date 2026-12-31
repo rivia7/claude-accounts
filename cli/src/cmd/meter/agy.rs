@@ -120,6 +120,9 @@ fn update(old: Option<&Dict>, id: &str, pid: i64, since: f64, sid: Option<&str>,
         f.set(c.as_str(), e);
     }
     let doc = live::doc_of(old, id, pid, live::total_of(&s, k), s, k);
+    if let Some(sid) = sid {
+        doc.set("now", sid);
+    }
     doc.set("f", f);
     doc
 }

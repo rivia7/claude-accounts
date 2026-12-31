@@ -14,6 +14,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.PixelCopy
+import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.HostCemetery
 import com.cca.remote.kit.Json
@@ -50,6 +51,7 @@ import com.cca.remote.model.KeystoreBox
 import com.cca.remote.model.LaunchTarget
 import com.cca.remote.model.NoteShown
 import com.cca.remote.model.PairPhase
+import com.cca.remote.model.PastSession
 import com.cca.remote.model.ReorderTarget
 import com.cca.remote.model.RiskMode
 import com.cca.remote.model.SessionsMode
@@ -152,6 +154,9 @@ import kotlin.math.roundToLong
  * - --es launch 模板编号（可以再给 --es line 开场白、--es launch-account 账号的名字）：配好以后（或者本来就配过）等启动器列出这个模板，照「新建会话」
  *   那样启动 → launch size 列 行（新会话照多大起）、launch ok 新会话的编号 / launch fail 原因码 App 说的那句话；起来了接着像 --ez attach true 那样
  *   （state open …，后面几项照样）。那台电脑的 cca 让挑账号时挑 launch-account 给的那个，没给的话能挑的只有一个时挑它，挑不出来是 launch fail no_pick
+ * - --es resume 会话的编号（HostResume.id；可以再给 --es launch-account 账号的名字；照 iPhone 的 -test-resume）：同上，等「会话与评审」里有这个以前的会话，
+ *   照「续接」那样请电脑接着它（给了名字的照「换个账号续接」）→ resume ok 新会话的编号 / resume fail 原因码 App 说的那句话（列表里没有它是 no_past，
+ *   没有叫这个名字、能换成的账号是 no_pick）；起来了接着像 --ez attach true 那样
  * - --ez push true（上面的都做完以后）：直推每一步说一句（Pusher、Notifier 的 spy，进程在就一直说）——push 主机 ok[ only| all][ usage| no-usage]、
  *   push 主机 原因码，listen 主机 open 信箱里几条、listen 主机 closed|error 原因、listen 主机 note 编号 shown|seen|sealed，noted 标题 | 副标题 | 正文；
  *   忘掉记着的登记，重新登记、重新连。之后开着的终端（点了通知接上的）连接的状态变一次说一次 → terminal 会话编号 connecting|open|…
@@ -170,7 +175,7 @@ object TestDriver {
     private const val TAG = "cca-test"
     private val keys = setOf(
         "run", "demo", "screen", "name", "update", "pair", "list", "unpair", "selftest", "order", "phase", "attach", "type", "paste", "keys", "wheel", "swipe", "sizes", "leave",
-        "tool", "plan", "team", "layout", "days", "scope", "account", "launch", "line", "launch-account", "push", "sample-note", "watch",
+        "tool", "plan", "team", "layout", "days", "scope", "account", "launch", "line", "launch-account", "resume", "push", "sample-note", "watch",
         "glance", "widget", "where", "step", "tips", "restore", "opened", "states", "axis", "group", "scroll",
     )
     private var activity: WeakReference<ComponentActivity>? = null
@@ -263,8 +268,11 @@ object TestDriver {
         if (e.getBoolean("phase")) say("phase " + phase(model.state.value.pairing))
         if (e.getBoolean("opened")) opened(model)
         val launchId = e.getString("launch")
+        val pastId = e.getString("resume")
         if (launchId != null) {
             launch(model, e, launchId)?.let { follow(e, model, it) }
+        } else if (pastId != null) {
+            resumePast(model, e, pastId)?.let { follow(e, model, it) }
         } else if (e.getBoolean("attach")) {
             terminal(e, model)
         } else if (e.getBoolean("restore")) {
@@ -678,6 +686,49 @@ object TestDriver {
             return null
         }
         say("launch ok " + t.session.sid)
+        return t
+    }
+
+    /** --es resume（见最上面）：等电脑列出这个以前的会话（用量里的、评审导图上的），照「续接」那样请它接着（AppModel.resume），起来了是新会话的终端 */
+    private suspend fun resumePast(model: AppModel, e: Bundle, id: String): TerminalSession? {
+        var found: PastSession? = null
+        for (i in 0 until 60) {
+            model.fetch()
+            val s = model.state.value
+            for (p in s.peers) {
+                val h = s.status(p) ?: continue
+                val used = h.cost?.sessions?.firstOrNull { it.resume?.id == id }
+                val reviewed = h.reviews.firstOrNull { it.resume?.id == id }
+                val again = used?.resume ?: reviewed?.resume ?: continue
+                found = if (used != null) PastSession(p, used.tool, again, used.topic, used.dir) else reviewed?.let { PastSession(p, it.tool, again, it.topic, it.dir) }
+                if (found != null) break
+            }
+            if (found != null) break
+            delay(500)
+        }
+        val past = found ?: run {
+            say("resume fail no_past")
+            return null
+        }
+        var account: AccountStatus? = null
+        val n = e.getString("launch-account")
+        if (n != null) {
+            account = model.state.value.resumeAccounts(past).firstOrNull { it.name == n }
+            if (account == null) {
+                say("resume fail no_pick")
+                return null
+            }
+        }
+        val why = model.resume(past, account)
+        if (why != null) {
+            say("resume fail " + why.first + " " + why.second)
+            return null
+        }
+        val t = model.state.value.terminal ?: run {
+            say("resume fail no_terminal")
+            return null
+        }
+        say("resume ok " + t.session.sid)
         return t
     }
 

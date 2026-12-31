@@ -4436,14 +4436,25 @@ cmd_list() {
 	return 0
 }
 
-menu() {   # 选中的账号别名打印到 stdout
-	local last cur=0 n=0 i k choice add="＋ 添加新账号" marks
+menu() {   # menu [不列的账号]：选中的账号别名打印到 stdout。不列的一行一个键（cca resume：Team 不再分配、还没定删除还是保留的）
+	local last cur=0 n=0 i k choice add="＋ 添加新账号" marks skip=""
+	[ -z "${1:-}" ] || skip=$'\n'"$1"$'\n'
 	[ "$TOOL" = claude ] || add="＋ 添加 ${TOOL_LABEL} 账号"
 	local -a keys rows
 	while IFS= read -r k; do [ -n "$k" ] && { keys[n]="$k"; n=$((n + 1)); }; done < <(py keys)
 	i=0
 	while IFS= read -r k; do rows[i]="$k"; i=$((i + 1)); done < <(py rows "$(term_cols)")
 	last=$(py get last)
+	if [ -n "$skip" ]; then
+		k=0
+		for ((i = 0; i < n; i++)); do
+			case "$skip" in *$'\n'"${keys[i]}"$'\n'*) continue ;; esac
+			keys[k]="${keys[i]}"; rows[k]="${rows[i]}"; k=$((k + 1))
+		done
+		n=$k
+		rows=("${rows[@]:0:n}")
+		case "$skip" in *$'\n'"${last}"$'\n'*) last="" ;; esac
+	fi
 	marks=$(py team-list marks "$(term_cols)" ${C_0:+--color})   # 这台设备的 Team 各是哪一档（都没激活浏览器服务时是空的）
 	for ((i = 0; i < n; i++)); do [ "${keys[i]}" = "$last" ] && cur=$i; done
 	if fancy_ok; then
@@ -4478,6 +4489,7 @@ menu() {   # 选中的账号别名打印到 stdout
 		choice=$(ask "请选择：" "")
 		if [ -z "$choice" ]; then
 			[ -n "$last" ] && { echo "$last"; return 0; }
+			[ "$n" -gt 0 ] || return 1   # 一个都没列（都在不列的里面）
 			choice=1
 		fi
 		case "$choice" in
@@ -8366,6 +8378,7 @@ cmd_remote() {
 			fi
 			if py remote-launcher wanted launch; then say "  远程启动开着：允许了的配对的设备（手机、电脑）能用模板新建会话（cca remote launcher 看后台进程，cca remote template 管模板）"; fi
 			if py remote-launcher wanted manage; then say "  远程管理开着：允许了的手机能在手机上让这台机器查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转（cca remote launcher 看是哪几台）"; fi
+			if py remote-launcher wanted resume; then say "  续接会话开着：允许了的手机能在手机上续接这台机器上以前的会话（cca remote launcher 看是哪几台）"; fi
 			if [ "$(py remote-set inline status)" = on ]; then say "  在终端里启动的会话也用普通屏幕（关掉：cca remote inline off）"; fi
 			if [ "$(py remote-set lan status)" = off ]; then say "  局域网直连关着：同一个网络里的设备也经服务器中转（打开：cca remote lan on）"; fi ;;
 		inline)   # 在终端里启动的会话也用普通屏幕（Claude Code、Codex、Antigravity 不进全屏，输出留在终端自己的滚动历史里：手机上滑动在手机自己的滚动历史里走，
@@ -8461,7 +8474,11 @@ cmd_remote() {
 				case "$4" in on|off) remote_allow_manage "$2" "$4"; return ;; esac
 				die "用法：cca remote allow 名字 manage on|off"
 			fi
-			[ $# -eq 3 ] || die "用法：cca remote allow 名字 control|view|none（launch on|off：它能不能用这台机器上的模板新建会话；manage on|off：手机能不能在手机上管理这台机器）"
+			if [ $# -eq 4 ] && [ "$3" = resume ]; then
+				case "$4" in on|off) remote_allow_resume "$2" "$4"; return ;; esac
+				die "用法：cca remote allow 名字 resume on|off"
+			fi
+			[ $# -eq 3 ] || die "用法：cca remote allow 名字 control|view|none（launch on|off：它能不能用这台机器上的模板新建会话；manage on|off：手机能不能在手机上管理这台机器；resume on|off：手机能不能续接这台机器上以前的会话）"
 			case "$3" in control|view|none) ;; *) die "用法：cca remote allow 名字 control|view|none（control 看和操作，view 只看，none 不让接入）" ;; esac
 			out=$(py remote-allow "$2" "$3" 2>&1) || die "${out:-没有改成}"
 			case "$3" in
@@ -8469,7 +8486,7 @@ cmd_remote() {
 				view) rows="「${out}」只能看这台机器上的会话（正在操作的那一处几秒钟内断开，再接入就是只看）" ;;
 				none) rows="「${out}」不能接入这台机器了（正接着的几秒钟内断开）" ;;
 			esac
-			remote_launcher_sync keep   # 改成只看、不让时辅助程序也关掉了它的远程启动、远程管理：一台允许的都没有了就卸掉后台进程（装着的不重写）
+			remote_launcher_sync keep   # 改成只看、不让时辅助程序也关掉了它的远程启动、远程管理、续接会话：一台允许的都没有了就卸掉后台进程（装着的不重写）
 			okay "$rows"; gui_done remote_updated "$rows" ;;
 		unpair)
 			[ $# -eq 2 ] || die "用法：cca remote unpair 名字"
@@ -8543,7 +8560,7 @@ cmd_remote() {
 			out=$(py remote-share-drop "$2" 2>&1); rc=$?
 			[ $rc -eq 0 ] || { gui_fail error "${out%%$'\n'*}"; printf '%s\n' "${C_R}✗${C_0} ${out}" >&2; exit $rc; }
 			okay "已经停止共享：${out//$'\n'/、}"; gui_done remote_updated "已经停止共享" ;;
-		*) die "用法：cca remote [status|on|off|inline [on|off]|lan [on|off]|list|attach [-r] [会话编号]|end [会话编号]|rename 会话编号 别名|share [会话编号 [成员…] [--control] [--for 8h] | 会话编号 --link [--for 1h]]|unshare 编号|review 会话编号 pass|decline|new|notify [--title 标题] [--subtitle 副标题] 正文|pair [--web] [--team 名字]|join [--team 名字]|peers|allow 名字 control|view|none|allow 名字 launch on|off|allow 名字 manage on|off|unpair 名字|template [list|add|rm]|launcher [status|log]|launch [机器] [模板] [--account 账号] [--line 开场白]]" ;;
+		*) die "用法：cca remote [status|on|off|inline [on|off]|lan [on|off]|list|attach [-r] [会话编号]|end [会话编号]|rename 会话编号 别名|share [会话编号 [成员…] [--control] [--for 8h] | 会话编号 --link [--for 1h]]|unshare 编号|review 会话编号 pass|decline|new|notify [--title 标题] [--subtitle 副标题] 正文|pair [--web] [--team 名字]|join [--team 名字]|peers|allow 名字 control|view|none|allow 名字 launch on|off|allow 名字 manage on|off|allow 名字 resume on|off|unpair 名字|template [list|add|rm]|launcher [status|log]|launch [机器] [模板] [--account 账号] [--line 开场白]]" ;;
 	esac
 }
 
@@ -8641,7 +8658,30 @@ remote_allow_manage() {   # remote_allow_manage 名字 on|off：这台手机（c
 	else n="「${out}」不能再在手机上管理这台机器了"; fi
 	okay "$n"; gui_done remote_updated "$n"
 }
-# 远程启动的后台进程（docs/dev/launch.md）：有允许远程启动、远程管理的配对的设备（py remote-launcher wanted）时装上、起来，一台都没有了卸掉。
+remote_allow_resume() {   # remote_allow_resume 名字 on|off：这台手机（cca App）能不能续接这台机器上以前的会话（docs/dev/launch.md「在手机上续接会话」）。打开要
+	                        # 同意（范围是配对编号），只给能看和操作的手机。和远程启动分开同意：不是照模板起，在会话原来的文件夹里。后台进程是同一个
+	local row pid name web inc n out
+	row=$(py remote-allow --show "$1" 2>&1) || die "${row:-没有这个配对}"
+	IFS=$'\t' read -r pid name web inc _ <<<"$row"
+	if [ "$2" = on ]; then
+		[ "$web" = 1 ] || die "「${name}」不是手机：续接会话只给手机上的 cca App（以前的会话只列给手机看）"
+		[ "$inc" = control ] || die "「${name}」现在不能操作这台机器上的会话：先运行 cca remote allow $(shq "$name") control"
+		out="打开以后，「${name}」可以在手机上续接这台机器上以前的会话（它的「会话与评审」里列着的那些），不用你在这台机器前面。会话在它原来的文件夹里打开，用它原来的账号，也可以换成这台机器上的别的账号（会话经这个 Team 的服务器的），接上以后和在终端里续接的一样：能看到以前的对话，能让它接着改文件、运行命令。和远程启动是两回事：不照模板，哪个文件夹里的会话都能续接。这台机器上会装一个登录以后自己起来的后台进程等它来（和远程启动、远程管理是同一个；关掉：cca remote allow $(shq "$name") resume off）"
+		[ -n "$PROMPT_GUI" ] || say "$out"
+		consent remote_resume "$pid" "续接会话" "让「${name}」能续接这台机器上以前的会话吗？" "$out" n
+		case $? in
+			0) ;;
+			1) say "已取消"; gui_cancelled; return 1 ;;
+			*) die "要先同意：在终端里运行 cca remote allow $(shq "$name") resume on（会先问你）" ;;
+		esac
+	fi
+	out=$(py remote-allow "$1" resume "$2" 2>&1) || die "${out:-没有改成}"
+	remote_launcher_sync
+	if [ "$2" = on ]; then n="「${out}」可以续接这台机器上以前的会话了"
+	else n="「${out}」不能再续接这台机器上以前的会话了"; fi
+	okay "$n"; gui_done remote_updated "$n"
+}
+# 远程启动的后台进程（docs/dev/launch.md）：有允许远程启动、远程管理、续接会话的配对的设备（py remote-launcher wanted）时装上、起来，一台都没有了卸掉。
 # macOS 上是 LaunchAgent（登录以后自己起来；出错退出了 launchd 过 30 秒再起，正常退出——一台允许的都没有了——不再起）；Linux 上是用户 crontab
 # 里带 # cca-remote-launcher 记号的两行（@reboot 和每 10 分钟一次 serve --if-down：已经在跑就不说话地退出）。都不用 root
 REMOTE_LAUNCHER_LABEL=local.cca.remote-launcher   # 辅助程序 launch.rs 的 LABEL
@@ -8760,6 +8800,7 @@ codex_resume() {   # codex_resume 账号键 用户参数…（先 child_env）
 }
 
 REVIEW_ON=""     # 这次启动带了 --review：给这个会话打开并行评审（不从环境里认：会话里再运行的 cca 不跟着开）
+PAST_RESUME=""   # 这次启动是 cca resume 续接哪个会话（会话 id；cmd_resume 设的，同样不从环境里认）
 CCA_ARGS=()
 cca_args() {   # cca_args 用户参数…：启动会话时 cca 自己的参数（现在只有 --review）从里面拿出来，剩下的原样放进 CCA_ARGS。-- 后面的都是给工具的，不看
 	CCA_ARGS=()
@@ -8887,6 +8928,15 @@ run_account() {
 	fi
 	if [ "$TOOL" = codex ] && [ -z "$RISK_REWRITTEN" ]; then
 		local USER_ARGS=()
+		if [ -n "$PAST_RESUME" ]; then   # cca resume：是接着它还是分叉一份（别的账号建的），登录以后才说得准（刚在上面登录的账号，启动前还不知道它是谁）
+			local PAST_NOTE=""
+			local -a PAST_ARGS=()
+			e=$(py past-args "$key" "$PAST_RESUME") || return 1
+			eval "$e"
+			shift 2
+			set -- "${PAST_ARGS[@]}" "$@"
+			[ -z "$PAST_NOTE" ] || info "$PAST_NOTE"
+		fi
 		if ! codex_resume "$key" "$@"; then
 			[ -z "${SWARM_ID:-}" ] || py swarm-end "$SWARM_ID" >/dev/null 2>&1   # 领队没起来：刚开的协作也收掉
 			say "已取消"
@@ -8981,6 +9031,64 @@ launch() {
 		fi
 	fi
 	run_account "$sel" "$@"
+}
+
+# 续接以前的会话（docs/dev/accounts.md「续接以前的会话」；App「会话与评审」里的「续接」也是它）：三种工具的都行，是哪种工具的、原来在哪个文件夹、
+# 用的是哪个账号由辅助程序照会话 id 找（past.rs）。Codex 自己有 resume：cca codex resume 照旧交给它
+RESUME_USAGE="用法：cca resume [会话 id 或它的开头] [@账号] [--review] [-- 给工具的参数…]（不写会话时列出最近的来选；不写账号时用它原来的）"
+cmd_resume() {   # 原来的账号还在就用它；不在账号列表里了、Team 不再分配了、认不出来的先选一个（没有终端时停下，不自己换一个）。在会话原来的文件夹里打开
+	local id="" who="" only="" out line
+	local PAST_TOOL="" PAST_ID="" PAST_TOPIC="" PAST_DIR="" PAST_KEY="" PAST_WHY="" PAST_NOTE=""   # PAST_NOTE：run_account 登录以后再定一遍时说
+	local -a rows=() PAST_ARGS=()
+	[ "$TOOL" = claude ] || only=$TOOL   # cca agy resume：只认 Antigravity 的
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--) shift; break ;;
+			--review) REVIEW_ON=1 ;;
+			@?*) who=${1#@} ;;
+			''|-*) die "$RESUME_USAGE" ;;
+			*) [ -z "$id" ] || die "$RESUME_USAGE"; id=$1 ;;
+		esac
+		shift
+	done
+	if [ -z "$id" ]; then
+		interactive || die "要写续接哪个会话。${RESUME_USAGE}"
+		out=$(py past-list "$(($(term_cols) - 7))" $only) || exit 1
+		while IFS= read -r line; do [ -z "$line" ] || rows+=("$line"); done <<< "$out"
+		[ "${#rows[@]}" -gt 0 ] || die "近 30 天没有能续接的会话"
+		id=$(choose_opt resume.session "续接以前的会话" "" "续接哪个会话？" "${rows[0]%%$'\t'*}" "不续接" "${rows[@]}") || { say "已取消"; return 0; }
+	fi
+	out=$(py past-find "$id" $only) || exit 1
+	eval "$out"
+	use_tool "$PAST_TOOL"
+	[ -f "$TABLE" ] || py init
+	review_ready
+	if [ -n "$who" ]; then
+		PAST_KEY=$(py resolve "$who") || exit 1
+	elif [ -z "$PAST_KEY" ]; then
+		interactive || FAIL_CODE=need_account die "${PAST_WHY}：写明用哪个账号接着它（cca resume ${PAST_ID} @账号）"
+		info "${PAST_WHY}：选一个账号接着这个会话"
+		if [ -z "$(py keys)" ]; then
+			info "还没有 ${TOOL_LABEL} 账号，先新增一个"
+			cmd_add || exit 1
+			PAST_KEY=$ADDED_KEY
+		else
+			team_dropped_ask
+			out=$(py past-find "$PAST_ID" "$TOOL") || exit 1   # 原来的账号是 Team 不再分配的、这里选了保留：还用它
+			eval "$out"
+			if [ -z "$PAST_KEY" ]; then
+				out=$(py team-dropped list) || exit 1   # 刚才说「以后再说」的：不拿它当能选的账号
+				PAST_KEY=$(menu "$(awk -F '\t' -v t="$TOOL" '$1 == t { print $2 }' <<< "$out")") || exit 0
+			fi
+		fi
+	fi
+	out=$(py past-args "$PAST_KEY" "$PAST_ID") || exit 1
+	eval "$out"
+	if [ -n "$PAST_DIR" ]; then cd "$PAST_DIR" 2>/dev/null || FAIL_CODE=no_dir die "进不去这个会话原来的文件夹：${PAST_DIR}"
+	else info "没有记下这个会话原来在哪个文件夹：就在当前文件夹打开"; fi
+	info "续接${PAST_TOPIC:+「${PAST_TOPIC}」}：账号 $(py name "$PAST_KEY")，文件夹 ${PWD/#$HOME/~}"
+	OPT_ACCOUNT="$PAST_KEY" PAST_RESUME="$PAST_ID"
+	launch "${PAST_ARGS[@]}" "$@"
 }
 
 # ---------------------------------------------------------------------------
@@ -9958,7 +10066,7 @@ gui_hello() {
 	[ -f "$CCA_HOME/agy.json" ] && ag=true
 	gui_ours "$GUI_APP" && av=$(gui_ver "$GUI_APP")
 	sv=$(gui_ver "$GUI_DIR/next/cca.app")
-	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"ios_login":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"remote_review":1,"remote_share":1,"reviewers":1,"review_launch":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"risk":1,"cemetery":1,"safeguard":1,"usage_sync":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
+	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"ios_login":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"remote_review":1,"remote_share":1,"reviewers":1,"review_launch":1,"resume":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"risk":1,"cemetery":1,"safeguard":1,"usage_sync":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
 		"$GUI_API" "$GUI_PROMPT" "$(jstr "$VERSION")" "$ed" "$dev" "$inst" "$(jstr "$SELF")" "$(jstr "$CCA_HOME")"
 	printf '"tools":{"claude":{"enabled":true,"bin":%s},"codex":{"enabled":%s,"bin":%s},"agy":{"enabled":%s,"bin":%s}},' \
 		"$(jopt "$CLAUDE_BIN")" "$cx" "$(jopt "$CODEX_BIN")" "$ag" "$(jopt "$AGY_BIN")"
@@ -13722,6 +13830,10 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
   cca [codex|agy] [@<账号>] --review [参数]
                              给这次启动的会话打开并行评审，由 cca reviewer 选好的账号评审（见下面的 cca reviewer）；
                              不加就不评审。写在 -- 后面的不算，原样交给工具
+  cca resume [会话] [@<账号>] [--review]
+                             续接以前的会话（近 30 天的，三种工具的都行）：在它原来的文件夹里、用它原来的账号打开。原来的账号
+                             不在账号列表里了、Team 不再分配了时先选一个；写了 @<账号> 就用写的。会话写它的 id 或者开头几个
+                             字符（cca cost sessions --json 里有），不写时列出最近的来选。cca agy resume 只列 Antigravity 的
 
 协作（几个账号一起做一件事）
   cca swarm [@领队] [--allow 工具:账号,…] [--max N] [--review] [claude 参数]
@@ -14111,6 +14223,9 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              让这台手机能 / 不能在手机上管理这台机器：马上查用量、统计折合金额、开关远程会话和状态栏
                              里的本次金额、改别名、排序、重置额度、换代理中转（打开要同意；同一个后台进程替它在这台机器上
                              运行同样的命令，cca remote launcher log 看记录）
+  cca remote allow 名字 resume on|off
+                             让这台手机能 / 不能续接这台机器上以前的会话（打开要同意）：手机上「会话与评审」里列着的，在会话
+                             原来的文件夹里、用原来的账号打开，也能换一个账号；同一个后台进程替它在这台机器上打开
   cca remote launch [机器] [模板] [--account 账号] [--review] [--line 开场白]
                              用配对过的另一台机器上的模板在那台机器上新建会话、接进去（那台机器上要先 cca remote allow
                              这台机器的名字 launch on）。不写模板是列出能用的；--account 挑那台机器上的账号（能挑的只有一个时
@@ -14254,6 +14369,8 @@ dispatch() {   # 各工具共用的子命令（当前工具由 use_tool 选定�
 		fingerprint) shift; cmd_fingerprint "$@" ;;
 		risk) shift; cmd_risk "$@" ;;
 		swarm) shift; cmd_swarm "$@" ;;
+		resume)   # 续接以前的会话；Codex 自己有这个子命令，照旧交给它
+			if [ "$TOOL" = codex ]; then cca_args "$@"; launch "${CCA_ARGS[@]}"; else shift; cmd_resume "$@"; fi ;;
 		reset) shift; cmd_reset "$@" ;;
 		edit) cmd_edit ;;
 		rename) shift; cmd_rename "$@" ;;

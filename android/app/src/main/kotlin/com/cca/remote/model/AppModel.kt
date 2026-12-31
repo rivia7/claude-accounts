@@ -9,6 +9,7 @@ import com.cca.remote.kit.FramePacer
 import com.cca.remote.kit.HostCemetery
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostRelay
+import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.Json
@@ -44,6 +45,8 @@ import com.cca.remote.ui.managePending
 import com.cca.remote.ui.manageUnreached
 import com.cca.remote.ui.manageWhat
 import com.cca.remote.ui.relayDelays
+import com.cca.remote.ui.resumeFailure
+import com.cca.remote.ui.resumeUnreached
 import com.cca.remote.ui.shareEnded
 import com.cca.remote.ui.shareUnreadable
 import com.cca.remote.ui.sharedHidden
@@ -247,6 +250,8 @@ data class AppState(
     val launching: Set<String> = emptySet(),
     /** 上次没起成的原因（配对编号 → 那一句）：「新建会话」那一页上说，换了选择就不说了 */
     val launchFailure: Map<String, String> = emptyMap(),
+    /** 等着回话的那几台里，请它续接的是哪个会话（配对编号 → HostResume.id）：那一行写「正在续接…」 */
+    val resuming: Map<String, String> = emptyMap(),
     /** 正在结束的会话（编号）：列表里那一行转圈、写「正在结束…」 */
     val endingSessions: Set<String> = emptySet(),
     /** 正在等电脑回话的改名（会话编号，AppModel.rename） */
@@ -298,10 +303,34 @@ data class AppState(
     }
 
     /**
-     * 一台电脑的启动器：那台电脑让这台手机远程启动会话、它的启动器在服务器上登记着时才有（只让远程管理的那一份不算：它没有模板、起不了会话，
-     * 见 manageable）
+     * 一台电脑的启动器：那台电脑让这台手机远程启动会话、它的启动器在服务器上登记着时才有（只让远程管理、续接会话的那一份不算：它没有模板、
+     * 起不了新的会话，见 manageable、resumer）
      */
     fun launcher(p: Peer): HostLauncher? = listings[p.pid]?.launcher?.takeIf { it.info.canLaunch }
+
+    /** 一台电脑的启动器：那台电脑让这台手机续接会话、它的启动器在服务器上登记着时才有 */
+    fun resumer(p: Peer): HostLauncher? = listings[p.pid]?.launcher?.takeIf { it.info.canResume }
+
+    /** 这会儿能不能请那台电脑续接：它的启动器在、没在等它回话 */
+    fun resumeReady(s: PastSession): Boolean = resumer(s.peer)?.usable == true && s.peer.pid !in launching
+
+    /** 这个会话原来的账号（这台手机看得到、还用得了的）；null：先选一个 */
+    fun resumeAccount(s: PastSession): AccountStatus? =
+        s.resume.account?.let { id -> status(s.peer)?.accounts?.firstOrNull { it.id == id && it.tool == s.tool } }
+
+    /** 能换成的账号：那台电脑上这种工具的，去掉它原来的那个（那是「续接」）和 Team 不再分配、还没定删除还是保留的，照总览里的先后 */
+    fun resumeAccounts(s: PastSession): List<AccountStatus> =
+        (status(s.peer)?.accounts ?: emptyList()).filter { it.tool == s.tool && it.id != s.resume.account && it.dropped == null }
+
+    /** 续接时能打开并行评审的，由哪种工具的账号评审（那台电脑上选好的）；没选、旧版的 cca 是 null */
+    fun resumeReviewer(s: PastSession): String? {
+        val host = status(s.peer)?.takeIf { it.reviewPerSession } ?: return null
+        return when (val r = host.reviewers.firstOrNull { it.tool == s.tool }?.reviewer) {
+            is HostReviewer.Account -> r.tool
+            is HostReviewer.Hidden -> r.tool
+            else -> null
+        }
+    }
 
     /** 用得了这个账号的模板（账号页的「新建会话」）：3.7.10 起的 cca 看模板能挑的账号，旧版的看模板自己定的账号 */
     fun launchTemplates(p: Peer, account: AccountStatus): List<LaunchTemplate> {
@@ -1275,7 +1304,11 @@ class AppModel(
     /** 远程启动风控拦截确认：选了放行方式（grant != null）带上授权重新请电脑启动；选了不启动（null）只收起确认框 */
     fun answerLaunchRisk(ask: LaunchRiskAsk, grant: String?) {
         mutable.update { it.copy(launchRiskAsk = null) }
-        if (grant != null) startLaunch(ask.template, ask.peer, ask.account, ask.line, ask.review, grant)
+        if (grant == null) return
+        when (val w = ask.what) {
+            is LaunchWhat.Template -> startLaunch(w.template, ask.peer, w.account, w.line, ask.review, grant)
+            is LaunchWhat.Session -> startResume(w.past, w.account, ask.review, grant)
+        }
     }
 
     /** 「新建会话」那一页换了选择：上次没起成的原因不说了 */
@@ -1296,37 +1329,18 @@ class AppModel(
         grant: String? = null,
     ): Pair<String, String>? {
         val l = state.value.launcher(peer) ?: return "no_session" to Texts.launchUnreached("no_session")
-        val (cols, rows) = grid.forLaunch
         val b = backend
-        joinGap(peer)
-        val r = withContext(Dispatchers.IO) {
-            try {
-                b.launch(peer, l, t, account, cols, rows, line, review, grant)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                LaunchResult.Failed((e as? RemoteFailure) ?: RemoteFailure("error"))
-            }
-        }
+        val r = askLauncher(peer) { cols, rows -> b.launch(peer, l, t, account, cols, rows, line, review, grant) }
         if (b !== backend) return null // 中途切了演示
         return when (r) {
             is LaunchResult.Launched -> {
                 val info = SessionInfo(l.info.machine, t.tool, account?.name ?: t.account, t.dir, nowEpoch(), false, account?.aid ?: t.aid)
                 mutable.update { if (it.launchFor?.peer?.pid == peer.pid) it.copy(launchFor = null) else it }
-                val s = TerminalSession(b, peer, RemoteSession(r.sid, info, online = true, viewers = 0), false, scope, fresh = true, grid = grid, notes = notifier)
-                present(s)
-                // 起的时候还不知道宿主给这个会话的说明（能不能在手机上结束：说明里的 end）：接上以后查一次列表（看着终端时不定时查）
-                scope.launch {
-                    for (i in 0 until 90) {
-                        if (s.isOpen || s.isClosed) break
-                        delay(500)
-                    }
-                    if (s.isOpen && b === backend) fetch()
-                }
+                openFresh(r.sid, info, peer)
                 null
             }
             is LaunchResult.RiskConfirm -> {
-                mutable.update { it.copy(launchRiskAsk = LaunchRiskAsk(peer, t, account, line, review, r.prompt)) }
+                mutable.update { it.copy(launchRiskAsk = LaunchRiskAsk(peer, LaunchWhat.Template(t, account, line), review, r.prompt)) }
                 null
             }
             is LaunchResult.Refused -> {
@@ -1337,6 +1351,81 @@ class AppModel(
                 val code = r.failure.code
                 if (code == "no_session" || code == "nohost") refresh()
                 code to Texts.launchUnreached(code)
+            }
+        }
+    }
+
+    /** 请那台电脑的启动器（远程启动、续接会话）：离上一次进它的启动器隔一会儿，新会话的大小见 TerminalGrid */
+    private suspend fun askLauncher(peer: Peer, ask: (cols: Int, rows: Int) -> LaunchResult): LaunchResult {
+        val (cols, rows) = grid.forLaunch
+        joinGap(peer)
+        return withContext(Dispatchers.IO) {
+            try {
+                ask(cols, rows)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                LaunchResult.Failed((e as? RemoteFailure) ?: RemoteFailure("error"))
+            }
+        }
+    }
+
+    /** 那台电脑刚起来的会话（远程启动、续接会话）：打开它的终端（fresh：服务器上可能还没有它） */
+    private fun openFresh(sid: String, info: SessionInfo, peer: Peer) {
+        val b = backend
+        val s = TerminalSession(b, peer, RemoteSession(sid, info, online = true, viewers = 0), false, scope, fresh = true, grid = grid, notes = notifier)
+        present(s)
+        // 起的时候还不知道宿主给这个会话的说明（能不能在手机上结束：说明里的 end）：接上以后查一次列表（看着终端时不定时查）
+        scope.launch {
+            for (i in 0 until 90) {
+                if (s.isOpen || s.isClosed) break
+                delay(500)
+            }
+            if (s.isOpen && b === backend) fetch()
+        }
+    }
+
+    // ---- 续接以前的会话（「会话与评审」里点的；Mac App 在终端里续接，这里请电脑的启动器）
+
+    /** 点了「续接」、选了换成的账号：在 App 这里等回话，起来了打开它的终端，没起成在底下的提示里说 */
+    fun startResume(s: PastSession, account: AccountStatus? = null, review: Boolean = false, grant: String? = null) {
+        val pid = s.peer.pid
+        if (pid in state.value.launching) return
+        mutable.update { it.copy(launching = it.launching + pid, resuming = it.resuming + (pid to s.resume.id)) }
+        val b = backend
+        scope.launch {
+            val why = resume(s, account, review, grant)
+            if (b !== backend) return@launch
+            mutable.update { it.copy(launching = it.launching - pid, resuming = it.resuming - pid) }
+            if (why != null) showToast("没能续接「" + s.peer.name + "」上的会话：" + why.second, Toast.Style.Warning)
+        }
+    }
+
+    /** 请那台电脑接着以前的一个会话再起一次：account 是换成的账号，null 是它原来的；文件夹、参数由那台电脑照记录定。回的同 launch */
+    internal suspend fun resume(s: PastSession, account: AccountStatus? = null, review: Boolean = false, grant: String? = null): Pair<String, String>? {
+        val l = state.value.resumer(s.peer) ?: return "no_session" to Texts.resumeUnreached("no_session")
+        val b = backend
+        val r = askLauncher(s.peer) { cols, rows -> b.resume(s.peer, l, s.resume.id, account?.id, cols, rows, review, grant) }
+        if (b !== backend) return null // 中途切了演示
+        return when (r) {
+            is LaunchResult.Launched -> {
+                val who = account ?: state.value.resumeAccount(s)
+                val info = SessionInfo(l.info.machine, s.tool, who?.name ?: "", s.dir ?: "", nowEpoch(), false, who?.aid ?: "", topic = s.topic ?: "")
+                openFresh(r.sid, info, s.peer)
+                null
+            }
+            is LaunchResult.RiskConfirm -> {
+                mutable.update { it.copy(launchRiskAsk = LaunchRiskAsk(s.peer, LaunchWhat.Session(s, account), review, r.prompt)) }
+                null
+            }
+            is LaunchResult.Refused -> {
+                if (r.code in RESUME_STALE) refresh()
+                r.code to Texts.resumeFailure(r.code, r.text, picked = account != null)
+            }
+            is LaunchResult.Failed -> {
+                val code = r.failure.code
+                if (code == "no_session" || code == "nohost") refresh()
+                code to Texts.resumeUnreached(code)
             }
         }
     }
@@ -2195,6 +2284,9 @@ class AppModel(
 
         /** 启动器说不起、说明列表过时了的（顺手刷新）：模板变了、没了，不让启动了，改走别的 Team 了，账号没了，要挑账号了 */
         val LAUNCH_STALE = setOf("changed", "no_template", "denied", "other_hub", "no_account", "need_account", "swarm", "no_reviewer")
+
+        /** 同上，没续接成的 */
+        val RESUME_STALE = setOf("denied", "no_record", "other_hub", "no_account", "need_account", "dropped", "no_reviewer")
 
         /** sessions 排好的会话里第 i 个所在的那一块（iPhone 的 AppModel.sessionBlock）：同一次协作的几行（挨着的）；不在协作里的就是它自己 */
         fun sessionBlock(list: List<RemoteSession>, i: Int): IntRange {

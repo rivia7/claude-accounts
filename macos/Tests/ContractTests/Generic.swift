@@ -673,6 +673,9 @@ private func costSessionInvariants(_ p: String, _ x: CostSession, _ doc: StateDo
         (a.account.map { k in doc.account(AccountRef(tool: x.tool, key: k)).map { !$0.isAPI } ?? false } ?? true) && (a.account == nil || a.email != nil)
     })
     check("\(p) 内容简介最多 80 个字", (x.topic?.count ?? 0) <= 80, x.topic ?? "")
+    check("\(p) 评审自己的对话续接不了；续接用的账号是用过它的里面的一个", (x.reviewOf == nil || x.resume == nil)
+          && (x.resume?.account.map { key in x.accounts.contains { $0.account == key } } ?? true), "\(String(describing: x.resume))")
+    if let r = x.resume { resumeInvariants(p, x.tool, r, doc) }
     check("\(p) 评过几次的会话是认得的工具的，「评的是哪个」是另一种工具的会话、自己没有内容简介；两样不会都有",
           (x.reviewed == nil || x.tool.isKnown)
           && (x.reviewOf.map { o in o.tool.isKnown && reviewerTools(for: o.tool).contains(x.tool) && x.topic == nil } ?? true)
@@ -685,6 +688,13 @@ private func costSessionInvariants(_ p: String, _ x: CostSession, _ doc: StateDo
         } ?? true)
         check("\(p) 评审自己的对话评的那个会话在 reviews 里", x.reviewOf.map { o in reviews.contains { $0.id == o.id && $0.topic == o.topic } } ?? true)
     }
+}
+
+/// `cost_sessions[].resume`、`reviews[].resume`（PROTOCOL 2.2）：用哪个账号和为什么要先选一个正好有一样；账号是这种工具的账号表里的键；
+/// 原来的账号怎么叫只在要先选一个时说，认不出的不说
+private func resumeInvariants(_ p: String, _ tool: ToolID, _ r: SessionResume, _ doc: StateDoc) {
+    check("\(p) 续接：有账号的在账号表里，没有的说了为什么（认得的原因）", r.account.map { doc.account(AccountRef(tool: tool, key: $0)) != nil } ?? (r.why?.isKnown == true)
+          && (r.account == nil) == (r.why != nil) && (r.was == nil || (r.why != nil && r.why != .unknown)), "\(r)")
 }
 
 /// 能当这种工具的会话的评审的（`reviewer_tool`）：另外两种工具（同一种工具自己评自己不行）
@@ -717,6 +727,8 @@ func reviewsInvariants(_ n: String, _ raw: Any, _ doc: StateDoc) {
             }
         })
         check("\(p) at_epoch 是最后一次的", x.by.flatMap(\.rounds).map(\.atEpoch).max() == x.atEpoch)
+        if let r = x.resume { resumeInvariants(p, x.tool, r, doc) }
+        check("\(p) 续接：和用量里的同一个会话说的一样", doc.costSessions?.first { $0.id == x.id }.map { $0.resume == x.resume } ?? true, "\(String(describing: x.resume))")
     }
 }
 

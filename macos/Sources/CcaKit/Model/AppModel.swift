@@ -10,7 +10,7 @@ enum SidebarItem: Hashable, Sendable {
     /// 折合金额：所有账号（官方账号、第三方 API 账号）用掉的 token 按官方 API 的价格折成美元，放在一起比（cca 有折合金额时才有这一项）
     case costStats
     /// 会话与评审：这台 Mac 上每个会话在做什么、折合多少，按工具分组；切到「评审导图」是并行评审评过哪些会话、各自请过谁（折合金额下面那一页，
-    /// 同样是 cca 有折合金额时才有）。只是记录，接不进会话（不叫「最近的会话」：免得当成远程会话）
+    /// 同样是 cca 有折合金额时才有）。能在终端里续接以前的会话；正在运行的在「远程会话」里接入（不叫「最近的会话」：免得当成远程会话）
     case costSessions
     case routing
     /// 远程会话：可以接入的会话（这台 Mac 上的、配对过的机器上的）、配对、内嵌的终端（cca 有远程会话时才有这一项）
@@ -1672,6 +1672,28 @@ final class AppModel {
         }
         rememberDirectory(dir)
         runInTerminal(.session(prefix: prefix(a.tool), key: a.key, name: a.displayName, directory: dir, review: review && sessionReviewer(a.tool) != nil))
+    }
+
+    // MARK: 续接以前的会话（PROTOCOL 6）
+
+    /// cca 能续接以前的会话（`hello.resume`）
+    var resumeAvailable: Bool { hello?.resume == 1 }
+
+    /// 在终端里续接「会话与评审」里的一个会话（`cca resume`）：with 是换成的账号，不给是它原来的那个。原来的那个不写进命令：手里的状态可能旧了，
+    /// 由 cca 认（这时账号已经没了的，它在终端里问换哪个）。文件夹是会话原来的，cca 定，不记进最近用过的。review 同 openSession
+    func resumeSession(_ tool: ToolID, _ session: String, _ resume: SessionResume, with ref: AccountRef? = nil, review: Bool = false) {
+        guard resumeAvailable, !resume.running, let a = account(ref ?? AccountRef(tool: tool, key: resume.account ?? "")), a.can.cli else { return }
+        if phoneLoginRunning(a.ref) {
+            showToast("\(a.displayName) 正在 iOS 设备上登录，完成后再续接", .info)
+            return
+        }
+        runInTerminal(.resume(session, key: ref?.key, title: "用 \(a.displayName) 续接会话", review: review && sessionReviewer(tool) != nil))
+    }
+
+    /// 续接一个会话时能换成的账号：这种工具的，去掉它原来的那个（那是「续接」）和 Team 不再分配、还没定删除还是保留的（先在页顶的提示里定），
+    /// 照总览里的先后
+    func resumeAccounts(_ tool: ToolID, _ resume: SessionResume) -> [Account] {
+        accounts(tool).filter { $0.key != resume.account && $0.teamDropped == nil }
     }
 
     /// 选一个文件夹，在里面打开这个账号的终端会话（选了就记住）。
@@ -3934,8 +3956,8 @@ final class AppModel {
         }
     }
 
-    /// 账号在弹层里那一行后面的那一句：现在怎么样（未登录、额度用完到几点、在用……，和总览里的一样）
-    func swarmAccountNote(_ a: Account, now: Double) -> String {
+    /// 选账号时名字后面（下面）的那一句：现在怎么样（未登录、额度用完到几点、在用……，和总览里的一样）；「开协作」、协作的模板、「换个账号续接」用
+    func accountNote(_ a: Account, now: Double) -> String {
         Texts.mood(Employee.make(a, usage: usage(for: a), live: liveSlot(for: a.ref), now: now), appLabel: appLabel(a.tool), now: now, brief: true)
     }
 
@@ -4027,6 +4049,23 @@ final class AppModel {
     func setRemoteManage(_ peer: RemotePeer, _ on: Bool) {
         guard remoteManageOffered(peer), peer.manage != on, !on || remoteManageBlocked(peer) == nil else { return }
         runRemote(.remoteManage(peer: peer.id, on: on), failureTitle: on ? "允许「\(peer.name)」远程管理失败" : "关闭「\(peer.name)」的远程管理失败")
+    }
+
+    /// 这台配对的设备有没有「允许续接会话」这一项：只有手机（它的「会话与评审」里列着这台 Mac 上的会话）；旧版 cca 没有
+    func remoteResumeOffered(_ peer: RemotePeer) -> Bool { remoteAvailable && resumeAvailable && peer.web }
+
+    /// 这台手机现在为什么不能打开「允许续接会话」（同远程管理）；能开、已经开着时是 nil
+    func remoteResumeBlocked(_ peer: RemotePeer) -> String? {
+        if peer.resume { return nil }
+        if peer.incoming != .control { return "请先把「它接入这台 Mac 时」改为「查看和操作」" }
+        return nil
+    }
+
+    /// 这台手机能不能在手机上续接这台 Mac 上以前的会话（`cca remote allow <配对的 id> resume on|off`）。打开时 cca 先要同意
+    /// （`consent.remote_resume`，对话框里说的都是 cca 给的），同意了重跑；做完再查一次列表
+    func setRemoteResume(_ peer: RemotePeer, _ on: Bool) {
+        guard remoteResumeOffered(peer), peer.resume != on, !on || remoteResumeBlocked(peer) == nil else { return }
+        runRemote(.remoteResume(peer: peer.id, on: on), failureTitle: on ? "允许「\(peer.name)」续接会话失败" : "关闭「\(peer.name)」的续接会话失败")
     }
 
     /// 这台配对的设备能不能用这台 Mac 上的模板新建会话（`cca remote allow <配对的 id> launch on|off`）。打开时 cca 先要同意

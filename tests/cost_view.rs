@@ -2781,6 +2781,14 @@ fn sessions_index(t: &mut Ctx) {
     assert_eq!(order, ["claude:s1", "claude:s3", "codex:th-9", "codex:th-1", "claude:s2", "claude:s6"]);
     assert_eq!(doc["who"][claude(U2).as_str()].str(), "bob@example.com");
     assert_eq!(mode(&path), 0o600);
+    // 续接用的：用过几个账号的记下最后是谁在用；会话记录没有了的记下来（th-9 的那一份不叫这个名字，找不到能接着的）
+    let row = |id: &str| {
+        let found = doc["rows"].list().iter().find(|r| r["id"].str() == id);
+        found.unwrap_or_else(|| panic!("没有 {id}：{doc}")).clone()
+    };
+    assert_eq!(row("s1")["l"].str(), claude(U2), "先是 U1 的，换了账号续接以后是 U2 的");
+    assert!(row("s3").get("l").is_none() && row("s1").get("x").is_none(), "只有一个账号的不另外记；记录还在");
+    assert_eq!(row("th-9")["x"].as_bool(), Some(true));
     // 只在本机：经 Team 同步的 local.json 里没有会话 id、目录
     let local = fsx::read_text(fx.dev().cca.join("cost/local.json"));
     for secret in ["\"s1\"", "th-9", "/work/codex", deep] {
@@ -2818,8 +2826,12 @@ fn sessions_index(t: &mut Ctx) {
         [list![Value::Null, Value::Null, 1]],
         "认不出是谁的"
     );
+    let how = |account: Value, why: Value| obj! { "account" => account, "why" => why, "was" => Value::Null, "running" => false };
+    assert_eq!(s1["resume"], how(bob.into(), Value::Null), "续接用最后用它的那个，不是列在最前面的");
+    assert_eq!(s2["resume"], how(Value::Null, "unknown".into()), "认不出是谁的：要先选一个");
     let cx = loads(&run("codex", &["json", "100", "20", "time"]));
     assert_eq!(ids_of(&cx), ["th-9", "th-1"]);
+    assert!(cx["sessions"].list()[0]["resume"].is_null(), "会话记录没有了：续接不了");
     assert_eq!(cx["sessions"].list()[0]["cwd"].str(), "/work/codex");
     assert_eq!(ids_of(&loads(&run("claude", &["json", "100", "20", "time", bob]))), ["s1"], "只要用过 bob 的");
     let one = loads(&run("claude", &["json", "100", "1", "time"]));

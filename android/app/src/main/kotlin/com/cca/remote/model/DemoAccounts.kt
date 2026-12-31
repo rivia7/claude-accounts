@@ -35,6 +35,9 @@ object DemoAccounts {
     /** 第 n 个 Team 按配对算的编号（账号的 team_aliases 里的 id） */
     fun team(n: Int): String = "e%x".format(n).repeat(8)
 
+    /** 以前的第 n 个会话按配对算的编号（会话、评审导图里的「续接」） */
+    fun past(n: Int): String = "d%x".format(n).repeat(8)
+
     /**
      * 演示里的几台设备的编号（cca 给的设备 id 的摘要：16 个十六进制字符）。工作室的 Mac mini 是 studio-mac，MacBook Air 是 macbook-air；
      * lab-studio、office-imac 是同一个 Team 里没和这台手机配对的设备
@@ -56,6 +59,7 @@ object DemoAccounts {
             machine,
             now,
         )
+        val kept = tweaks.dropped[id(3)] == false // 「备用」选了保留
         val doc = linkedMapOf<String, Any?>("v" to 1, "machine" to machine, "accounts" to accounts, "at" to now - 180)
         val host = "team.example.com:18445"
         val entry = "entry.example.com:18445"
@@ -64,7 +68,8 @@ object DemoAccounts {
             val o = orphan(now, "studio-mac")
             doc["cost"] = mapOf(
                 "prices_date" to "2026-11-01", "updated" to roundAway(now - 240), "unattributed" to ((o["sum"] as? List<*>)?.lastOrNull() ?: 0),
-                "me" to STUDIO, "orphan" to o, "removed" to removed(now), "sessions" to sessions(pid, now), "sessions_by_usd" to sessionsByUSD(pid, now),
+                "me" to STUDIO, "orphan" to o, "removed" to removed(now), "sessions" to sessions(pid, now, kept),
+                "sessions_by_usd" to sessionsByUSD(pid, now, kept),
             )
             // Team 有一个入口：这台直接连着服务器，另一台经入口连
             doc["team"] = mapOf(
@@ -84,9 +89,12 @@ object DemoAccounts {
             doc["session_limits"] = tweaks.limitsDoc(pid)
             // 并行评审：旧版的 cca 只有 reviewer（Claude Code 的会话那一份），新版的三种工具的会话各一份（reviewers），启动时打开了的会话才评审（review_launch）
             doc["review_launch"] = 1
+            // 让这台手机续接它上面以前的会话（另一台的 cca 旧一些，还不能）
+            doc["resume_launch"] = 1
+            doc["resume"] = true
             doc["reviewer"] = tweaks.reviewerDoc(pid, "claude", accounts)
             doc["reviewers"] = HostReviewer.reviewed.associateWith { tweaks.reviewerDoc(pid, it, accounts) }
-            doc["reviews"] = reviews(now)
+            doc["reviews"] = reviews(now, kept)
             doc["browser_macs"] = macsDoc()
             // 能一键备份、一起开关自动同步（「共享与同步」页有「所有账号的浏览器」）；备份、同步分开（「全部备份」「全部同步」：这台是建 Team 的设备，账号都由它备份），
             // 能只同步一个账号（「更多」里的「立即同步」）
@@ -103,8 +111,8 @@ object DemoAccounts {
             doc["safeguard"] = safeguardDoc(now, tweaks.safeguardWarns(pid))
         } else {
             doc["cost"] = mapOf(
-                "prices_date" to "2026-11-01", "updated" to roundAway(now - 3600), "me" to AIR, "sessions" to sessions(pid, now),
-                "sessions_by_usd" to sessionsByUSD(pid, now),
+                "prices_date" to "2026-11-01", "updated" to roundAway(now - 3600), "me" to AIR, "sessions" to sessions(pid, now, kept),
+                "sessions_by_usd" to sessionsByUSD(pid, now, kept),
             )
             doc["team"] = mapOf(
                 "name" to "示例 Team", "role" to "member", "state" to "pending", "seq" to 11, "accounts" to 3, "device" to "macbook-air",
@@ -739,14 +747,14 @@ object DemoAccounts {
      * 一个认不出是哪个账号的也没有标题，最早的那个金额最多：按金额排在最前面；三个评审过，Codex 的一个是评审自己的对话），MacBook Air 上三个
      * （Antigravity 的一个，一个补上了一部分、一个都没有公开价格）
      */
-    private fun sessions(pid: String, now: Double): List<List<Any?>> {
+    private fun sessions(pid: String, now: Double, kept: Boolean): List<List<Any?>> {
         fun row(
             tool: String, account: Int?, dir: String?, first: Double, last: Double, cents: Int, requests: Int, tokens: List<Int>,
-            mark: Int = 0, gap: Int = 0, unpriced: Int = 0, models: List<List<Any?>>, topic: String? = null, review: Any? = null,
+            mark: Int = 0, gap: Int = 0, unpriced: Int = 0, models: List<List<Any?>>, topic: String? = null, review: Any? = null, again: Int? = null,
         ): List<Any?> =
             listOf(
                 tool, account?.let { id(it) }, dir, roundAway(now - first), roundAway(now - last), cents, requests, tokens, mark, gap, unpriced, models,
-                topic, review,
+                topic, review, again?.let { resumed(it, account, kept) },
             )
         fun model(name: String, cents: Int, requests: Int, unpriced: Int = 0, pricedAs: String? = null): List<Any?> =
             listOf(name, cents, requests, unpriced, pricedAs)
@@ -755,7 +763,7 @@ object DemoAccounts {
                 row(
                     "claude", 1, "~/srv/api", 2 * 3600 + 640.0, 90.0, 1243, 186, listOf(41230, 98211, 8_233_190, 412_003),
                     models = listOf(model("claude-opus-5-5", 1190, 160), model("claude-haiku-4-5", 53, 26)),
-                    topic = "给订单接口加幂等键", review = listOf(6, 2, "o"),
+                    topic = "给订单接口加幂等键", review = listOf(6, 2, "o"), again = 1,
                 ),
                 row(
                     "codex", 2, "~/srv/api", 2 * 3600 + 600.0, 95.0, 412, 58, listOf(96000, 21000, 1_140_000, 0),
@@ -763,18 +771,21 @@ object DemoAccounts {
                 ),
                 row(
                     "codex", 2, "~/notes", 25 * 60.0, 300.0, 186, 40, listOf(30000, 12000, 50000, 0), models = listOf(model("gpt-6-astra", 186, 40)),
-                    topic = "整理上周的会议记录",
+                    topic = "整理上周的会议记录", again = 2,
                 ),
                 row(
                     "claude", 3, "~/Projects/docs", 50 * 60.0, 1200.0, 320, 54, listOf(120_000, 45000, 2_400_000, 160_000), mark = 1,
                     models = listOf(model("claude-sonnet-5-6", 300, 50, pricedAs = "claude-sonnet-5-5"), model("claude-haiku-4-5", 20, 4)),
-                    topic = "把安装说明改成三步，配上截图", review = listOf(5, 1, "s"),
+                    topic = "把安装说明改成三步，配上截图", review = listOf(5, 1, "s"), again = 3,
                 ),
-                row("claude", null, null, 9 * 86400.0, 9 * 86400 - 300.0, 2, 3, listOf(3000, 300, 0, 0), models = listOf(model("claude-haiku-4-5", 2, 3))),
+                row(
+                    "claude", null, null, 9 * 86400.0, 9 * 86400 - 300.0, 2, 3, listOf(3000, 300, 0, 0), models = listOf(model("claude-haiku-4-5", 2, 3)),
+                    again = 4,
+                ),
                 row(
                     "claude", 1, "~/srv/migrate", 10 * 86400 + 5400.0, 10 * 86400.0, 4820, 412, listOf(120_400, 301_822, 30_210_988, 1_288_410),
                     models = listOf(model("claude-opus-5-5", 4710, 380), model("claude-haiku-4-5", 110, 32)),
-                    topic = "把用户表拆成两张，迁移数据", review = listOf(14, 5, "x"),
+                    topic = "把用户表拆成两张，迁移数据", review = listOf(14, 5, "x"), again = 5,
                 ),
             )
         }
@@ -794,27 +805,32 @@ object DemoAccounts {
         )
     }
 
+    /** 续接那一项（宿主的 Again::row）：[会话的编号, 用哪个账号]。认不出是哪个账号的只有前一样；「备用」是 Team 不再分配的，选了保留（kept）才接着用它 */
+    private fun resumed(n: Int, account: Int?, kept: Boolean): List<String> = listOfNotNull(past(n), account?.takeIf { it != 3 || kept }?.let { id(it) })
+
     /**
      * 工作室的 Mac mini 上评审过的会话（宿主的 reviews_doc：[账号编号, 名字, 内容简介, 目录, 最后评审的时间, [[工具, 账号编号, 名字, 模型,
-     * 思考强度, 快速模式, 评了几次, 几次有问题, [[时间, 结果, 确凿几条, 待核实几条]…]]…], 会话的工具（Claude Code 的不写）]）：最前面是那个 Codex 的会话
+     * 思考强度, 快速模式, 评了几次, 几次有问题, [[时间, 结果, 确凿几条, 待核实几条]…]]…], 会话的工具（Claude Code 的不写）, 续接]）：最前面是那个 Codex 的会话
      * （DemoReview：请的是 Claude 的「工作」，上一轮的 2 条正等着定交不交；刚开始评，会话用量里还没统计到它），后面三个是 Claude Code 的、和上面评审过的
      * 三个会话对得上；中间那个先请的是已经不在列表里的 Antigravity 账号，后来换成了「个人」
      */
-    private fun reviews(now: Double): List<List<Any?>> {
+    private fun reviews(now: Double, kept: Boolean): List<List<Any?>> {
         fun round(ago: Double, r: String, confirmed: Int = 0, suspects: Int = 0): List<Any?> = listOf(roundAway(now - ago), r, confirmed, suspects)
         fun codex(count: Int, found: Int, rounds: List<List<Any?>>): List<Any?> =
             listOf("codex", id(2), null, "gpt-6.3-astra", "xhigh", 1, count, found, rounds)
+        fun again(n: Int, account: Int): List<Any?> = resumed(n, account, kept)
         return listOf(
             listOf(
                 id(2), null, "账单导出改成按月分文件", "~/srv/billing", roundAway(now - 60),
                 listOf(listOf("claude", id(1), null, "opus", "high", 0, 3, 2, listOf(round(2400.0, "o"), round(1300.0, "f", 1), round(60.0, "f", 2)))),
-                "codex",
+                "codex", again(9, 2),
             ),
             listOf(
                 id(1), null, "给订单接口加幂等键", "~/srv/api", roundAway(now - 95),
                 listOf(
                     codex(6, 2, listOf(round(7800.0, "o"), round(6100.0, "f", 2, 1), round(4300.0, "f", 1), round(2700.0, "s", 0, 1), round(1300.0, "o"), round(95.0, "o"))),
                 ),
+                null, again(1, 1),
             ),
             listOf(
                 id(3), null, "把安装说明改成三步，配上截图", "~/Projects/docs", roundAway(now - 1240),
@@ -822,6 +838,7 @@ object DemoAccounts {
                     listOf("agy", null, "旧的 Gemini", "gemini-4-carbon", "high", 0, 2, 1, listOf(round(2900.0, "o"), round(2500.0, "f", 1))),
                     codex(3, 0, listOf(round(2100.0, "o"), round(1700.0, "o"), round(1240.0, "s", 0, 2))),
                 ),
+                null, again(3, 3),
             ),
             listOf(
                 id(1), null, "把用户表拆成两张，迁移数据", "~/srv/migrate", roundAway(now - 10 * 86400 - 120),
@@ -833,6 +850,7 @@ object DemoAccounts {
                         },
                     ),
                 ),
+                null, again(5, 1),
             ),
         )
     }
@@ -841,8 +859,8 @@ object DemoAccounts {
      * 同上，按金额挑的（宿主的 sessions_by_usd：近 14 天的会话里每种工具金额最多的 20 个）：演示的都不到 20 个，是同样那几个，金额多的在前
      * （一样多的最后使用的在前）
      */
-    private fun sessionsByUSD(pid: String, now: Double): List<List<Any?>> =
-        sessions(pid, now).sortedWith(
+    private fun sessionsByUSD(pid: String, now: Double, kept: Boolean): List<List<Any?>> =
+        sessions(pid, now, kept).sortedWith(
             compareByDescending<List<Any?>> { (it[5] as Number).toLong() }.thenByDescending { (it[4] as Number).toDouble() },
         )
 

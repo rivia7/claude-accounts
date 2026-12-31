@@ -654,7 +654,7 @@ if let st = v["status"] as? [String: Any] {
                            rounds: [HostReviewRound(atEpoch: now - 900, result: .ok),
                                     HostReviewRound(atEpoch: now - 60, result: .found, confirmed: 2, suspects: 1)]),
             HostReviewTalk(tool: "agy", account: nil, name: "旧账号", count: 1, found: 1, rounds: [HostReviewRound(atEpoch: now - 3000, result: .failed)]),
-        ], index: 0),
+        ], index: 0, resume: HostResume(id: String(repeating: "7", count: 16))),
         HostReview(account: nil, name: "以前的", topic: nil, dir: nil, atEpoch: now - 7000,
                    by: [HostReviewTalk(tool: "codex", account: nil, model: "m", effort: "high", count: 1, found: 0, rounds: [])], index: 1),
     ]
@@ -755,6 +755,9 @@ if let st = v["status"] as? [String: Any] {
     let probs = s?.problems ?? []
     check(s?.inlineOn == true && s?.lanOn == false && s?.reviewPerSession == true,
           "那台电脑的普通屏幕、局域网直连开关，并行评审启动时才打开：\(String(describing: s?.inlineOn)) \(String(describing: s?.lanOn)) \(String(describing: s?.reviewPerSession))")
+    let old = HostStatus(json: ["v": 1], age: 0, received: now)
+    check(s?.resumeLaunch == true && s?.canResume == true && old?.resumeLaunch == false && old?.canResume == false,
+          "那台电脑能让手机续接会话、让这台手机续接；旧版的宿主不给")
     check(s?.ccaVersion == wm["cca"] as? String && s?.update == wm["update"] as? String && s?.remoteOn == true && s?.allow == "view"
           && probs.map(\.code) == ["table_invalid", "settings_problems", "usage_consent", "core_down", "update_token"]
           && probs.map(\.tool) == ["claude", "codex", "codex", nil, nil] && probs.first?.items == [] && probs.dropFirst().first?.items == wm["items"] as? [String],
@@ -798,11 +801,12 @@ if let st = v["status"] as? [String: Any] {
                     cents: 1243, requests: 186, tokens: CostTokens(input: 41230, output: 98211, cacheRead: 8233190, cacheWrite: 412003), mark: 1,
                     gapCents: 41, unpricedRequests: 2,
                     models: [HostSessionModel(name: "claude-sonnet-5-6", cents: 900, requests: 20, pricedAs: "claude-sonnet-5-5")],
-                    topic: "改登录", reviewed: SessionReviewed(count: 9, found: 2, last: .found), index: 0),
+                    topic: "改登录", reviewed: SessionReviewed(count: 9, found: 2, last: .found),
+                    resume: HostResume(id: String(repeating: "5", count: 16), account: String(repeating: "a", count: 16)), index: 0),
         HostSession(tool: "codex", account: nil, dir: nil, firstEpoch: now - 90000, lastEpoch: now - 86400, cents: 185, requests: 40,
                     tokens: CostTokens(input: 30000, output: 12000, cacheRead: 50000, cacheWrite: 0), reviewOf: "改登录", index: 1),
         HostSession(tool: "agy", account: nil, dir: nil, firstEpoch: now - 100, lastEpoch: now - 100, cents: 0, requests: 2, tokens: nil, mark: 2,
-                    index: 5),
+                    resume: HostResume(id: String(repeating: "6", count: 16)), index: 5),
         HostSession(tool: "claude", account: nil, dir: "~/y", firstEpoch: now - 300, lastEpoch: now - 200, cents: 7, requests: 1,
                     tokens: CostTokens(input: 0, output: 0, cacheRead: 0, cacheWrite: 0), index: 6),
     ]
@@ -810,6 +814,9 @@ if let st = v["status"] as? [String: Any] {
     check(gotSessions == wantSessions && s?.cost?.sessionsLeftOut == false
           && gotSessions.map(\.estimated) == [true, false, false, false] && gotSessions.map(\.allUnpriced) == [false, false, true, false],
           "会话用量：\(gotSessions)")
+    check(HostResume(json: [String(repeating: "5", count: 16)] as [Any]) == HostResume(id: String(repeating: "5", count: 16))
+          && HostResume(json: ["5555", String(repeating: "a", count: 16)]) == nil && HostResume(json: [] as [Any]) == nil && HostResume(json: "x") == nil,
+          "怎么续接一个会话：没说账号的是要先选一个，编号不像的、不是数组的不能续接")
     // 会话里的一个模型：没写名字的（""）照样要，请求都没算钱的是 allUnpriced；名字不是字符串、不到四样的不要
     let unpricedModel = HostSessionModel(json: ["", 0, 2, 2, NSNull()] as [Any])
     check(unpricedModel == HostSessionModel(name: "", cents: 0, requests: 2, unpricedRequests: 2) && unpricedModel?.allUnpriced == true
@@ -972,6 +979,9 @@ if let ln = v["launch"] as? [String: Any] {
         out["launch_frame"] = LaunchAsk.frame(id: id, digest: h, cols: c, rows: r, line: a["l"] as? String, account: a["a"] as? String)?.hex ?? ""
         out["launch_frame_plain"] = LaunchAsk.frame(id: id, digest: h, cols: c, rows: r)?.hex ?? ""
         out["launch_frame_review"] = LaunchAsk.frame(id: id, digest: h, cols: c, rows: r, account: a["a"] as? String, review: true)?.hex ?? ""
+        let old = a["s"] as? String ?? ""
+        out["resume_frame"] = LaunchAsk.frame(session: old, cols: c, rows: r, account: a["a"] as? String, review: true)?.hex ?? ""
+        out["resume_frame_plain"] = LaunchAsk.frame(session: old, cols: c, rows: r)?.hex ?? ""
         for bad in ln["bad_lines"] as? [String] ?? [] {
             check(LaunchAsk.frame(id: id, digest: h, cols: c, rows: r, line: bad) == nil, "开场白不能发：\(bad.debugDescription.prefix(40))")
         }
@@ -1011,6 +1021,17 @@ check(LaunchAsk.payload(id: "0123abcd", digest: "0123456789abcdef", cols: 80, ro
 check(["89ABCDEF01234567", "89abcdef0123456", "89abcdef012345678", "", "zzzzzzzzzzzzzzzz"].allSatisfy {
     LaunchAsk.payload(id: "0123abcd", digest: "0123456789abcdef", cols: 80, rows: 24, account: $0) == nil
 }, "LAUNCH：账号的编号不是 16 个小写的十六进制字符不发")
+check(LaunchAsk.payload(session: "89abcdef01234567", cols: 80, rows: 24).map { String(decoding: $0, as: UTF8.self) }
+        == #"{"v":1,"s":"89abcdef01234567","c":80,"r":24}"#
+      && LaunchAsk.payload(session: "89abcdef01234567", cols: 80, rows: 24, account: "0123456789abcdef", review: true,
+                           grant: "risk_conflict:claude:a1b2c3d4").map { String(decoding: $0, as: UTF8.self) }
+        == #"{"v":1,"s":"89abcdef01234567","c":80,"r":24,"a":"0123456789abcdef","rv":true,"g":"risk_conflict:claude:a1b2c3d4"}"#,
+      "LAUNCH 续接以前的会话：s 换下 t、h，后面几样的先后一样")
+check(LaunchAsk.payload(session: "0123abcd", cols: 80, rows: 24) == nil && LaunchAsk.payload(session: "89ABCDEF01234567", cols: 80, rows: 24) == nil
+      && LaunchAsk.payload(session: "89abcdef01234567", cols: 19, rows: 24) == nil
+      && LaunchAsk.payload(session: "89abcdef01234567", cols: 80, rows: 24, account: "0123abcd") == nil
+      && LaunchAsk.payload(session: "89abcdef01234567", cols: 80, rows: 24, grant: "x") == nil,
+      "LAUNCH 续接以前的会话：编号、大小、账号、授权不像样的不发")
 check(LaunchAsk.lineOK(String(repeating: "字", count: 500)) && !LaunchAsk.lineOK(String(repeating: "字", count: 501)) && !LaunchAsk.lineOK("")
       && !LaunchAsk.lineOK(" \u{3000}") && !LaunchAsk.lineOK("a\u{7f}") && !LaunchAsk.lineOK("a\u{85}b") && LaunchAsk.lineOK("a\u{2028}b"),
       "开场白：500 个字以内、不是空白、没有控制字符")
@@ -1037,6 +1058,9 @@ if let ln = v["launch"] as? [String: Any] {
     check(manageOnly && m?.templates.isEmpty == true && m?.accounts?.isEmpty == true, "只让远程管理的说明：不能起会话、能管理")
     let both = launchOpen(keys, pid: pid, sid: sid, ln["both_blob"])
     check(both?.canLaunch == true && both?.canManage == true && both?.templates.count == 1, "两样都让的说明")
+    let rs = launchOpen(keys, pid: pid, sid: sid, ln["resume_blob"])
+    check(rs?.canResume == true && rs?.canLaunch == false && rs?.canManage == false && rs?.reviews == nil
+          && full?.canResume == false && m?.canResume == false, "只让续接会话的说明：不能起会话、不能管理；没说的不能续接")
 }
 let macc = "0011223344556677", macc2 = "8899aabbccddeeff"
 func mp(_ op: ManageOp) -> String? { op.payload.map { String(decoding: $0, as: UTF8.self) } }

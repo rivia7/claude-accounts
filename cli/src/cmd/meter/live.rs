@@ -10,6 +10,7 @@
 //!                  "c0": 那时最后一条 cost-state（没有是 null）}},
 //!  "k": 挤出去的会话花的, "kick": 上次（或者排着的那次）叫手机那边更新的时间,
 //!  "hs": 这次运行在哪个远程会话里（会话的编号；不在会话宿主里的没有）,
+//!  "now": 现在开着的是哪个会话（s 里的一个键；4.2.5 及以前没有这一项：`current` 当最后加进来的那个）,
 //!  "q": true（agy 的 `--quiet`、读不了会话库：只记会话，不说金额，agy.rs）, "f": {…}（Codex、agy 读到哪了，codex.rs、agy.rs）}
 //! ```
 //! 本次 = k + 各会话（l − b）之和：续接的会话一打开就带着以前的合计（实测 2.1.332），所以从这一次第一次看到的算起；一次运行里
@@ -53,6 +54,15 @@ pub fn save(dir: &str, pid: i64, doc: &Dict) -> R<()> {
     save_json(&path_of(dir, pid), &V::Dict(doc.clone()), Some(0o600), false)
 }
 
+/// 这次运行现在开着的会话（会话 id）；还没有会话是 None。续接以前看它开没开着（cmd/past.rs）
+pub fn current(j: &Dict) -> Option<String> {
+    let s = j.dict("s")?;
+    match j.str("now").filter(|n| s.has(n)) {
+        Some(n) => Some(n.to_string()),
+        None => s.keys().last().map(|k| k.to_string()),
+    }
+}
+
 /// 本次合计（load 核对过的一份）
 pub fn usd_of(j: &Dict) -> f64 {
     j.get("usd").and_then(|u| u.as_num()).unwrap_or(0.0)
@@ -90,12 +100,13 @@ pub fn run_since(dir: &str, id: &str, pid: i64) -> Option<f64> {
 
 /// 这一次看到的会话 id 和合计并进记着的那一份（old：没有、对不上的是 None）：这个会话 id 第一次见时记下 first()（它没给 b 时 b 是
 /// 这时的合计），之后只更新最近的（l；比上次的还小时把已经花的并进 k，从这里重新算起）。返回新的一份和要不要写：第一次见到这个
-/// 会话 id、重新算起、挤掉了最早的会话、本次的分数变了才写（每次回复都刷新一次状态栏，金额没变的那几次不碰文件：Mac App 照文件
-/// 变了才重读）。下一次从写下的那一份接着算：重新算起这些金额没变的也得写，不然下一次拿着旧的 l 又重新算一遍，本次就停在那里了
+/// 会话 id、换回了以前的会话、重新算起、挤掉了最早的会话、本次的分数变了才写（每次回复都刷新一次状态栏，金额没变的那几次不碰文件：
+/// Mac App 照文件变了才重读）。下一次从写下的那一份接着算：重新算起这些金额没变的也得写，不然下一次拿着旧的 l 又重新算一遍，本次就停在
+/// 那里了
 pub fn fold(old: Option<&Dict>, id: &str, pid: i64, sid: &str, total: f64, first: impl FnOnce() -> Dict) -> (Dict, bool) {
     let s = old.and_then(|o| o.dict("s")).map(|s| s.copy()).unwrap_or_default();
     let mut k = old.and_then(|o| num(o, "k")).unwrap_or(0.0).max(0.0);
-    let mut changed = !s.has(sid);
+    let mut changed = !s.has(sid) || old.and_then(current).as_deref() != Some(sid);
     let e = match s.dict(sid) {
         Some(e) => e.copy(),
         None => {
@@ -122,14 +133,16 @@ pub fn fold(old: Option<&Dict>, id: &str, pid: i64, sid: &str, total: f64, first
     }
     let usd = total_of(&s, k);
     let write = changed || old.is_none_or(|o| cents(usd_of(o)) != cents(usd));
-    (doc_of(old, id, pid, usd, s, k), write)
+    let doc = doc_of(old, id, pid, usd, s, k);
+    doc.set("now", sid);
+    (doc, write)
 }
 
-/// 一次运行的那一份：格式、工具、账号目录名、进程号、本次合计、各会话、挤出去的；叫手机的时间（kick）、在哪个远程会话里（hs）
-/// 照旧的那一份接着
+/// 一次运行的那一份：格式、工具、账号目录名、进程号、本次合计、各会话、挤出去的；叫手机的时间（kick）、在哪个远程会话里（hs）、现在开着的
+/// 会话（now：换了的由调用方另写）照旧的那一份接着
 pub fn doc_of(old: Option<&Dict>, id: &str, pid: i64, usd: f64, s: Dict, k: f64) -> Dict {
     let doc = dict! { "v" => 1, "tool" => crate::core::tool::t().name, "id" => id, "pid" => pid, "usd" => usd, "s" => s, "k" => round6(k) };
-    for key in ["kick", "hs"] {
+    for key in ["kick", "hs", "now"] {
         if let Some(v) = old.and_then(|o| o.get(key)) {
             doc.set(key, v);
         }
@@ -245,6 +258,20 @@ mod tests {
             assert!((a - b).abs() < 1e-9, "{got:?}");
         }
         assert!((num(disk.as_ref().unwrap(), "k").unwrap() - 0.4).abs() < 1e-9);
+    }
+
+    /// 现在开着的是哪个会话：/clear 换了新的、/resume 换回以前的都跟着变（换回来金额没变也写下）；旧版写的没有 now，当最后加进来的那个
+    #[test]
+    fn the_session_open_now() {
+        let mut disk = None;
+        for (sid, wrote) in [("s1", true), ("s1", false), ("s2", true), ("s1", true), ("s1", false)] {
+            assert_eq!(step(&mut disk, sid, 1.0).1, wrote, "{sid}");
+            assert_eq!(disk.as_ref().and_then(current).as_deref(), Some(sid));
+        }
+        let old = disk.unwrap();
+        old.pop("now");
+        assert_eq!(current(&old).as_deref(), Some("s2"));
+        assert_eq!(current(&dict! { "s" => Dict::new(), "now" => "gone" }), None);
     }
 
     #[test]

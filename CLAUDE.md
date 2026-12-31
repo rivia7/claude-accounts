@@ -83,10 +83,10 @@
   - `notify.md` — Codex、agy 的「做完了 / 在等你」，在这台 Mac 上弹的：`_remote-hook`、`_agy-statusline`、`run_account` 的 `LAUNCH_ARGS`
   - `cost*.md` — 折合金额、状态栏里的本次金额：`cmd_cost`、`cost_hook`、`cost_line`、`_session-start`、`_claude-status`、`py agy-session-end`、`py session-end-line`
   - `login*.md` — 登录密码自动填、在 iPhone 上登录：`cmd_login_page`、`team_password`、`ios_*`、`team_ios`
-  - `rename-paste.md`（别名、贴图片）、`screen-lan.md`（普通屏幕、局域网直连）、`end-session.md`（结束会话）、`share*.md`（会话共享：`remote_share`）— `cmd_remote` 的 `rename)`、`inline)`、`lan)`、`end)`，`ACC_INLINE`
+  - `rename-paste.md`（别名、贴图片）、`screen-lan.md`（普通屏幕、局域网直连）、`end-session.md`（结束会话）、`resume.md`（续接：`cmd_resume`、`remote_allow_resume`）、`share*.md`（会话共享：`remote_share`）— `cmd_remote` 的 `rename)`、`inline)`、`lan)`、`end)`，`ACC_INLINE`
   - `fingerprint.md` — 模型检测（查「降智」）：`cmd_fingerprint`、`fp_data`、`fp_one`
   - `overview.md` — 总览里上次模型检测的结论：`cmd_list`、`menu` 的 `py rows`
-  - `swarm.md` — 多账号协作（领队的 MCP 服务、队员、`swarm` / `turn`、模板的协作）：`cmd_swarm`、`run_account` 的 `SWARM_ID`
+  - `swarm.md` — 多账号协作（领队、队员、模板的协作）：`cmd_swarm`、`run_account` 的 `SWARM_ID`
   - `session-limits.md` — 会话限制：`cmd_session_limits`
   - `risk.md`、`cemetery.md`、`safeguard.md` — 账号风控与封号防连坐：`cmd_risk`、`risk_preflight`、`_risk-sync`
   - `review*.md` — 并行评审、mod、三种工具互评：`cmd_reviewer`、`review_*`、`cca_args`
@@ -98,14 +98,14 @@
 - `rust.md` — 辅助程序：cca 怎么找到它、编和测、规矩、依赖
 - `gui-contract.md` — 给 App 的接口：`_gui hello|state|live`、事件、`consent`、提问会话和题号、`CCA_RO`
 - `onboarding.md` — 配置向导（`cca _onboard`）、路由器和账号表的表单
-- `accounts.md` — 账号表的值、`base_order`、三种工具的差异（`Tool`、`cxa` / `aga`、CODEX_HOME、Codex 的 app-server）
+- `accounts.md` — 账号表的值、`base_order`、三种工具的差异（`Tool`、`cxa` / `aga`、CODEX_HOME、Codex 的 app-server）、`cca resume`
 - `parity.md` — 三种工具的功能对照：差在哪、还没补的、做不了的
 - `isolation.md` — 设备标识、共享的历史 / 记忆 / 配置、`child_env`、共享设置（`cca settings`）、隔离检查、打开前比对
 - `browser.md` — 账号浏览器：安装引导、套餐和在线付款、配置的同步、备份、导出导入
 - `secrets.md` — 钥匙串和密钥文件、第三方 API 的 key、备查的 key
 - `usage.md` — 查用量、额度和它的同步、周结算提醒、重置额度、登录失效、套餐档位、命令行会话登记
 - `cost.md` — 折合金额：统计和同步、状态栏的本次金额、会话用量、实际模型
-- `fingerprint.md` — 模型检测（查「降智」）：lm-detector 的打分、交互会话里出题、结论
+- `fingerprint.md` — 模型检测：lm-detector 的打分、交互会话里出题、结论
 - `risk.md` — 账号风控、SafeGuard、同工具关联图谱、启动前 6 级拦截与 30 天封号墓碑防连坐
 - `presence.md` — 设备统计、共享记下的 API key
 - `team.md` — Team：命令、邀请、节点、服务器和部署、本机的状态、迁移、登录密码、阶段表

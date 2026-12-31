@@ -4,6 +4,7 @@ package com.cca.remote.model
 
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.HostCemetery
+import com.cca.remote.kit.HostResume
 import com.cca.remote.kit.LaunchAccount
 import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.LaunchRiskPrompt
@@ -47,12 +48,23 @@ data class CemeteryMark(val pid: String, val account: String, val item: HostCeme
 /** 标成了什么（空的是清掉标记），电脑标好了没有（done：标好的时候，null 是还排着队、正在请） */
 data class CemeteryMarked(val value: String, val done: Double? = null)
 
-/** 远程启动命中启动前风控拦截（LAUNCHED 的 risk_confirm）：在手机上弹出风险说明与放行方式，确认后带 grant 重新请求启动 */
+/**
+ * 「会话与评审」里以前的一个会话，要续接它（用量的一行、评审导图的一张卡片；iPhone 的 PastSession）。topic、dir：内容简介、在哪个目录，刚打开的
+ * 终端上先写着，接上以后照电脑说的
+ */
+data class PastSession(val peer: Peer, val tool: String, val resume: HostResume, val topic: String?, val dir: String?)
+
+/** 请电脑的启动器做的：照模板起一个新的，或者续接以前的一个（account：换成的账号，null 是它原来的）；iPhone 的 LaunchRiskAsk.What */
+sealed interface LaunchWhat {
+    data class Template(val template: LaunchTemplate, val account: LaunchAccount?, val line: String?) : LaunchWhat
+
+    data class Session(val past: PastSession, val account: AccountStatus?) : LaunchWhat
+}
+
+/** 远程启动、续接会话命中启动前风控拦截（LAUNCHED 的 risk_confirm）：在手机上弹出风险说明与放行方式，确认后带 grant 再请一次 */
 data class LaunchRiskAsk(
     val peer: Peer,
-    val template: LaunchTemplate,
-    val account: LaunchAccount?,
-    val line: String?,
+    val what: LaunchWhat,
     /** 打开了并行评审（确认以后照样带上） */
     val review: Boolean,
     val prompt: LaunchRiskPrompt,

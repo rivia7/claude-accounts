@@ -1047,6 +1047,10 @@ public struct HostStatus: Sendable, Equatable {
     /// 三种工具的会话各请谁评审（宿主的 reviewers，新版的 cca 才有；照 claude、codex、agy 的先后）：远程管理的菜单里一种工具一块，MANAGE 的 reviewer
     /// 带上是哪种工具的会话（`t`）。旧版的宿主不给是空的：只有 reviewer（Claude Code 的会话的），菜单照旧
     public let reviewers: [HostToolReviewer]
+    /// 那台电脑上的 cca 能让手机续接以前的会话（宿主的 resume_launch）；旧版的宿主不给是 false：手机上什么都不说
+    public let resumeLaunch: Bool
+    /// 那台电脑让这台手机续接（宿主的 resume：那边的「允许续接会话」）：会话、评审导图里带着 HostResume
+    public let canResume: Bool
     /// 选好的只管由谁评审，启动时打开了并行评审的会话才评审（宿主的 review_launch，cca 4.1.28 起：LaunchAsk 的 review）；旧版的宿主不给是
     /// false：选了以后，新启动的会话都评审。App 里的说法照它分
     public let reviewPerSession: Bool
@@ -1113,6 +1117,8 @@ public struct HostStatus: Sendable, Equatable {
         reviewer = HostReviewer(json: j["reviewer"])
         reviewerKnobs = reviewer?.accountID == nil ? nil : HostReviewerKnobs(json: j["reviewer"])
         reviewers = HostToolReviewer.list(json: j["reviewers"])
+        resumeLaunch = (jsonInt(j["resume_launch"]) ?? 0) > 0
+        canResume = jsonBool(j["resume"]) == true
         reviewPerSession = (jsonInt(j["review_launch"]) ?? 0) > 0
         reviews = HostReview.list(json: j["reviews"])
         reviewsLeftOut = jsonBool(j["reviews"]) == false

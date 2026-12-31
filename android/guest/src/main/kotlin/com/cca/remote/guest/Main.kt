@@ -27,6 +27,7 @@ import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostMacs
 import com.cca.remote.kit.HostRelay
+import com.cca.remote.kit.HostResume
 import com.cca.remote.kit.HostReview
 import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostReviewerKnobs
@@ -175,7 +176,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
                 x.tool, x.account, x.dir, x.firstEpoch, x.lastEpoch, x.cents, x.requests,
                 x.tokens?.let { listOf(it.input, it.output, it.cacheRead, it.cacheWrite) }, x.mark, x.gapCents, x.unpricedRequests,
                 x.models.map { listOf(it.name, it.cents, it.requests, it.unpricedRequests, it.pricedAs) },
-                x.topic, x.reviewed?.let { listOf(it.count, it.found, it.last.raw) }, x.reviewOf,
+                x.topic, x.reviewed?.let { listOf(it.count, it.found, it.last.raw) }, x.reviewOf, resumeJSON(x.resume),
             )
         }
     val cost = s.cost?.let { c ->
@@ -211,7 +212,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         "allow" to s.allow, "problems" to problems, "update" to s.update, "android" to s.androidApp, "manage" to s.manage,
         "cost_line" to s.costLine, "cost_review" to reviewJSON(s.costReview), "fp_threshold" to thresholdJSON(s.fpThreshold),
         "session_limits" to limitsJSON(s.sessionLimits), "reviewer" to reviewerJSON(s.reviewer), "reviewer_knobs" to knobsJSON(s.reviewerKnobs),
-        "reviewers" to reviewersJSON(s.reviewers), "review_launch" to s.reviewPerSession,
+        "reviewers" to reviewersJSON(s.reviewers), "review_launch" to s.reviewPerSession, "resume_launch" to s.resumeLaunch, "resume" to s.canResume,
         "reviews" to s.reviews.map(::reviewedJSON), "reviews_left_out" to s.reviewsLeftOut, "browser_macs" to macsJSON(s.macs),
         "browser_all" to s.browserAll, "browser_now" to s.browserNow, "browser_now_one" to s.browserNowOne,
         "relay" to s.relays.map(::relayJSON), "swarm" to s.swarm,
@@ -219,6 +220,9 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         "cemetery" to hostCemeteryJSON(s.cemetery), "safeguard" to hostSafeguardJSON(s.safeguard), "act" to actualJSON(s.actualModels),
     )
 }
+
+/** 怎么续接一个会话：[会话的编号, 用哪个账号（要先选一个的是 null）]，不能续接是 null */
+fun resumeJSON(r: HostResume?): Any? = r?.let { listOf(it.id, it.account) }
 
 /**
  * 实际模型（一个账号的，或者整机里无法识别账号的那一份）：解开、清理以后的样子（rows 是 [结论, 来源, 选的模型, 实际模型, 几次, 头一次, 最近一次]，
@@ -413,7 +417,7 @@ fun knobsJSON(k: HostReviewerKnobs?): Any? {
 }
 
 /**
- * 评过的一个会话：解开、清理以后的样子（[账号编号, 名字, 内容简介, 目录, 时间, [评审…], 会话的工具]；评审是 [工具, 账号编号, 名字, 模型, 思考强度,
+ * 评过的一个会话：解开、清理以后的样子（[账号编号, 名字, 内容简介, 目录, 时间, [评审…], 会话的工具, 怎么续接]；评审是 [工具, 账号编号, 名字, 模型, 思考强度,
  * 快速模式, 几次, 几次有问题, [[时间, 结果, 确凿, 待核实]…]]）
  */
 fun reviewedJSON(r: HostReview): List<Any?> =
@@ -425,7 +429,7 @@ fun reviewedJSON(r: HostReview): List<Any?> =
                 t.rounds.map { listOf(it.atEpoch, it.result.raw, it.confirmed, it.suspects) },
             )
         },
-        r.tool,
+        r.tool, resumeJSON(r.resume),
     )
 
 /** 并行评审等着定交不交的意见（REVIEW 帧、会话的说明里的 review）：解开、清理以后的样子（没有是 null） */
@@ -461,7 +465,7 @@ fun launcherJSON(l: HostLauncher): Map<String, Any?> {
     val accounts = l.info.accounts?.map { a -> mapOf("i" to a.id, "k" to a.tool, "n" to a.name, "aid" to a.aid) }
     return mapOf(
         "sid" to l.sid, "online" to l.online, "busy" to l.busy, "machine" to l.info.machine, "more" to l.info.more, "t" to t, "accounts" to accounts,
-        "rv" to l.info.reviews, "launch" to l.info.canLaunch, "m" to l.info.canManage,
+        "rv" to l.info.reviews, "launch" to l.info.canLaunch, "m" to l.info.canManage, "rs" to l.info.canResume,
     )
 }
 
@@ -819,7 +823,7 @@ fun main(argv: Array<String>) {
                 }
             }
         }
-        "launch" -> {
+        "launch", "resume" -> {
             if (args.size < 3) {
                 put("fail no_peer")
                 finish(1)
@@ -830,12 +834,19 @@ fun main(argv: Array<String>) {
                 put("fail no_launcher")
                 finish(1)
             }
-            val t = l.info.templates.firstOrNull { it.id == args[2] } ?: run {
-                put("fail no_template")
-                finish(1)
-            }
             val review = "--review" in args
-            when (val r = client.launch(peer, l.sid, t, cols, rows, optAfter(args, "--line"), optAfter(args, "--account"), review, optAfter(args, "--grant"))) {
+            val account = optAfter(args, "--account")
+            val grant = optAfter(args, "--grant")
+            val got = if (args[0] == "resume") {
+                client.resume(peer, l.sid, args[2], cols, rows, account, review, grant)
+            } else {
+                val t = l.info.templates.firstOrNull { it.id == args[2] } ?: run {
+                    put("fail no_template")
+                    finish(1)
+                }
+                client.launch(peer, l.sid, t, cols, rows, optAfter(args, "--line"), account, review, grant)
+            }
+            when (val r = got) {
                 is LaunchResult.Launched -> {
                     put("launched ${r.sid}")
                     finish(0)

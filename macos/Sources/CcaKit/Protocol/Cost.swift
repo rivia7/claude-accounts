@@ -999,11 +999,13 @@ struct CostSession: Decodable, Sendable, Equatable, Identifiable {
     var reviewed: CostSessionReviewed?
     /// 这是评审自己的对话：评的是哪个会话（这时 topic 是 nil）
     var reviewOf: CostSessionReviewOf?
+    /// 续接它时用哪个账号；续接不了的（记录没了、评审自己的对话）是 nil，旧版 cca 没有这一项
+    var resume: SessionResume?
 
     var id: String { tool.rawValue + ":" + sessionID }
 
     enum CodingKeys: String, CodingKey {
-        case tool, id, cwd, usd, requests, tokens, accounts, models, topic, reviewed
+        case tool, id, cwd, usd, requests, tokens, accounts, models, topic, reviewed, resume
         case reviewOf = "review_of"
         case firstEpoch = "first_epoch"
         case lastEpoch = "last_epoch"
@@ -1035,12 +1037,47 @@ struct CostSession: Decodable, Sendable, Equatable, Identifiable {
         hasTopic = c.contains(.topic)
         reviewed = c.lossy(CostSessionReviewed.self, .reviewed)
         reviewOf = c.lossy(CostSessionReviewOf.self, .reviewOf)
+        resume = c.lossy(SessionResume.self, .resume)
     }
 
     /// 都是没有公开价格的请求（没算钱）
     var allUnpriced: Bool { usd == 0 && requests > 0 && unpricedRequests >= requests }
     /// 有按同系列的标价估算的新模型（金额前面加「≈」）
     var estimated: Bool { models.contains { $0.pricedAs != nil && !$0.allUnpriced } }
+}
+
+/// 续接一个会话时为什么要先选一个账号（`resume.why`）
+struct ResumeWhy: KnownValues {
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    /// 原来的账号不在账号列表里了
+    static let gone = ResumeWhy(rawValue: "gone")
+    /// Team 不再分配它了，还没定删除还是保留
+    static let dropped = ResumeWhy(rawValue: "dropped")
+    /// 认不出是哪个账号的
+    static let unknown = ResumeWhy(rawValue: "unknown")
+    static let allKnown: [ResumeWhy] = [.gone, .dropped, .unknown]
+}
+
+/// `cost_sessions[].resume`、`reviews[].resume`（PROTOCOL 2.2）：续接这个会话（`cca resume`）时用哪个账号
+struct SessionResume: Decodable, Sendable, Equatable {
+    /// 最后用它的那个账号（这种工具的账号表里的键）；nil 是要先选一个，`why` 说为什么
+    var account: String?
+    var why: ResumeWhy?
+    /// 原来的账号怎么叫（邮箱、名字）；不知道的是 nil
+    var was: String?
+    /// 现在还开着：先不能续接
+    var running: Bool
+
+    enum CodingKeys: String, CodingKey { case account, why, was, running }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        account = nonEmpty(c.string(.account))
+        why = account == nil ? c.lossy(ResumeWhy.self, .why) ?? .unknown : nil
+        was = account == nil ? nonEmpty(c.string(.was)) : nil
+        running = c.bool(.running) ?? false
+    }
 }
 
 /// `cost_sessions[].accounts[]`：会话里一个账号的那一份。`account` 是这个工具的账号表里的键（不在账号表里的、认不出的是 nil），

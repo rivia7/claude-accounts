@@ -95,6 +95,7 @@ enum Texts {
         }
         if st.allow == "view" { parts.append("只看") } else if st.allow == "control" { parts.append("可以操作") }
         if st.manage { parts.append("可以远程管理") }
+        if st.canResume { parts.append("可以续接会话") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 

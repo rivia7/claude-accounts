@@ -646,6 +646,17 @@ pub(crate) fn summary_rows(db: &str, convs: &[&str]) -> Vec<(String, String, Str
     query_for(db, &script, 2.0).unwrap_or_default().lines().filter_map(row).collect()
 }
 
+/// 摘要库里某个会话的 `workspace_uris`（在哪几个文件夹里，JSON 的列表）；没有这一行、旧版的库没有这一列、没装 sqlite3 是 None
+pub(crate) fn workspace(db: &str, conv: &str) -> Option<String> {
+    if !CONV_RE.matches(conv) || !have_sqlite3() {
+        return None;
+    }
+    let ask = format!(
+        ".timeout 1000\n.mode list\nselect hex(workspace_uris) from conversation_summaries where conversation_id = '{conv}';\n"
+    );
+    String::from_utf8(unhex(query_for(db, &ask, 2.0)?.trim())?).ok().filter(|uris| !uris.is_empty())
+}
+
 /// steps 里状态是「等着你」的那一步（CORTEX_STEP_STATUS_WAITING：agy 1.5.30 的枚举，问题、确认框弹在终端里等你的时候）
 const STEP_WAITING: i64 = 9;
 /// 等你答的问题只在最后这么几步里找：早就撂下的（agy 退出了还没答的）不算

@@ -490,7 +490,7 @@ extension Texts {
 
     // MARK: 会话与评审（cost_sessions；评审导图的字在 ReviewTexts）
 
-    /// 侧栏里「折合金额」下面那一页的名字，也是页面的标题。不叫「会话」「最近的会话」：这一页只是记录，
+    /// 侧栏里「折合金额」下面那一页的名字，也是页面的标题。不叫「会话」「最近的会话」：这一页是以前的会话，
     /// 免得当成「远程会话」那样能接入（iPhone、Android 上的同一页也叫这个）
     static let costSessionsTitle = "会话与评审"
 
@@ -506,10 +506,49 @@ extension Texts {
         return what + (costFreshness(scan, now: now).map { $0 + "。" } ?? "")
     }
 
-    /// 「这一页怎么看」：怎么分的组、怎么排，以及这里接不进会话（接入在「远程会话」）
+    /// 「这一页怎么看」：怎么分的组、怎么排，怎么续接；正在运行的会话在「远程会话」里接入
     static let costSessionsTip = "按 Claude Code、Codex、Antigravity 分组，每个会话写着它的标题；默认最后使用的在前，选「按金额」改为近 30 天金额最多的在前。"
         + "点击一个会话查看 token、模型和用过的账号。打开了并行评审的，切到「评审导图」看每个会话请谁评审过、结果怎样。"
-        + "这里只是记录，不能接入会话：要接入正在运行的会话，请打开「远程会话」。"
+        + "展开后点「续接」，用这个会话原来的账号在终端里接着它，也可以换一个账号；正在运行的会话在「远程会话」里接入。"
+
+    // MARK: 续接以前的会话（「续接」「换个账号续接」「选一个账号续接」三端一样）
+
+    static let resume = "续接"
+    static let resumeOther = "换个账号续接"
+    /// 原来的账号用不了：没有「续接」，只有这个
+    static let resumePick = "选一个账号续接"
+    /// 菜单里带上并行评审的那一项（要选好由谁评审，同「带并行评审打开」）
+    static let resumeReview = "带并行评审续接"
+    static let resumeRunning = "这个会话还开着：关掉它以后才能续接"
+
+    static let resumeOtherHelp = "用别的账号接着这个会话：以前的对话都在，接下来用新账号的额度"
+    /// 评审导图里「续接」的说明（点了是菜单）
+    static let resumeMenuHelp = "在终端里接着这个会话，可以换一个账号"
+    /// 菜单里原来的那个账号
+    static func resumeWith(_ name: String) -> String { "用 \(name) 续接" }
+
+    /// 按钮下面的一句：还开着、要先选一个账号（为什么）、一个能选的账号都没有（others：能换成的几个）；不用说的是 nil
+    static func resumeNote(_ r: SessionResume, tool: ToolID, others: Int) -> String? {
+        if r.running { return resumeRunning }
+        if r.account == nil, others == 0 { return "没有能选的 \(product(tool)) 账号，添加一个后再续接" }
+        return resumeWhy(r)
+    }
+
+    /// 为什么要先选一个账号
+    static func resumeWhy(_ r: SessionResume) -> String? {
+        guard r.account == nil else { return nil }
+        let who = r.was.map { " \($0) " } ?? ""
+        switch r.why {
+        case .gone?: return "原来的账号\(who)不在账号列表里了，选一个账号接着它"
+        case .dropped?: return "Team 不再分配原来的账号\(who)了，选一个账号接着它"
+        default: return "认不出这个会话原来用的是哪个账号，选一个账号接着它"
+        }
+    }
+
+    /// 「续接」的说明：用哪个账号、在哪个文件夹（会话记录里没写文件夹的不说）
+    static func resumeHelp(_ account: String, tool: ToolID, directory: String?) -> String {
+        "用 \(account) 在\(directory.map { " \($0) " } ?? "终端")里接着这个 \(cliProduct(tool)) 会话"
+    }
 
     /// 有折合金额、cca 却没给会话（`cost_sessions`，3.8.12 起才有）时
     static let costSessionsOld = "这一版 cca 还不能按会话统计：更新 cca 后再看。"

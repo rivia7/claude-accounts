@@ -515,6 +515,9 @@ fun kitTests(input: File, output: File): Int {
             out["launch_frame"] = LaunchAsk.frame(id, h, cols, rows, a["l"] as? String, a["a"] as? String)?.hex ?: ""
             out["launch_frame_plain"] = LaunchAsk.frame(id, h, cols, rows)?.hex ?: ""
             out["launch_frame_review"] = LaunchAsk.frame(id, h, cols, rows, account = a["a"] as? String, review = true)?.hex ?: ""
+            val old = a["s"] as? String ?: ""
+            out["resume_frame"] = LaunchAsk.resumeFrame(old, cols, rows, a["a"] as? String, review = true)?.hex ?: ""
+            out["resume_frame_plain"] = LaunchAsk.resumeFrame(old, cols, rows)?.hex ?: ""
             for (bad in jsonStrings(ln["bad_lines"]) ?: emptyList()) {
                 check(LaunchAsk.frame(id, h, cols, rows, bad) == null, "开场白不能发：${bad.take(40)}")
             }
@@ -565,6 +568,19 @@ fun kitTests(input: File, output: File): Int {
         listOf("89ABCDEF01234567", "89abcdef0123456", "89abcdef012345678", "", "zzzzzzzzzzzzzzzz").all { LaunchAsk.payload(tid, dg, 80, 24, account = it) == null },
         "LAUNCH：账号的编号不是 16 个小写的十六进制字符不发",
     )
+    val was = "89abcdef01234567"
+    check(
+        LaunchAsk.resumePayload(was, 80, 24)?.let { str(it) } == """{"v":1,"s":"89abcdef01234567","c":80,"r":24}""" &&
+            LaunchAsk.resumePayload(was, 80, 24, "0123456789abcdef", true, "risk_conflict:claude:a1b2c3d4")?.let { str(it) } ==
+            """{"v":1,"s":"89abcdef01234567","c":80,"r":24,"a":"0123456789abcdef","rv":true,"g":"risk_conflict:claude:a1b2c3d4"}""",
+        "LAUNCH 续接以前的会话：s 换下 t、h，后面几样的先后一样",
+    )
+    check(
+        LaunchAsk.resumePayload(tid, 80, 24) == null && LaunchAsk.resumePayload("89ABCDEF01234567", 80, 24) == null &&
+            LaunchAsk.resumePayload(was, 19, 24) == null && LaunchAsk.resumePayload(was, 80, 24, account = tid) == null &&
+            LaunchAsk.resumePayload(was, 80, 24, grant = "x") == null,
+        "LAUNCH 续接以前的会话：编号、大小、账号、授权不像样的不发",
+    )
     check(
         LaunchAsk.lineOK("字".repeat(500)) && !LaunchAsk.lineOK("字".repeat(501)) && !LaunchAsk.lineOK("") && !LaunchAsk.lineOK(" \u3000") &&
             !LaunchAsk.lineOK("a\u007f") && !LaunchAsk.lineOK("a\u0085b") && LaunchAsk.lineOK("a\u2028b"),
@@ -601,6 +617,11 @@ fun kitTests(input: File, output: File): Int {
         check(manageOnly && m?.templates?.isEmpty() == true && m.accounts?.isEmpty() == true, "只让远程管理的说明：不能起会话、能管理")
         val both = launchOpen(keys, pid, sid, ln["both_blob"])
         check(both?.canLaunch == true && both.canManage && both.templates.size == 1, "两样都让的说明")
+        val rs = launchOpen(keys, pid, sid, ln["resume_blob"])
+        check(
+            rs?.canResume == true && !rs.canLaunch && !rs.canManage && rs.reviews == null && full?.canResume == false && m?.canResume == false,
+            "只让续接会话的说明：不能起会话、不能管理；没说的不能续接",
+        )
     }
     val macc = "0011223344556677"
     val macc2 = "8899aabbccddeeff"

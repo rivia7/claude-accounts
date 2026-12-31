@@ -123,6 +123,30 @@ final class DemoBackend: Backend {
         return .launched(sid: sid)
     }
 
+    /// 续接以前的会话（只有工作室的 Mac mini 让）：导图里那个还开着的 Codex 会话说还开着，没记下文件夹的说不行，别的照样起来
+    func resume(peer: Peer, launcher: HostLauncher, session: String, account: String?, cols: Int, rows: Int, review: Bool, grant: String?) async -> LaunchResult {
+        try? await Task.sleep(for: .milliseconds(900))
+        guard launcher.usable else { return .failed(RemoteFailure("nohost")) }
+        let now = Date().timeIntervalSince1970
+        guard let host = DemoAccounts.status(peer.pid, machine: peer.name, now: now, tweaks: tweaks) else { return .refused(code: "no_record", text: "") }
+        if session == DemoAccounts.past(9) { return .refused(code: "running", text: "这个会话还开着：先关掉那一边的，再续接") }
+        guard let old = host.cost?.sessions.first(where: { $0.resume?.id == session }) else { return .refused(code: "no_record", text: "") }
+        guard let id = account ?? old.resume?.account, let who = host.accounts.first(where: { $0.id == id }) else { return .refused(code: "need_account", text: "") }
+        guard who.dropped == nil else { return .refused(code: "dropped", text: "") }
+        guard let dir = old.dir else {
+            return .refused(code: "no_dir", text: "没有记下这个会话原来在哪个文件夹：只能在电脑的终端里续接（cca resume）")
+        }
+        if tweaks.riskBanned.contains(id) {
+            return .refused(code: "risk_blocked", text: "没有启动：这个账号已标记为封号，继续用会牵连其他账号。已经解封的话，先撤销标记")
+        }
+        let sid = (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+        let by = review ? launcher.info.reviews?[old.tool] : nil
+        let info = SessionInfo(machine: peer.name, tool: old.tool, name: who.name, cwd: dir, since: now, viewOnly: false, aid: who.aid, canEnd: true,
+                               topic: old.topic ?? "", review: by.flatMap { Review(to: Texts.toolName(old.tool), n: 0, items: [], by: Texts.toolName($0)) })
+        launched.append((peer.pid, RemoteSession(sid: sid, info: info, online: true, viewers: 0), nil))
+        return .launched(sid: sid)
+    }
+
     /// 远程管理：工作室的 Mac mini 让这台手机管理它（MacBook Air 没让：看不到这几样操作）。查用量、统计一下就“做完了”；改别名、恢复默认别名
     /// （改成那个 Team 给的）、排序、远程会话和状态栏里的本次金额的开关、模型检测的阈值、代理中转照着改；重置额度、一起恢复默认别名、恢复浏览器资料、换浏览器的配置先问一句
     /// （和真的 cca 问的一样），同意了才做；备份浏览器资料照做（新的一份排在最前）；检测模型先回「开始做了」，排一会儿队（前面有在检测的话）、
@@ -829,7 +853,8 @@ enum DemoLaunch {
                 LaunchAccount(id: DemoAccounts.id(2), tool: "codex", name: "个人", aid: DemoAccounts.aid(2)),
             ]
             return HostLauncher(sid: String(repeating: "f1", count: 16),
-                                info: LauncherInfo(machine: p.name, templates: t, accounts: a, reviews: reviews, canManage: true), online: true)
+                                info: LauncherInfo(machine: p.name, templates: t, accounts: a, reviews: reviews, canManage: true, canResume: true),
+                                online: true)
         case "b2":
             let t = [
                 LaunchTemplate(id: "3d4e5f60", digest: "3456789abcdef012", name: "写周报", tool: "claude", account: "账号 2",
@@ -856,6 +881,8 @@ enum DemoAccounts {
     static func aid(_ n: Int) -> String { String(repeating: String(format: "c%x", n), count: 16) }
     /// 第 n 个 Team 按配对算的编号（账号的 team_aliases 里的 id）
     static func team(_ n: Int) -> String { String(repeating: String(format: "e%x", n), count: 8) }
+    /// 以前的第 n 个会话按配对算的编号（会话、评审导图里的「续接」）
+    static func past(_ n: Int) -> String { String(repeating: String(format: "d%x", n), count: 8) }
 
     static func status(_ pid: String, machine: String, now: Double, tweaks: DemoTweaks = DemoTweaks()) -> HostStatus? {
         var accounts: [[String: Any]]
@@ -865,6 +892,7 @@ enum DemoAccounts {
         default: return nil
         }
         accounts = tweaks.apply(accounts, pid: pid, machine: machine, now: now)
+        let kept = tweaks.dropped[id(3)] == false   // 「备用」选了保留
         // 和真的一样经 JSON 读一遍（数、true / false 的样子和服务器给的一样）
         var doc: [String: Any] = ["v": 1, "machine": machine, "accounts": accounts, "at": now - 180]
         let host = "team.example.com:18445", entry = "entry.example.com:18445"
@@ -873,8 +901,8 @@ enum DemoAccounts {
             // 这台电脑在设备列表里的编号、它自己认不出是哪个账号的用量（「无法识别账号」那一组；unattributed 是它近 30 天的）
             let o = orphan(now, name: "studio-mac")
             doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 240).rounded(), "unattributed": (o["sum"] as? [Int])?.last ?? 0,
-                           "me": studio, "orphan": o, "removed": removed(now), "sessions": sessions(pid, now: now),
-                           "sessions_by_usd": sessionsByUSD(pid, now: now)]
+                           "me": studio, "orphan": o, "removed": removed(now), "sessions": sessions(pid, now: now, kept: kept),
+                           "sessions_by_usd": sessionsByUSD(pid, now: now, kept: kept)]
             // Team 有一个入口：这台直接连着服务器，另一台经入口连
             doc["team"] = ["name": "示例 Team", "role": "admin", "state": "ok", "seq": 12, "accounts": 3, "device": "studio-mac", "host": host,
                            "joined": (now - 40 * 86400).rounded(), "plan": plan(now), "entries": [entry]]
@@ -891,10 +919,13 @@ enum DemoAccounts {
             doc["session_limits"] = tweaks.limitsDoc(pid)
             // 并行评审：旧版的 cca 只有 reviewer（Claude Code 的会话那一份），新版的三种工具的会话各一份（reviewers），启动时打开了的会话才评审（review_launch）
             doc["review_launch"] = 1
+            // 让这台手机续接它上面以前的会话（另一台的 cca 旧一些，还不能）
+            doc["resume_launch"] = 1
+            doc["resume"] = true
             let listed = doc["accounts"] as? [[String: Any]] ?? []
             doc["reviewer"] = tweaks.reviewerDoc(pid, reviewed: "claude", accounts: listed)
             doc["reviewers"] = Dictionary(uniqueKeysWithValues: HostReviewer.reviewed.map { ($0, tweaks.reviewerDoc(pid, reviewed: $0, accounts: listed)) })
-            doc["reviews"] = reviews(now)
+            doc["reviews"] = reviews(now, kept: kept)
             doc["browser_macs"] = macsDoc()
             // 能一键备份、一起开关自动同步（「共享与同步」页有「所有账号的浏览器」）；备份、同步分开（「全部备份」「全部同步」：这台是建 Team 的设备，账号都由它备份），
             // 能只同步一个账号（「更多」里的「立即同步」）
@@ -909,8 +940,8 @@ enum DemoAccounts {
             doc["cemetery"] = tweaks.hostCemeteryDoc(accounts: listed, now: now)
             doc["safeguard"] = safeguardDoc(now, warn: tweaks.safeguardWarns(pid))
         default:
-            doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 3600).rounded(), "me": air, "sessions": sessions(pid, now: now),
-                           "sessions_by_usd": sessionsByUSD(pid, now: now)]
+            doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 3600).rounded(), "me": air, "sessions": sessions(pid, now: now, kept: kept),
+                           "sessions_by_usd": sessionsByUSD(pid, now: now, kept: kept)]
             doc["team"] = ["name": "示例 Team", "role": "member", "state": "pending", "seq": 11, "accounts": 3, "device": "macbook-air",
                            "host": host, "joined": (now - 9 * 86400).rounded(), "plan": plan(now), "entries": [entry], "via": entry]
             // 旧一点的 cca（有新版本：总览上一条提示）；「远程会话」的开关关着（之前起的会话照样接得上）；共享设置里有一项会盖掉账号的
@@ -1413,11 +1444,13 @@ enum DemoAccounts {
     /// 模型, 内容简介, 评审]，最后使用的在前；「会话与评审」页按工具分组、两台电脑的放在一起）：工作室的 Mac mini 上六个（有一个按同系列估算的新模型、
     /// 一个认不出是哪个账号的也没有标题，最早的那个金额最多：按金额排在最前面；三个评审过，Codex 的一个是评审自己的对话），MacBook Air 上三个
     /// （Antigravity 的一个，一个补上了一部分、一个都没有公开价格）
-    private static func sessions(_ pid: String, now: Double) -> [[Any]] {
+    private static func sessions(_ pid: String, now: Double, kept: Bool) -> [[Any]] {
         func row(_ tool: String, _ account: Int?, _ dir: String?, _ first: Double, _ last: Double, _ cents: Int, _ requests: Int,
-                 _ tokens: [Int], mark: Int = 0, gap: Int = 0, unpriced: Int = 0, models: [[Any]], topic: String? = nil, review: Any? = nil) -> [Any] {
+                 _ tokens: [Int], mark: Int = 0, gap: Int = 0, unpriced: Int = 0, models: [[Any]], topic: String? = nil, review: Any? = nil,
+                 again: Int? = nil) -> [Any] {
             [tool, account.map { id($0) as Any } ?? NSNull(), dir ?? NSNull(), (now - first).rounded(), (now - last).rounded(), cents, requests,
-             tokens, mark, gap, unpriced, models, topic ?? NSNull(), review ?? NSNull()]
+             tokens, mark, gap, unpriced, models, topic ?? NSNull(), review ?? NSNull(),
+             again.map { resumed($0, account, kept: kept) as Any } ?? NSNull()]
         }
         func model(_ name: String, _ cents: Int, _ requests: Int, unpriced: Int = 0, pricedAs: String? = nil) -> [Any] {
             [name, cents, requests, unpriced, pricedAs ?? NSNull()]
@@ -1426,18 +1459,18 @@ enum DemoAccounts {
             return [
                 row("claude", 1, "~/srv/api", 2 * 3600 + 640, 90, 1243, 186, [41230, 98211, 8_233_190, 412_003],
                     models: [model("claude-opus-5-5", 1190, 160), model("claude-haiku-4-5", 53, 26)],
-                    topic: "给订单接口加幂等键", review: [6, 2, "o"] as [Any]),
+                    topic: "给订单接口加幂等键", review: [6, 2, "o"] as [Any], again: 1),
                 row("codex", 2, "~/srv/api", 2 * 3600 + 600, 95, 412, 58, [96000, 21000, 1_140_000, 0], models: [model("gpt-6.3-astra", 412, 58)],
                     review: "给订单接口加幂等键"),
                 row("codex", 2, "~/notes", 25 * 60, 300, 186, 40, [30000, 12000, 50000, 0], models: [model("gpt-6-astra", 186, 40)],
-                    topic: "整理上周的会议记录"),
+                    topic: "整理上周的会议记录", again: 2),
                 row("claude", 3, "~/Projects/docs", 50 * 60, 1200, 320, 54, [120_000, 45000, 2_400_000, 160_000], mark: 1,
                     models: [model("claude-sonnet-5-6", 300, 50, pricedAs: "claude-sonnet-5-5"), model("claude-haiku-4-5", 20, 4)],
-                    topic: "把安装说明改成三步，配上截图", review: [5, 1, "s"] as [Any]),
-                row("claude", nil, nil, 9 * 86400, 9 * 86400 - 300, 2, 3, [3000, 300, 0, 0], models: [model("claude-haiku-4-5", 2, 3)]),
+                    topic: "把安装说明改成三步，配上截图", review: [5, 1, "s"] as [Any], again: 3),
+                row("claude", nil, nil, 9 * 86400, 9 * 86400 - 300, 2, 3, [3000, 300, 0, 0], models: [model("claude-haiku-4-5", 2, 3)], again: 4),
                 row("claude", 1, "~/srv/migrate", 10 * 86400 + 5400, 10 * 86400, 4820, 412, [120_400, 301_822, 30_210_988, 1_288_410],
                     models: [model("claude-opus-5-5", 4710, 380), model("claude-haiku-4-5", 110, 32)],
-                    topic: "把用户表拆成两张，迁移数据", review: [14, 5, "x"] as [Any]),
+                    topic: "把用户表拆成两张，迁移数据", review: [14, 5, "x"] as [Any], again: 5),
             ]
         }
         return [
@@ -1450,34 +1483,42 @@ enum DemoAccounts {
         ]
     }
 
+    /// 续接那一项（宿主的 Again::row）：[会话的编号, 用哪个账号]。认不出是哪个账号的只有前一样；「备用」是 Team 不再分配的，选了保留（kept）才接着用它
+    private static func resumed(_ n: Int, _ account: Int?, kept: Bool) -> [String] {
+        guard let account, account != 3 || kept else { return [past(n)] }
+        return [past(n), id(account)]
+    }
+
     /// 工作室的 Mac mini 上评审过的会话（宿主的 reviews_doc：[账号编号, 名字, 内容简介, 目录, 最后评审的时间, [[工具, 账号编号, 名字, 模型,
-    /// 思考强度, 快速模式, 评了几次, 几次有问题, [[时间, 结果, 确凿几条, 待核实几条]…]]…], 会话的工具（Claude Code 的不写）]）：最前面是那个 Codex 的会话
+    /// 思考强度, 快速模式, 评了几次, 几次有问题, [[时间, 结果, 确凿几条, 待核实几条]…]]…], 会话的工具（Claude Code 的不写）, 续接]）：最前面是那个 Codex 的会话
     /// （DemoReview：请的是 Claude 的「工作」，上一轮的 2 条正等着定交不交；刚开始评，会话用量里还没统计到它），后面三个是 Claude Code 的、和上面评审过的
     /// 三个会话对得上；中间那个先请的是已经不在列表里的 Antigravity 账号，后来换成了「个人」
-    private static func reviews(_ now: Double) -> [[Any]] {
+    private static func reviews(_ now: Double, kept: Bool) -> [[Any]] {
         func round(_ ago: Double, _ r: String, _ confirmed: Int = 0, _ suspects: Int = 0) -> [Any] { [(now - ago).rounded(), r, confirmed, suspects] }
         func codex(_ count: Int, _ found: Int, _ rounds: [[Any]]) -> [Any] {
             ["codex", id(2), NSNull(), "gpt-6.3-astra", "xhigh", 1, count, found, rounds]
         }
+        func again(_ n: Int, _ account: Int) -> [Any] { resumed(n, account, kept: kept) }
         return [
             [id(2), NSNull(), "账单导出改成按月分文件", "~/srv/billing", (now - 60).rounded(),
-             [["claude", id(1), NSNull(), "opus", "high", 0, 3, 2, [round(2400, "o"), round(1300, "f", 1), round(60, "f", 2)]]], "codex"],
+             [["claude", id(1), NSNull(), "opus", "high", 0, 3, 2, [round(2400, "o"), round(1300, "f", 1), round(60, "f", 2)]]], "codex", again(9, 2)],
             [id(1), NSNull(), "给订单接口加幂等键", "~/srv/api", (now - 95).rounded(),
-             [codex(6, 2, [round(7800, "o"), round(6100, "f", 2, 1), round(4300, "f", 1), round(2700, "s", 0, 1), round(1300, "o"), round(95, "o")])]],
+             [codex(6, 2, [round(7800, "o"), round(6100, "f", 2, 1), round(4300, "f", 1), round(2700, "s", 0, 1), round(1300, "o"), round(95, "o")])],
+             NSNull(), again(1, 1)],
             [id(3), NSNull(), "把安装说明改成三步，配上截图", "~/Projects/docs", (now - 1240).rounded(),
              [["agy", NSNull(), "旧的 Gemini", "gemini-4-carbon", "high", 0, 2, 1, [round(2900, "o"), round(2500, "f", 1)]],
-              codex(3, 0, [round(2100, "o"), round(1700, "o"), round(1240, "s", 0, 2)])]],
+              codex(3, 0, [round(2100, "o"), round(1700, "o"), round(1240, "s", 0, 2)])], NSNull(), again(3, 3)],
             [id(1), NSNull(), "把用户表拆成两张，迁移数据", "~/srv/migrate", (now - 10 * 86400 - 120).rounded(),
              [codex(14, 5, (0..<8).map { i in
                  round(10 * 86400 + 120 + Double(7 - i) * 640, ["o", "f", "o", "o", "f", "s", "o", "x"][i], [0, 1, 0, 0, 3, 0, 0, 0][i], i == 5 ? 1 : 0)
-             })]],
+             })], NSNull(), again(5, 1)],
         ]
     }
 
     /// 同上，按金额挑的（宿主的 sessions_by_usd：近 14 天的会话里每种工具金额最多的 20 个）：演示的都不到 20 个，是同样那几个，金额多的在前
     /// （一样多的最后使用的在前）
-    private static func sessionsByUSD(_ pid: String, now: Double) -> [[Any]] {
-        sessions(pid, now: now).sorted { a, b in
+    private static func sessionsByUSD(_ pid: String, now: Double, kept: Bool) -> [[Any]] {
+        sessions(pid, now: now, kept: kept).sorted { a, b in
             let (x, y) = (a[5] as? Int ?? 0, b[5] as? Int ?? 0)
             return x != y ? x > y : (a[4] as? Double ?? 0) > (b[4] as? Double ?? 0)
         }

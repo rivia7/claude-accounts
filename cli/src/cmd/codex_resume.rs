@@ -228,9 +228,8 @@ struct Who {
     apis: Vec<(String, HashSet<String>)>,
 }
 
-/// 会话文件第一行（session_meta）里记的是谁建的：(用户 id, 工作空间 id)。以前的会话没记、读不了都是 None。很久没动的会话 Codex
-/// 会压成 .jsonl.zst
-fn creator(p: &str) -> Option<(String, String)> {
+/// 会话文件的第一行（session_meta）；读不了是 None。很久没动的会话 Codex 会压成 .jsonl.zst
+fn meta(p: &str) -> Option<Dict> {
     let packed = format!("{p}.zst");
     let p = if !path::isfile(p) && path::isfile(&packed) { packed.as_str() } else { p };
     let file = BufReader::new(std::fs::File::open(p).ok()?);
@@ -241,10 +240,34 @@ fn creator(p: &str) -> Option<(String, String)> {
         file.take(META_MAX).read_until(b'\n', &mut line).ok()?;
     }
     let d = json::loads_file_bytes(&line).ok()?.as_dict()?;
-    let m = d.dict("payload").filter(|_| d.str("type").as_deref() == Some("session_meta"))?;
+    d.dict("payload").filter(|_| d.str("type").as_deref() == Some("session_meta"))
+}
+
+/// 会话文件里记的是谁建的：(用户 id, 工作空间 id)。以前的会话没记、读不了都是 None
+fn creator(p: &str) -> Option<(String, String)> {
+    let m = meta(p)?;
     let get = |k: &str| m.str(k).map(|s| s.to_string()).unwrap_or_default();
     let who = (get("creator_user_id"), get("creator_account_id"));
     (!who.0.is_empty() || !who.1.is_empty()).then_some(who)
+}
+
+/// 会话文件 p 在账号 key（当前工具的账号表里的）名下只能 fork：别的账号建的，或者接口不是同一种的（见开头）。没记是谁建的、这个账号
+/// 还没登录（不知道它是谁）时当自己的：照会话 id 都打得开
+pub(super) fn foreign(p: &str, key: &str) -> bool {
+    let api = t().tab().and_then(|table| table.get(key)).is_some_and(|v| is_api(&v));
+    let provider = meta(p).and_then(|m| m.str("model_provider").map(|s| s.to_string())).unwrap_or_default();
+    if (provider == CODEX_PROVIDER) != api {
+        return true;
+    }
+    let me = codex_claims(key, None);
+    let get = |k: &str| me.str(k).map(|s| s.to_string()).unwrap_or_default();
+    !api && creator(p).is_some_and(|who| someone_else(&who, &(get("user"), get("account"))))
+}
+
+/// 会话里记的（用户 id、工作空间 id）是不是别人：两边都有的那几样里有一样不同
+fn someone_else(who: &(String, String), me: &(String, String)) -> bool {
+    let differ = |a: &str, b: &str| !a.is_empty() && !b.is_empty() && a != b;
+    differ(&who.0, &me.0) || differ(&who.1, &me.1)
 }
 
 impl Who {
@@ -321,7 +344,7 @@ fn said(c: &Choice, me: &str, last: bool) -> String {
 }
 
 /// 多久以前：一小时内按分钟，两天内按小时，再早按天
-fn ago(secs: f64) -> String {
+pub(super) fn ago(secs: f64) -> String {
     match secs.max(0.0) as i64 {
         0..=59 => "刚刚".into(),
         s @ 60..=3599 => format!("{} 分钟前", s / 60),
@@ -330,23 +353,39 @@ fn ago(secs: f64) -> String {
     }
 }
 
+/// 目录太长时留后面那一截（项目的名字在后面），最多 w 格
+pub(super) fn path_tail(d: String, w: usize) -> String {
+    if uni::width(&d) <= w {
+        return d;
+    }
+    let mut cut: Vec<char> = d.chars().collect();
+    while uni::width(&cut.iter().collect::<String>()) > w - 1 {
+        cut.remove(0);
+    }
+    format!("…{}", cut.into_iter().collect::<String>())
+}
+
+/// 让用户选的列表的各行：前面几栏各照最宽的对齐（都是空的那一栏不要），后面接名字。整行绝不超过 cols（菜单重画时一项算一行，折了行就画乱）
+pub(super) fn lines(cells: &[Vec<String>], titles: &[&str], cols: usize) -> Vec<String> {
+    let columns = cells.first().map_or(0, |v| v.len());
+    let widths: Vec<usize> = (0..columns).map(|i| cells.iter().map(|v| uni::width(&v[i])).max().unwrap_or(0)).collect();
+    let line = |v: &Vec<String>, title: &str| {
+        let mut line = String::new();
+        for (cell, w) in v.iter().zip(&widths).filter(|(_, w)| **w > 0) {
+            line.push_str(&text::fit(cell, *w, true));
+            line.push_str("  ");
+        }
+        text::fit(&(line + title), cols, false)
+    };
+    cells.iter().zip(titles).map(|(v, title)| line(v, title)).collect()
+}
+
 /// 列表的各行：多久以前、哪个账号的、（--all）在哪个目录、名字。cols 是一行能用的宽度：窄的时候（手机上的终端）账号、目录那两栏
-/// 跟着变窄，整行绝不超过它（菜单重画时一项算一行，折了行就画乱）
+/// 跟着变窄
 fn rows(cs: &[Choice], cols: usize, now: f64, home: &str, all: bool) -> Vec<String> {
     let tilde = |d: &str| match d.strip_prefix(home) {
         Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"),
         _ => d.to_string(),
-    };
-    // 目录太长时留后面那一截（项目的名字在后面）
-    let tail = |d: String, w: usize| {
-        let mut cut: Vec<char> = d.chars().collect();
-        if uni::width(&d) <= w {
-            return d;
-        }
-        while uni::width(&cut.iter().collect::<String>()) > w - 1 {
-            cut.remove(0);
-        }
-        format!("…{}", cut.into_iter().collect::<String>())
     };
     let (who_max, dir_max) = ((cols / 4).clamp(8, 24), cols.saturating_sub(40).clamp(8, 30));
     let cells: Vec<Vec<String>> = cs
@@ -354,24 +393,12 @@ fn rows(cs: &[Choice], cols: usize, now: f64, home: &str, all: bool) -> Vec<Stri
         .map(|c| {
             let mut v = vec![ago(now - c.th.at), text::fit(&c.who, who_max, false)];
             if all {
-                v.push(tail(tilde(&c.th.cwd), dir_max));
+                v.push(path_tail(tilde(&c.th.cwd), dir_max));
             }
             v
         })
         .collect();
-    let widths: Vec<usize> =
-        (0..if all { 3 } else { 2 }).map(|i| cells.iter().map(|v| uni::width(&v[i])).max().unwrap_or(0)).collect();
-    let mut out = Vec::new();
-    for (c, v) in cs.iter().zip(&cells) {
-        let mut line = String::new();
-        for (cell, w) in v.iter().zip(&widths).filter(|(_, w)| **w > 0) {
-            line.push_str(&text::fit(cell, *w, true));
-            line.push_str("  ");
-        }
-        line.push_str(&c.th.title);
-        out.push(text::fit(&line, cols, false));
-    }
-    out
+    lines(&cells, &cs.iter().map(|c| c.th.title.as_str()).collect::<Vec<_>>(), cols)
 }
 
 /// `py codex-resume 账号键 [--cols 宽度] [--pick] -- 用户参数…`：给 bash `eval` 的赋值。RESUME_DO 是怎么办：
@@ -629,6 +656,23 @@ mod tests {
         {
             assert_eq!(ago(secs), said);
         }
+    }
+
+    /// 续接还是分叉：两边都知道的那几样里有一样不同才是别人的
+    #[test]
+    fn whose_session_it_is() {
+        let p = |user: &str, account: &str| (user.to_string(), account.to_string());
+        let me = p("user-1", "acct-1");
+        assert!(!someone_else(&p("user-1", "acct-1"), &me));
+        assert!(someone_else(&p("user-2", "acct-1"), &me)); // 同一个工作空间里的另一个人
+        assert!(someone_else(&p("user-1", "acct-2"), &me)); // 同一个人的另一个工作空间
+                                                            // 会话里没记、这个账号还没登录：比不出来，当成自己的
+        for (who, me) in
+            [(p("", ""), me.clone()), (me.clone(), p("", "")), (p("user-1", ""), me.clone()), (p("", "acct-1"), me.clone())]
+        {
+            assert!(!someone_else(&who, &me), "{who:?} {me:?}");
+        }
+        assert!(someone_else(&p("user-2", ""), &me) && someone_else(&p("", "acct-2"), &me));
     }
 
     #[test]

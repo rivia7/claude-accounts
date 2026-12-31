@@ -154,7 +154,7 @@ struct SwarmSheet: View {
                             Toggle(isOn: Binding(get: { d.isAllowed(a) && !d.isLead(a) }, set: { d.setAllowed(a, $0) })) {
                                 HStack(spacing: 8) {
                                     Text("\(Texts.product(a.tool))：\(a.displayName)").lineLimit(1)
-                                    Text(d.isLead(a) ? "领队" : model.swarmAccountNote(a, now: now)).foregroundStyle(.secondary).lineLimit(1)
+                                    Text(d.isLead(a) ? "领队" : model.accountNote(a, now: now)).foregroundStyle(.secondary).lineLimit(1)
                                 }
                             }
                             .toggleStyle(.checkbox)

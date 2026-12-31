@@ -13,10 +13,12 @@
 iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-11-28）：真的辅助程序、真的服务器端到端测过，App 在演示模式里截图看过、模拟器里端到端测过，iPhone 上的 App 在第十一个 TestFlight 构建里（20261127.162027），真机上还没试。
 2026-11-28 维护者又让手机能管理这台机器（「这几项继续做」，下面「远程管理」；做法是 Claude 提的，维护者还没看过）：随 3.8.0-beta.7 发布（2026-11-29）：真的辅助程序、真的服务器端到端测过
 （`a_phone_manages_the_host`），Mac 上的 App 有契约测试，iPhone 上的 App 在第十六个 TestFlight 构建里（20261128.183933），真机上还没试。
+2026-12-31 维护者要「会话与评审」里以前的会话能续接（下面「在手机上续接会话」，也用这个后台进程；单独的一个开关），还没发布。
 
 定下来的（别重新讨论）：
 - 只能照模板起：那一头（手机、配对过的电脑）只挑模板、挑账号、给窗口大小和一句开场白、开不开并行评审（4.1.28 起），文件夹、参数都在这台机器上定好（`cca remote template`）；账号只能挑这台机器的
-  账号表里模板那个工具的、会话走同一台服务器的（下面「起的时候挑账号」）。那一头给不了任意的命令、参数、文件夹
+  账号表里模板那个工具的、会话走同一台服务器的（下面「起的时候挑账号」）。那一头给不了任意的命令、参数、文件夹。续接以前的会话不照模板，所以不算在远程启动里：
+  另一个开关、另外同意（下面「在手机上续接会话」）；手机也只说得出是列着的哪个会话，文件夹、参数照旧是这台机器定的
 - 只给能操作这台机器的配对：能看和操作（`incoming` 是 `control`）、单独打开过远程启动（`launch`，打开要同意：同意项 `remote_launch`，
   范围是配对编号，默认不同意）。改成只让看、不让接入时 `launch` 跟着清掉，改回来不跟着回来。3.7.6 还要是手机（`web`）；2026-11-27 起手机、电脑都行
   （`peers.rs` 的 `can_launch` 只看 `incoming`）
@@ -161,7 +163,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
   `*/10 * * * *` 同样的一行（`--if-down`：已经在跑就不说话地退出）；装上时另外马上起一个（perl 的 setsid）。没有 crontab 命令时装不上，只说一句
 - 只有一个：`launcher.lock`（flock；别的进程问它在不在跑时只拿共享锁、一下就放开）。状态在 `launcher.json`（600：进程号、开始的时间、每个 Team 的会话编号 `sids`——
   重启以后照旧用它，那一头不会多看到一个启动器）。`cca remote launcher serve` 在终端里也能直接跑（已经有一个时说一句就退出）
-- 循环（`serve`）：每 3 秒（`CHECK_EVERY`）看配对表变了没有，照允许远程启动的配对算出要连哪几台服务器，一台一个转接进程（`remote-link --launcher`）；
+- 循环（`serve`）：每 3 秒（`CHECK_EVERY`）看配对表变了没有，照允许远程启动、远程管理、续接会话的配对（`served_peers`）算出要连哪几台服务器，一台一个转接进程（`remote-link --launcher`）；
   一台都不用了就退出（退出码 0）。每 3 秒看辅助程序的文件还在不在、每 30 秒（`SELF_EVERY`）看 cca 换没换版本：没了、换了就收场、经 cca 重新执行自己（进程号不变，launchd 照旧管着）。
   转接进程退出码 3（这台服务器用不了：不在 Team 里了、太旧）的 600 秒后再试（`OFF_RETRY`；配对表变了马上试）。每 10 分钟顺带在后台和别的设备对一遍模型检测的结果（fingerprint.md「同步」）
 - 转接进程（和会话的转接进程合用 `link.rs` 的 `Link`：看配对表、连服务器和退避、分子进程、收场）：照会话那样拿票据、连数据端口，ANNOUNCE 里给每个允许的配对一份启动器的说明（最多 6 台：`PEERS_MAX`）：看配对表的时候顺便看模板文件、各个工具的账号表、各个 Team 的配置变了没有
@@ -296,10 +298,41 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
   退出码 0 → 做了（一起恢复默认别名、开关状态栏里的本次金额另带 `text`：cca 的 result 事件里那一句）；有 fail 事件、原因码是小写字母和下划线 → 那个码和那句话；别的 → `failed`
 - `launch.log` 记一行 `时间  配对的名字  远程管理：刷新用量  做了`（`开始做了`、`没做（code）`；不记别名、账号）
 
+## 在手机上续接会话（`cca remote allow 配对的名字 resume on|off`）
+
+2026-12-31 维护者要的（「会话与评审模块中，历史会话支持使用对应账号（如果该账号不在 Team 中则让我选择一个新的账号）resume 启动」）：手机的「会话与评审」里列着的以前的会话，点「续接」，
+那台电脑在会话原来的文件夹里、用它原来的账号把它打开，手机接进去。认会话、挑账号、定文件夹和参数的规矩和 `cca resume`、Mac App 的「续接」是同一份（accounts.md「续接以前的会话」），
+这里只写手机这一半。做法是 Claude 定的，维护者还没看过。
+
+定下来的：
+- 单独的一个开关、单独同意（同意项 `remote_resume`，范围是配对编号，默认不同意），不算在远程启动里：远程启动同意的是「只能照模板起」，以前同意过它的手机不能因为 cca 升级就多出「在任何一个以前的
+  文件夹里起会话」这一样（第一版放在远程启动里，并行评审指出来以后分开的）。只给能看和操作的手机（`peers.rs` 的 `resumes`：`web` 而且 `incoming` 是 `control`；电脑那一行没有，以前的会话只列给手机看）。
+  改成只让看、不让接入时 `resume` 跟着清掉，改回来不跟着回来
+- 手机说的只有：哪个会话（`s`）、用哪个账号（`a`，不说的用它原来的）、窗口大小、开不开并行评审（`rv`）、启动前那几问的授权（`g`）。文件夹、参数由这台电脑照记录定；带了模板、开场白的是 `bad`
+- 会话 id 照旧不给手机：给的是按配对算的编号（`status.rs` 的 `session_tag`，和账号的编号一样的算法），和用哪个账号一起放在「账号的状态」里会话用量、评审导图的每一行（remote.md「手机上的账号」）。
+  只放给允许了续接的配对。原来的账号这个配对看不到（别的 Team 的）的和已经没有了的一样，只放编号：手机上要挑一个
+- 能挑的账号照「起的时候挑账号」：这个工具的、会话走这台服务器的（手机列的是「账号的状态」里这个工具的那几个，启动器拿 `template::picks` 核对）。Team 不再分配、还没定删除还是保留的不列也不让用：
+  「账号的状态」里那一行的 `dropped`（能续接的手机也有，只有编号：不说是哪个 Team），硬要用的启动器回 `dropped`
+
+怎么做的：
+- 打开：bash 的 `remote_allow_resume`（`py remote-allow --show` 的第 8 列是 `resume`）：不是手机、不能操作的直接停；先说清楚（能看到以前的对话、能让它接着改文件和运行命令、不照模板、要装后台进程），
+  再 `consent remote_resume 配对编号 … n`；改好以后 `remote_launcher_sync`：后台进程和远程启动、远程管理是同一个，`remote-launcher wanted resume` 只看这一样，`cca remote launcher` 说「续接会话开着：N 台手机……」
+- 启动器的说明多一项 `rs`（`LaunchDoc::for_peer`）；只让续接的手机收到的没有模板和账号、`launch` 是 false（也没有 `rv`：由谁评审手机照「账号的状态」的 `reviewers`）。
+  电脑的 cca 会不会这一样看「账号的状态」的 `resume_launch`，这个配对能不能续接看 `resume`：会而没让的，手机在展开的会话下面说怎么打开
+- LAUNCH 里是 `s`、没有 `t` 和 `h`（`launch.rs` 的 `What::Session`）。查的先后（`launch_checked` → `of_session`）：还让不让（`denied`，那句话说的是 `resume on`）、起得太勤（`rate`，和照模板起的算在一起）、
+  有没有这个会话（`no_record`：近 30 天的里没有了、记录没了、评审自己的对话、Codex 里归档了的）、是不是还开着（`running`）、文件夹（`no_dir`：不在了，或者没记下是哪个——终端里能就在当前文件夹接，这里没有「当前文件夹」）、
+  账号（`need_account`：原来的用不了、手机又没说换哪个；说了的 `no_account`、`other_hub` 同模板，`dropped`：Team 不再分配、还没定的），后面的（`no_reviewer`、`busy`、`account_busy`、`risk_confirm`、`spawn`……）和照模板起的一样。
+  带着一句说得更具体的原因（`LaunchOut::Said`：哪个文件夹不在了）；`cca remote launch` 起不了以前的会话，`start.rs` 的 `refused_text` 不用管这几个
+- 起会话还是 `spawn_session`，运行的是 `cca resume 会话 id @账号键 [--review]`（`Spec.past`），和终端里、Mac App 里同一条命令：给工具什么参数由它定。启动器不自己拼：Codex 的账号还没登录时，
+  要等在那个会话里登录好才知道以前的会话是不是别人建的（接着还是分叉一份，accounts.md「参数」）。`Plan.args`（`past.rs` 的 `args`，照这会儿知道的）只交给启动前的风控看；风控改过参数的
+  （复制好了一份、改成开新对话）照改过的起，不再是接着原来的那个。别的账号的 Claude Code 会话照样由起来的 cca 换成脱敏的副本
+- `launch.log` 里模板的名字那一栏写「续接以前的会话」，不写是哪个会话
+- 手机上：ios.md「在手机上续接会话」
+
 ## 线上的格式
 
 见 server/README.md「启动器」：说明的密钥 `Kl = HMAC(P, "cca-remote/v1/launch")`、标签 `cca-remote-launch`（会话的说明的密钥解不开它：旧的 App 当它不存在），
-帧 LAUNCH `0x09`（那一头 → 启动器）、LAUNCHED `0x18`（启动器 → 那一头），远程管理的 MANAGE `0x0a`、MANAGED `0x19`。五份实现里有四份要认它：辅助程序（`crypto.rs` 的 `launch_seal` / `launch_open`、`template.rs` 的 `launch_doc`、
+帧 LAUNCH `0x09`（那一头 → 启动器；照模板起的说 `t`、`h`，续接以前的会话的说 `s`）、LAUNCHED `0x18`（启动器 → 那一头），远程管理的 MANAGE `0x0a`、MANAGED `0x19`。五份实现里有四份要认它：辅助程序（`crypto.rs` 的 `launch_seal` / `launch_open`、`template.rs` 的 `launch_doc`、
 `launch.rs` 的 `Ask`；那一头是 `far.rs` 的 `launcher_of`、`start.rs`）、`tests/kit/spec.rs`、CcaRemoteKit 的 `Launch.swift`、`Manage.swift`，Android 的 `android/kit` 里同名的 `Launch.kt`、`Manage.kt`；网页端（`server/web/core.js`）不做远程启动。
 
 ## 手机、界面 App
@@ -309,7 +342,9 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
   只让远程管理的启动器（说明里 `launch` 是 false）不放「新建会话」；见 ios.md「远程管理」
 - Mac 的界面 App：「远程会话」页最下面一节管模板（新建、改、删；参数是一行字：cca 给 `args_line`、存的时候 `--args-line` 原样交给 cca 拆，App 不自己拆），手机那一行有「允许远程启动」开关（先弹同意；
   cca 有 `hello.remote_launch_machines` 时电脑那一行也有）；要 `hello.remote_launch`。用别的机器上的模板起：上面「在别的机器上起」。见 PROTOCOL 9.4、9.5、macos/README.md
+- iPhone：电脑让这台手机续接时，「会话与评审」里展开的会话、导图上会话的卡片有「续接」；只让续接的启动器同样不放「新建会话」；见 ios.md「在手机上续接会话」
 - Mac 的界面 App：手机那一行还有「允许远程管理」开关（先弹同意，`consent.remote_manage`；电脑那一行没有）；要 `hello.remote_manage`。见 PROTOCOL 9.2
+- Mac 的界面 App：手机那一行还有「允许续接会话」开关（先弹同意，`consent.remote_resume`；电脑那一行没有）；要 `hello.resume`。见 PROTOCOL 9.2
 
 ## 测试
 
@@ -337,6 +372,11 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
   带 `s` 再来时的同意、过时的 `s` 是 `changed`、别的配对算的编号是 `alias_no_team`、做完了的 `text`）；`unsupported`、`no_account`、`changed`、`bad`、`rate`（被拒的不运行命令）；跑得久的先回 `pending`、跑着的时候别的是 `running`、跑完事件文件删掉；`launch.log`；
   只让远程管理的手机起会话是 `denied`、关掉远程管理以后说明里没有 `m`、MANAGE 是 `denied`；改成只看两样都关、启动器退出；代理中转（Team 还没定时 `relay_gone`；定了以后换中转、
   路由器那一份改优选 IP、改成优先用这个 Team 的只记下、回 `RELAY_LATER`，测速没测成照 cca 说的原因、去掉地址，测延迟的那句；运行的命令带着 `--team`、哪一边，没有带着 `router_reload` 再来）。单元：`ops.rs` 的 `asks`、`answers`、`events_and_texts`
+- 续接以前的会话：`tests/remote_launch.rs` 的 `a_phone_resumes_a_session`（真的服务器、真的启动器：只让看的打不开、只让续接的说明、「账号的状态」里的编号、用原来的账号在原来的文件夹里起（客户端收到的参数、当前目录），
+  换一个账号，三种工具；`denied`、`need_account`、`no_account`、`dropped`（手机那一行只有编号，保留以后照旧能用）、`no_record`、`running`、`no_dir`、`bad`，关掉以后说明和编号都没了；日志里不写是哪个会话）、`a_risky_resume_asks_first`（换账号续接时先问的两样风险：选「复制一份再继续」起的是去掉标识的那一份、原来的不动，选「直接继续」起的还是 `cca resume`、启动器自己不复制）；
+  手机那一头是 `kit/phone.rs` 的 `a_phone_resumes_a_session`；
+  单元：`launch.rs` 的 `Ask`、`template.rs` 的 `for_peer`、`peers.rs` 的 `resumes`、`status.rs` 的 `topics_and_reviews_for_the_phone`；两份 KitTests 和 `against_the_spec`（说明的 `rs`、带 `s` 的 LAUNCH、
+  行里的编号）；回归 11b3c 的开关（只给手机、先同意、同一个后台进程、改成只看一起关掉、`remote_list_resume.json`）、10f2.resume 的 `rs_far`（照 `spawn_headless` 的命令和环境，在无头的宿主里起真的 `cca resume 会话 @账号`，三种工具）；App：`macos/Tests/ContractTests/ResumeTests.swift` 的 `resumeSwitchTests`
 - 共享会话的四样：`tests/remote_share.rs` 的 `from_a_phone`（真的服务器、真的启动器、真的 cca：先问再带同意、链接只在回话里、没有的会话、走别的 Team 的服务器的共享动不了、关掉远程管理以后什么都做不了），手机那一头是 `kit/phone.rs` 的 `a_phone_shares_a_session`；单元：`ops.rs` 的 `share_asks`、`share_answers`、`what_a_finished_command_wrote`
 - `tests/remote_host.rs` 的 `headless_sessions`：无头的宿主（参数不对、接入、没人接入时留多久、多久结束）
 - `tests/ios_kit.rs`：`against_the_spec` 的 `launch`（启动器的说明解开、清理——能挑的账号也是，旧版的说明没有 `accounts`——，拼 LAUNCH（带 `a`）、读 LAUNCHED，和 `kit::spec` 对）；`a_phone_launches_a_session`：ccaguest
@@ -368,6 +408,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
 
 - 真的 LaunchAgent：登录以后起不起来、launchd 给的环境里找不找得到 claude / codex / agy（PATH 是装的时候的）、从 LaunchAgent 起的进程读不读得了钥匙串里配对的密钥
 - 真机上起会话；TestFlight 还没传带这一页的构建
+- 在手机上续接会话：真机上点「续接」、真的 LaunchAgent 起来的 cca 续接真的会话（三种工具都只在假的客户端上走过）
 - 两台真的电脑之间（真的 Team 服务器、真的 LaunchAgent）用 `cca remote launch`、Mac 上的 App 起会话；App 里「新建会话…」的弹层只在契约测试里走过，没人点过
 - 模型、思考强度、快速模式（3.9.5）：三种工具认这几个参数是照它们的 `--help` 和程序里的字查的（Claude Code 2.1.335、Codex 0.173、Antigravity 1.5.22），
   没用真的账号起过一个带着它们的会话；Mac App 弹层里的三项只在契约测试里走过、截图模式里看过（`remote-template`），没人点过

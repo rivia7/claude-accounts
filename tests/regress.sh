@@ -2239,6 +2239,117 @@ LS_BIN="$T/Antigravity.app/Contents/Resources/bin/language_server"   # 假的 An
 GWA="$H/Applications/Gemini alice.app"; GWN="$H/Applications/Gemini 笔记.app"   # 4.0.23 留下的「Gemini 别名」启动器、名字像的别的 App
 gemwin_plant() { mkdir -p "$GWA/Contents/Resources" && printf '{"id": "alice", "key": "alice(alice@example.com)", "tool": "agy-gemini"}\n' > "$GWA/Contents/Resources/cca-launcher.json"; }
 fi
+if sect 10f2.resume after 10f2; then
+# 10f2.resume. 续接以前的会话（cca resume，docs/dev/accounts.md「续接以前的会话」）：照会话用量（cost/session-usage.json）和并行评审的记录认出一个会话是
+# 哪种工具的、原来在哪个文件夹、用的是哪个账号，在那里用那个账号接着它；账号不在账号列表里了、Team 不再分配了、认不出是谁的先选一个。三种工具都有
+rs_id() { printf '%s-0000-4000-8000-000000000000' "$1$1$1$1"; }   # 会话 id（两个字符的编号重复四遍开头：各个会话的开头都不一样）
+rs_at() { date -u -r $(($(date +%s) - $1)) +%Y-%m-%dT%H:%M:%S.000Z; }   # 几秒以前
+rs_claude() {   # rs_claude 编号 文件夹 谁（accountUuid，空的是没记） 几秒以前 标题：一份 Claude Code 的会话记录，在那个文件夹的项目目录里（目录名是换过字的）
+	local d s t; d="$H/.claude/projects/$(printf '%s' "$2" | sed 's/[^A-Za-z0-9]/-/g')"; s=$(rs_id "$1"); t=$(rs_at "$4"); mkdir -p "$d"
+	{
+		[ -z "$3" ] || printf '{"type":"session-owner","accountUuid":"%s","organizationUuid":"org-1","sessionId":"%s"}\n' "$3" "$s"
+		printf '{"type":"user","timestamp":"%s","sessionId":"%s","cwd":"%s","message":{"role":"user","content":"看一下"}}\n' "$t" "$s" "$2"
+		printf '{"type":"assistant","timestamp":"%s","requestId":"req_%s","sessionId":"%s","cwd":"%s","message":{"id":"m_%s","model":"claude-opus-5-5","role":"assistant","usage":{"input_tokens":1000,"output_tokens":100}}}\n' "$t" "$1" "$s" "$2" "$1"
+		printf '{"type":"ai-title","aiTitle":"%s","sessionId":"%s"}\n' "$5" "$s"
+	} > "$d/$s.jsonl"
+}
+rs_codex() {   # rs_codex 编号 文件夹 谁（chatgpt_user_id） 几秒以前 [哪个工作空间（chatgpt_account_id）]：一份 Codex 的会话记录（文件名里带着会话 id）
+	local d s t u; d="$X/sessions/2026/12/30"; s=$(rs_id "$1"); t=$(rs_at "$4"); mkdir -p "$d"
+	u='{"input_tokens":10000,"cached_input_tokens":8000,"output_tokens":500,"reasoning_output_tokens":0,"total_tokens":10500}'
+	{
+		printf '{"timestamp":"%s","type":"session_meta","payload":{"id":"%s","cwd":"%s","creator_user_id":"%s","creator_account_id":"%s","model_provider":"openai"}}\n' "$t" "$s" "$2" "$3" "${5:-}"
+		printf '{"timestamp":"%s","type":"turn_context","payload":{"model":"gpt-6-astra"}}\n' "$t"
+		printf '{"timestamp":"%s","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":%s,"last_token_usage":%s}}}\n' "$t" "$u" "$u"
+	} > "$d/rollout-2026-12-30T10-00-00-$s.jsonl"
+}
+rs_agy() { printf '%s' "$(rs_id "$1")" > "$T/agy_cost"; run CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1; rm -f "$T/agy_cost"; }   # rs_agy 编号：经 alice 的 agy 开一个会话、说一句
+rs_go() { local a="$1"; shift; : > claude.log; : > codex.log; : > agy.log; out=$(run CCA_TTY="$(ans "$a")" "$@" 2>&1); rc=$?; }   # rs_go 答案 命令…
+rs_no() { : > claude.log; : > codex.log; : > agy.log; out=$(runev "$@" 2>&1); rc=$?; }   # rs_no 命令…：没有终端
+rs_how() { printf '%s' "$rst" | jok "[r[\"resume\"] for r in d[\"cost_sessions\"] if r[\"id\"] == \"$(rs_id "$1")\"] == [$2]"; }   # rs_how 编号 '…'：_gui state（$rst）里它怎么续接
+rs_off() { ! grep -q '^ARGS:.*\(--resume\|--conversation\| resume\| fork\) ' claude.log codex.log agy.log; }   # 没有起会话
+AJ="$AD/claude/.claude.json"; cp -p "$AJ" "$T/rs-aj.json"; cp -p "$DD/codex/auth.json" "$T/rs-dave.json"
+setoa "$AJ" accountUuid=u-alice-0001; "$TESTBIN" fx costlog "$H" dave "$DD/codex/auth.json"
+RSW="$H/work"; mkdir -p "$RSW/app" "$RSW/my app" "$RSW/old"
+rs_claude a1 "$RSW/app" u-alice-0001 3600 修登录页; rs_claude a2 "$RSW/my app" "" 7200 没记账号的; rs_claude a3 "$RSW/old" u-alice-0001 7300 搬走了; rs_claude a4 "$RSW/app" u-nobody-001 7400 别人的
+rs_codex c1 "$RSW/app" user-dave-0001 1800; rs_codex c2 "$RSW/app" user-other-0001 1900
+rs_codex c3 "$RSW/app" user-dave-0001 7500 ws-dave@example.com; rs_codex c4 "$RSW/app" user-other-0001 7600 ws-other@example.com
+rs_agy b2; rs_agy b1; rm -rf "$RSW/old"
+sqlite3 "$AG/antigravity-cli/conversation_summaries.db" "create table if not exists conversation_summaries (conversation_id text, title text not null default '', preview text not null default '', workspace_uris text not null, primary key (conversation_id)); insert or replace into conversation_summaries values ('$(rs_id b1)', '改配色', '', '[\"file://$RSW/my%20app\"]');"
+run CCA_COST= cca cost sync >/dev/null 2>&1; rst=$(gj state); printf '%s' "$rst" > "$GF/state_resume.json"
+rs_own() { printf '{"account": "%s", "why": None, "was": None, "running": False}' "$1"; }
+ok "_gui state 的 cost_sessions[].resume：账号还在账号表里的用它（三种工具都一样）；不在了的（why 是 gone）、认不出是谁的（unknown）account 是 null，要先选一个" 'rs_how a1 "$(rs_own alice@example.com)" && rs_how c1 "$(rs_own dave@example.com)" && rs_how b1 "$(rs_own alice@example.com)" && rs_how a2 "{\"account\": None, \"why\": \"unknown\", \"was\": None, \"running\": False}" && rs_how a4 "{\"account\": None, \"why\": \"gone\", \"was\": None, \"running\": False}" && rs_how c2 "{\"account\": None, \"why\": \"gone\", \"was\": None, \"running\": False}"'
+rs_go "" cca resume "$(rs_id a1)"
+ok "cca resume 会话：用它原来的账号、在它原来的文件夹里打开（--resume 会话 id），不问什么；说清楚哪个会话、哪个账号、哪个文件夹" '[ $rc -eq 3 ] && [[ "$(lastline ARGS)" == *" --resume $(rs_id a1)" ]] && lastenv | grep -qF "CLAUDE_CONFIG_DIR=$AD/claude " && printf "%s" "$out" | grep -qF "续接「修登录页」：账号 alice@example.com，文件夹 ~/work/app" && ! printf "%s" "$out" | grep -qE "跨账号|选择 Claude 账号"'
+rs_go "" cca resume c1c1; x1=$(clast ARGS); o1=$out; r1=$rc; rs_go "" cca resume b1b1; x2=$(alast ARGS); o2=$out; r2=$rc; rs_go "" cca resume b2b2; x3=$(alast ARGS); o3=$out
+ok "会话 id 写开头几个字符也行；Codex 的是 resume、Antigravity 的是 --conversation，各用原来的账号；Antigravity 没记文件夹的说一声，就在当前文件夹打开" '[ $r1 -eq 3 ] && [ $r2 -eq 3 ] && [[ "$x1" == *" resume $(rs_id c1)" ]] && printf "%s" "$o1" | grep -qF "账号 dave@example.com，文件夹 ~/work/app" && [[ "$x2" == "ARGS: --gemini_dir=$AG "*"--conversation $(rs_id b1)" ]] && printf "%s" "$o2" | grep -qF "续接「改配色」：账号 alice@example.com，文件夹 ~/work/my app" && [[ "$x3" == *"--conversation $(rs_id b2)" ]] && printf "%s" "$o3" | grep -qF "没有记下这个会话原来在哪个文件夹：就在当前文件夹打开"'
+rs_go "" cca resume "$(rs_id a1)" --review; o1=$out; r1=$rc; rs_off; r2=$?
+rs_go "" cca resume "$(rs_id a1)" -- --model opus; x1=$(lastline ARGS)
+ok "带 --review 而还没选由谁评审：和启动会话时一样当场停下，不起会话；-- 后面的原样交给工具" '[ $r1 -ne 0 ] && [ $r2 -eq 0 ] && printf "%s" "$o1" | grep -q "评审" && [[ "$x1" == *" --resume $(rs_id a1) --model opus" ]]'
+# 原来的账号用不了：先选一个
+rs_go 1 cca resume "$(rs_id a4)"; x1=$(lastline ARGS); o1=$out; r1=$rc
+rs_go 1 cca resume "$(rs_id a2)"; x2=$(lastline ARGS); o2=$out
+rs_go "" cca resume "$(rs_id c2)"; x3=$(clast ARGS); o3=$out
+ok "原来的账号不在账号列表里了、认不出是谁的：说清楚，先选一个账号再接着它；别人的 Claude Code 会话复制一份（新的会话 id）、Codex 的分叉一份，原来的不动，没记是谁的照旧接着" '[ $r1 -eq 3 ] && printf "%s" "$o1" | grep -qF "原来的账号不在账号列表里了：选一个账号接着这个会话" && printf "%s" "$o1" | grep -qF "选择 Claude 账号" && printf "%s" "$o1" | grep -qF "跨账号续接：对话 a4a4a4a4 复制了一份" && [[ "$x1" == *" --resume "* ]] && [[ "$x1" != *"$(rs_id a4)"* ]] && printf "%s" "$o2" | grep -qF "认不出原来用的是哪个账号：选一个账号接着这个会话" && [[ "$x2" == *" --resume $(rs_id a2)" ]] && printf "%s" "$o2" | grep -qF "文件夹 ~/work/my app" && printf "%s" "$o3" | grep -qF "选择 ChatGPT 账号" && [[ "$x3" == *" fork $(rs_id c2)" ]] && printf "%s" "$o3" | grep -qF "跨账号续接：分叉一份到 dave@example.com，原来的不动"'
+rs_go q cca resume "$(rs_id a4)"; o1=$rc; rs_off; r1=$?
+rs_no cca resume "$(rs_id a4)"; r2=$rc; rs_off; r3=$?
+ok "选账号时退出：不启动；没有终端能选：不自己换一个账号，停下说清楚（fail 的 need_account）" '[ $o1 -eq 0 ] && [ $r1 -eq 0 ] && [ $r2 -ne 0 ] && [ $r3 -eq 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"need_account\" and \"cca resume $(rs_id a4) @账号\" in e[\"message\"]"'
+rs_go "" cca resume "$(rs_id a1)" @kimi; x1=$(lastline ARGS); o1=$out; rs_no cca resume "$(rs_id a4)" @alice; x2=$(lastline ARGS); r2=$rc; rs_no cca resume "$(rs_id a1)" @nobody; r3=$rc; rs_off; r4=$?
+ok "写了 @账号 就用写的（原来的还在也行，没有终端也行）；没有这个账号的停下" '[[ "$x1" == *" --resume $(rs_id a1)" ]] && printf "%s" "$o1" | grep -qF "账号 kimi，文件夹 ~/work/app" && [ $r2 -eq 3 ] && [[ "$x2" == *" --resume "* ]] && [ $r3 -ne 0 ] && [ $r4 -eq 0 ]'
+# 手机上点的「续接」：启动器在无头的会话宿主里起它，命令、环境照 cli/src/cmd/remote/spawn.rs 的 spawn_headless（手机到启动器那一段在 tests/remote_launch.rs 的 a_phone_resumes_a_session）
+rs_far() {   # rs_far 工具 账号表的键 编号：退出码在 rc
+	local sid=00112233445566778899aabbccddeeff
+	: > claude.log; : > codex.log; : > agy.log
+	run CCA_REMOTE=1 CCA_REMOTE_HOSTED=$sid CCA_HEADLESS_LINGER=0.1 "$HELPER_BIN" remote-host --headless --sid $sid --size 120x30 "$1" "$2" "$2" -- \
+		"$H/.local/bin/cca" resume "$(rs_id "$3")" "@$2" </dev/null >/dev/null 2>&1; rc=$?
+}
+rs_far claude alice@example.com a1; x1=$(lastline ARGS); r1=$rc; lastenv | grep -qF "CLAUDE_CONFIG_DIR=$AD/claude "; e1=$?
+rs_far codex dave@example.com c2; x2=$(clast ARGS); r2=$rc; rs_far agy alice@example.com b1; x3=$(alast ARGS); r3=$rc
+ok "手机上续接：启动器在无头的会话宿主里起的 cca resume 会话 @账号，三种工具都接着那个会话（别的账号的 Codex 会话分叉一份），和远程启动的一样用普通屏幕、不再套一层宿主，退出码透传，完了不留东西" '[ "$r1$r2$r3$e1" = 3330 ] && [[ "$x1" == *"\"tui\": \"default\""*" --resume $(rs_id a1)" ]] && [[ "$x2" == *" fork $(rs_id c2)" ]] && [[ "$x3" == *"--conversation $(rs_id b1)" ]] && [ -z "$(ls "$H/.cca/remote" 2>/dev/null)" ]'
+# 选的账号还没登录：启动时才登录，会话是不是别人的登录以后才知道（假的登录只有工作空间的 id）
+cp -p "$DD/codex/auth.json" "$T/rs-dave2.json"
+rm -f "$DD/codex/auth.json"; rs_go "" cca resume "$(rs_id c4)" @dave; x1=$(clast ARGS); o1=$out; r1=$rc; [ -f "$DD/codex/auth.json" ]; e1=$?
+rm -f "$DD/codex/auth.json"; rs_go "" cca resume "$(rs_id c3)" @dave; x2=$(clast ARGS); o2=$out; r2=$rc; [ -f "$DD/codex/auth.json" ]; e2=$?
+cp -p "$T/rs-dave2.json" "$DD/codex/auth.json"
+ok "选的 ChatGPT 账号还没登录：先登录，再看那个会话是不是别的账号建的——别人的分叉一份、说一声，它自己的照旧接着" '[ "$r1$r2$e1$e2" = 3300 ] && [[ "$x1" == *" fork $(rs_id c4)" ]] && printf "%s" "$o1" | grep -qF "跨账号续接：分叉一份到 dave@example.com" && [[ "$x2" == *" resume $(rs_id c3)" ]] && ! printf "%s" "$o2" | grep -qF "跨账号续接"'
+# 续接不了的
+rs_no cca resume "$(rs_id a3)"; r1=$rc; evq 'e["ev"] == "fail" and e["code"] == "no_dir" and e["message"].endswith("~/work/old")'; e1=$?
+rs_no cca resume dead-beef; r2=$rc; evq 'e["ev"] == "fail" and e["code"] == "no_record" and "dead-beef" in e["message"]'; e2=$?
+printf '{"session_id":"%s","model":{"display_name":"Opus 5.5"},"cost":{"total_cost_usd":0.5}}\n' "$(rs_id a1)" > "$T/status_feed"; touch "$T/hold"
+run CCA_COST= CCA_COST_LINE= CCA_TTY="$(ans)" cca resume "$(rs_id a1)" -- -p hi >/dev/null 2>&1 & w=$!   # 假 claude 带 -p 时才跑状态栏的命令（记下开着的是哪个会话）
+for i in $(seq 1 200); do ls "$AD"/live/cli-*.json >/dev/null 2>&1 && break; sleep 0.1; done
+rst=$(gj state); rs_how a1 '{"account": "alice@example.com", "why": None, "was": None, "running": True}'; e3=$?
+rs_no perl -e 'alarm shift; exec @ARGV' 30 cca resume "$(rs_id a1)"; r3=$rc; evq 'e["ev"] == "fail" and e["code"] == "running" and "还开着" in e["message"]'; e4=$?
+rm -f "$T/hold" "$T/status_feed"; wait $w; rst=$(gj state); rs_how a1 "$(rs_own alice@example.com)"; e5=$?
+ok "续接不了的说清楚、不起会话：原来的文件夹不在了（fail 的 no_dir）、没有这个会话（no_record）、还开着（running：两边会往同一份记录里写；_gui state 里 running 是 true，关掉以后又能续接）" '[ "$r1$r2$r3" = 111 ] && [ "$e1$e2$e3$e4$e5" = 00000 ]'
+# Codex 里归档了的：会话记录挪到了 archived_sessions，文件名不变
+x1="这个会话在 Codex 里归档了：先运行 codex unarchive $(rs_id c3)"; mkdir -p "$X/archived_sessions"; mv "$X/sessions/2026/12/30/"rollout-*"-$(rs_id c3).jsonl" "$X/archived_sessions/"
+rs_no cca resume "$(rs_id c3)"; r1=$rc; rs_off; r2=$?; evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"no_record\" and e[\"message\"] == \"$x1\""; e1=$?
+run CCA_COST= cca cost sync >/dev/null 2>&1; rst=$(gj state); rs_how c3 None && rs_how c1 "$(rs_own dave@example.com)"; e2=$?
+rs_no cca resume "$(rs_id c3)"; r3=$rc; evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"no_record\" and e[\"message\"] == \"$x1\""; e3=$?
+ok "Codex 里归档了的会话：说怎么取回（codex unarchive），不起会话；统计过以后也这么说，_gui state 的 resume 是 null（App 不给「续接」）" '[ "$r1$r2$r3" = 101 ] && [ "$e1$e2$e3" = 000 ]'
+rs_go "" env COLUMNS=160 cca resume; o1=$out; x1=$(alast ARGS); rs_go 3 cca resume; x2=$(clast ARGS); rs_go 2 cca agy resume; o3=$out; x3=$(alast ARGS); rs_go 99 cca resume; o4=$out; r4=$rc; rs_no cca resume; r5=$rc
+ok "不写会话：列出最近的来选（最后使用的在前；多久以前、哪个程序的、哪个账号的、在哪个文件夹、内容），回车是最近的那个；cca agy resume 只列 Antigravity 的；不选就取消；没有终端时说怎么写" 'printf "%s" "$o1" | grep -qE "^    1\. 刚刚 +Antigravity +alice@example\.com .*改配色" && printf "%s" "$o1" | grep -qE "^    3\. 30 分钟前 +Codex +dave@example\.com +~/work/app" && printf "%s" "$o1" | grep -qE "^    5\. 1 小时前 +Claude Code +alice@example\.com +~/work/app +修登录页" && [[ "$x1" == *"--conversation $(rs_id b1)" ]] && [[ "$x2" == *" resume $(rs_id c1)" ]] && ! printf "%s" "$o3" | grep -qE "Claude Code|Codex" && [[ "$x3" == *"--conversation $(rs_id b2)" ]] && [ $r4 -eq 0 ] && printf "%s" "$o4" | grep -q "已取消" && [ $r5 -ne 0 ]'
+rs_go "" cca codex @dave resume "$(rs_id c2)"; x1=$(clast ARGS); rs_go "" cca codex resume "$(rs_id c1)"; x2=$(clast ARGS)
+ok "cca codex resume 是 Codex 自己的子命令：参数照旧原样交给它" '[[ "$x1" == *" resume $(rs_id c2)" ]] && [[ "$x2" == *" resume $(rs_id c1)" ]]'
+# Team 不再分配的账号：还没定删除还是保留时先问，选了保留接着用它
+cp "$H/.cca/accounts.json" "$T/rs-accounts.bak"; cp "$H/.cca/config.json" "$T/rs-config.bak"
+tm_fake 阁楼组 '{"accounts": {"claude": {"alice@example.com": "US-A"}}}' >/dev/null; run cca ls >/dev/null 2>&1 </dev/null; tm_fake 阁楼组 '{"accounts": {}}' >/dev/null; run cca ls >/dev/null 2>&1 </dev/null
+rst=$(gj state); rs_how a1 '{"account": None, "why": "dropped", "was": "alice@example.com", "running": False}'; e1=$?
+rs_no cca resume "$(rs_id a1)"; r1=$rc; evq 'e["ev"] == "fail" and e["code"] == "need_account" and "原来的账号 alice@example.com Team 不再分配了" in e["message"]'; e2=$?
+rs_go $'\n1' cca resume "$(rs_id a1)"; x2=$(lastline ARGS); o2=$out; r2=$rc; lastenv | grep -qF "CLAUDE_CONFIG_DIR=$AD/claude "; e4=$?
+ok "对不再分配的账号说「以后再说」：选账号的菜单里不列它，也不拿它当默认的，用选的那个" '[ $r2 -eq 3 ] && [ $e4 -ne 0 ] && printf "%s" "$o2" | grep -qF "选择 Claude 账号" && ! printf "%s" "$o2" | sed -n "/选择 Claude 账号/,\$p" | grep -qF "alice@example.com" && [[ "$x2" == *" --resume "* ]]'
+rs_go 2 cca resume "$(rs_id a1)"; x1=$(lastline ARGS); o1=$out; rst=$(gj state); rs_how a1 "$(rs_own alice@example.com)"; e3=$?
+ok "Team 不再分配、还没定删除还是保留的账号：要先选（_gui state 的 why 是 dropped，was 是它的邮箱；没有终端时停下）；终端里先问删除还是保留，选了保留就用它，不再问用哪个账号" '[ "$e1$e2$e3" = 000 ] && [ $r1 -ne 0 ] && printf "%s" "$o1" | grep -qF "这个账号要删除还是保留？" && ! printf "%s" "$o1" | grep -qF "选择 Claude 账号" && [[ "$x1" == *" --resume $(rs_id a1)" ]]'
+rm -rf "$H/.cca/teams"; cp "$T/rs-accounts.bak" "$H/.cca/accounts.json"; cp "$T/rs-config.bak" "$H/.cca/config.json"
+# 折合金额关着：只剩并行评审的记录认得出来（评审导图上也能续接）
+rm -rf "$H/.cca/cost"; "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c["cost"]=False'; mkdir -p "$H/.cca/review/log"
+printf '{"v": 1, "tool": "claude", "topic": "修登录页", "cwd": "%s", "account": "%s", "name": "alice@example.com", "at": %s, "by": [{"tool": "codex", "id": "%s", "name": "dave@example.com", "count": 1, "found": 0, "rounds": [[%s, 40, "ok", 0, 0]]}]}\n' "$RSW/app" "$(basename "$AD")" "$(date +%s)" "$(basename "$DD")" "$(date +%s)" > "$H/.cca/review/log/$(rs_id a1).json"
+rst=$(gj state); printf '%s' "$rst" | jok "d[\"cost_sessions\"] is None and [r[\"resume\"] for r in d[\"reviews\"]] == [$(rs_own alice@example.com)]"; e1=$?
+rs_go "" cca resume a1a1; x1=$(lastline ARGS); rs_no cca resume a2a2; r2=$rc; evq 'e["ev"] == "fail" and e["code"] == "no_record" and "折合金额关着" in e["message"]'; e2=$?
+ok "折合金额关着：并行评审评过的会话照样能续接（_gui state 的 reviews[].resume），别的认不出来，说清楚为什么" '[ "$e1$e2" = 00 ] && [[ "$x1" == *" --resume $(rs_id a1)" ]] && printf "%s" "$out" | grep -qF "折合金额关着，只认得关掉以前统计过的和并行评审评过的" && [ $r2 -ne 0 ]'
+rm -rf "$H/.cca/cost" "$H/.cca/review" "$RSW" "$H/.claude/projects/"*-work-*; cp "$T/rs-config.bak" "$H/.cca/config.json"; cp -p "$T/rs-aj.json" "$AJ"; cp -p "$T/rs-dave.json" "$DD/codex/auth.json"
+ok "agy 的 token 从没出现在 cca 写的文件、日志和命令行里（续接）" ag_clean
+fi
 if sect 10f2.app after 10f2; then
 # Antigravity App（docs/dev/desktop.md「Antigravity App」）：账号自己的 HOME（app-home：.gemini 指向账号的数据目录，主目录里别的链过去，
 # shell 的配置文件套一层），cca agy login 的登录拷成它认的那一份；打开后交给后台的看守进程（假的 App 的进程号不在：它记一笔就退出）
@@ -3828,7 +3939,7 @@ ok "_gui state：alice 登录着、套餐 Max、有上次的用量（缓存）�
 ok "_gui hello 没有 hub 了（3.5.3 去掉了自己的同步服务器），说有 Team（team 是 1）、所有账号的浏览器能一起备份和同步（browser_sync 是 1）、备份和同步分开（browser_sync_now 是 1）、额度在 Team 的设备之间同步（usage_sync 是 1）；_gui state：共享关着、不在 Team 里时 config.hubs 是空的，账号都不经服务器同步（hub 是 null，没有「设备」）" 'jok "\"hub\" not in d and d[\"team\"] == 1 and d[\"team_config\"] == 1 and d[\"team_upgrade\"] == 1 and d[\"browser_sync\"] == 1 and d[\"browser_sync_now\"] == 1 and d[\"usage_sync\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"hubs\"] == [] and all(a[\"hub\"] is None and not a[\"can\"][\"devices\"] for t in d[\"tools\"] for a in t[\"accounts\"])" < "$GF/state.json"'
 ok "_gui hello 有账号风控（risk 是 1）、触发 SafeGuard 的次数（safeguard 是 1）；_gui state 的 config.risk：哪种工具的账号查，默认只有 Claude，启动前默认不查，触发 SafeGuard 后默认提醒（value 是现在的，default 是默认的）" 'jok "d[\"risk\"] == 1 and d[\"safeguard\"] == 1" < "$GF/hello.json" && jok "has(d[\"config\"][\"risk\"], {\"claude\": {\"value\": True, \"default\": True}, \"codex\": {\"value\": False, \"default\": False}, \"agy\": {\"value\": False, \"default\": False}, \"intercept\": {\"value\": False, \"default\": False}, \"safeguard\": {\"value\": True, \"default\": True}})" < "$GF/state.json"'
 ok "_gui hello：公开版（edition 是 public），能在 App 里换成私有版（edition_switch 是 1）；_gui state：还没有私有仓库的 GitHub 令牌（config.private_token 只有记下的，不带令牌）" 'jok "d[\"edition\"] == \"public\" and d[\"edition_switch\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"private_token\"] == {\"saved\": False, \"hint\": None, \"saved_epoch\": None, \"bad\": False}" < "$GF/state.json"'
-ok "_gui hello：远程会话里能定评审的意见交不交（remote_review 是 1）、三种工具的会话各选评审（reviewers 是 1）、启动时打开了的会话才评审（review_launch 是 1）；_gui state：config.reviewers 三种工具各一项，config.reviewer 和其中 Claude Code 的那一项一样（旧版的 App 只认它）" 'jok "d[\"remote_review\"] == 1 and d[\"reviewers\"] == 1 and d[\"review_launch\"] == 1" < "$GF/hello.json" && jok "sorted(d[\"config\"][\"reviewers\"]) == [\"agy\", \"claude\", \"codex\"] and d[\"config\"][\"reviewer\"] == d[\"config\"][\"reviewers\"][\"claude\"]" < "$GF/state.json"'
+ok "_gui hello：远程会话里能定评审的意见交不交（remote_review 是 1）、三种工具的会话各选评审（reviewers 是 1）、启动时打开了的会话才评审（review_launch 是 1）、能续接以前的会话（resume 是 1）；_gui state：config.reviewers 三种工具各一项，config.reviewer 和其中 Claude Code 的那一项一样（旧版的 App 只认它）" 'jok "d[\"remote_review\"] == 1 and d[\"reviewers\"] == 1 and d[\"review_launch\"] == 1 and d[\"resume\"] == 1" < "$GF/hello.json" && jok "sorted(d[\"config\"][\"reviewers\"]) == [\"agy\", \"claude\", \"codex\"] and d[\"config\"][\"reviewer\"] == d[\"config\"][\"reviewers\"][\"claude\"]" < "$GF/state.json"'
 ok "_gui state：不联网、不写文件（~/.cca 里一个文件都没变），也不经过自动更新" '[ "$(snap)" = "$s0" ] && ! grep -q "GH " gh.log 2>/dev/null'
 fi
 if sect 10g.helper after 10g; then
@@ -5118,7 +5229,7 @@ bs_quit "$P2"; rm -f "$T/app_real"
 cp "$T/tbl.bak" "$H/.cca/accounts.json"; cp "$T/cfg.bak" "$H/.cca/config.json"; rm -rf "$H/.cca/teams"; run CCA_YES=1 cca router sync -y >/dev/null 2>&1 </dev/null
 rm -rf "$H/.cca/kernels" "$H/.cca/teams" "$CS" "$SF"
 fi
-if sect 10h.app after 3 with swift 3e 10f.use 10f2.app 10f2.note 10f3 10f3.lim 10f3.skip 10f3.codex 10f4 10g 10g.state 10g.ev 10g.team 10g.sess 10g.cost 10h 10h.form 10h.web; then
+if sect 10h.app after 3 with swift 3e 10f.use 10f2.app 10f2.resume 10f2.note 10f3 10f3.lim 10f3.skip 10f3.codex 10f4 10g 10g.state 10g.ev 10g.team 10g.sess 10g.cost 10h 10h.form 10h.web; then
 # 10h.app. 上面各节存在 $GF 里的 cca 的真实输出交给 App 的契约测试解码；App 真正的答案管道、伪终端对真的 cca 各走一遍
 if picked all; then   # 全量时各节该存的都要在：少一份（改了名、没走到那一步），契约测试就少查一份，不会说
 	gfm=$(grep -oE '\$GF/[a-z0-9_]+\.jsonl?' "$D/regress.sh" | sed 's/.*\///' | sort -u | while IFS= read -r f; do [ -s "$GF/$f" ] || printf ' %s' "$f"; done)
@@ -6238,6 +6349,23 @@ la_up; la_rc=$?; la_pid=$(cat "$LAP" 2>/dev/null)
 ok "只开远程管理（没有远程启动）：也装上 LaunchAgent、起来后台进程" '[ $rc -eq 0 ] && [ -f "$LAF" ] && [ $la_rc -eq 0 ] && [ -n "$la_pid" ] && lal | jok "d[\"launcher\"][\"peers\"] == 0 and d[\"launcher\"][\"running\"] is True"'
 out=$(run cca remote allow phone manage off 2>&1 </dev/null); rc=$?
 ok "关掉远程管理不用同意；一台要等的都没有了：卸掉、停了" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「phone」不能再在手机上管理这台机器了" && [ ! -e "$LAF" ] && ! kill -0 "$la_pid" 2>/dev/null'
+# 手机上续接以前的会话（docs/dev/launch.md「在手机上续接会话」）：另一个开关，远程启动、远程管理开着也不算；同一个后台进程（手机那头怎么续接在 tests/remote_launch.rs）
+out=$(runev cca remote allow "$DPID" resume on 2>&1); rc=$?
+ok "cca remote allow … resume on：只给手机（dan-air 是电脑：说原因，不问同意、不打开）" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "「dan-air」不是手机" && ! evq "e[\"ev\"] == \"consent\"" && lal | jok "[p[\"resume\"] for p in d[\"peers\"]] == [False] * len(d[\"peers\"])"'
+out=$(runev cca remote allow "$WPID" resume on 2>&1); rc=$?
+ok "界面 App 打开续接会话：先不打开，发一条同意事件（对着这台手机的配对编号，默认不同意；说明里是用哪个账号、在哪个文件夹、和远程启动分开同意、同一个后台进程、怎么关掉）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"remote_resume\" and e[\"scope\"] == \"$WPID\" and e[\"grant\"] == \"remote_resume:$WPID\" and e[\"default\"] == \"no\" and \"原来的账号\" in e[\"detail\"] and \"原来的文件夹\" in e[\"detail\"] and \"不照模板\" in e[\"detail\"] and \"resume off\" in e[\"detail\"]" && lal | jok "[p[\"resume\"] for p in d[\"peers\"]] == [False] * len(d[\"peers\"])" && [ ! -e "$LAF" ]'
+out=$(runev CCA_GRANT="remote_resume:$WPID" cca remote allow "$WPID" resume on 2>&1); rc=$?
+la_up; la_rc=$?; la_pid=$(cat "$LAP" 2>/dev/null); out2=$(run cca remote launcher 2>&1); out3=$(run cca remote peers 2>&1)
+ok "同意以后：打开了（result 事件 remote_updated），LaunchAgent 装上、后台进程起来；cca remote launcher、cca remote peers 都说得出哪台手机能续接" '[ $rc -eq 0 ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"remote_updated\" and \"「phone」\" in e[\"message\"] and \"续接\" in e[\"message\"]" && [ -f "$LAF" ] && [ $la_rc -eq 0 ] && [ -n "$la_pid" ] && printf "%s" "$out2" | grep -q "续接会话开着：1 台手机.*（phone）" && printf "%s" "$out3" | grep "phone" | grep -q "能续接以前的会话"'
+out=$(lal); printf '%s' "$out" > "$T/guifx3/remote_list_resume.json"
+ok "cca remote list --json：手机那一行 resume 是 true、launch 和 manage 不跟着开，launcher 的 peers 只算远程启动的；hello 说能续接（没有这个字段的旧版 cca，App 不给「续接」和「允许续接会话」）" 'printf "%s" "$out" | jok "[[p[\"launch\"], p[\"manage\"], p[\"resume\"]] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [[False, False, True]] and [p[\"resume\"] for p in d[\"peers\"] if p[\"id\"] == \"$DPID\"] == [False] and has(d[\"launcher\"], {\"running\": True, \"peers\": 0})" && gj hello | jok "d[\"resume\"] == 1"'
+out=$(run cca remote allow phone view 2>&1); rc=$?
+ok "改成只让看：续接会话也跟着关掉；一台要等的都没有了：LaunchAgent 卸掉、后台进程停了" '[ $rc -eq 0 ] && lal | jok "[p[\"resume\"] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [False]" && [ ! -e "$LAF" ] && ! kill -0 "$la_pid" 2>/dev/null'
+run cca remote allow phone control >/dev/null 2>&1
+out=$(run CCA_TTY="$(ans y)" cca remote allow phone resume on 2>&1); rc=$?
+la_up; la_rc=$?; la_pid=$(cat "$LAP" 2>/dev/null)
+out2=$(run cca remote allow phone resume off 2>&1 </dev/null); rc2=$?
+ok "改回看和操作：不跟着回来，要再开一次；终端里答是：打开。关掉不用同意，卸掉、停了" '[ $rc -eq 0 ] && [ $la_rc -eq 0 ] && [ -n "$la_pid" ] && [ $rc2 -eq 0 ] && printf "%s" "$out2" | grep -q "「phone」不能再" && lal | jok "[p[\"resume\"] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [False]" && [ ! -e "$LAF" ] && ! kill -0 "$la_pid" 2>/dev/null'
 out=$(runev CCA_GRANT="remote_launch:$WPID" cca remote allow "$WPID" launch on 2>&1); rc=$?
 la_up; la_rc=$?; la_pid=$(cat "$LAP" 2>/dev/null)
 ok "再打开远程启动（下面接着测取消配对）" '[ $rc -eq 0 ] && [ -f "$LAF" ] && [ $la_rc -eq 0 ] && [ -n "$la_pid" ]'

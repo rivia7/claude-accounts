@@ -8,16 +8,19 @@
 //! 环境、当前目录让它 `run` 一下 env、pwd 看。
 
 use kit::check::{assert_has, first_cols};
-use kit::fleet::{Device, Team};
+use kit::fleet::{self, CliSession, Device, Team};
 use kit::fsx::{self, wait_for};
 use kit::harness::{Ctx, Module};
 use kit::json::Value;
+use kit::proc::Cmd;
 use kit::relay::{
-    self, cols, frame, has, parsed, secs, Base, Popen, Reader, SpecPeer, DETACH, END, EXIT, HELLO, INPUT, LAUNCH, MANAGE, OUTPUT,
-    TOPIC,
+    self, cols, frame, has, parsed, secs, Base, Old, Popen, Reader, SpecPeer, DETACH, END, EXIT, HELLO, INPUT, LAUNCH, MANAGE,
+    OUTPUT, TOPIC,
 };
+use kit::sandbox::ident;
 use kit::{case, crypto, list, obj};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::time::Duration;
 
 pub const MODULE: Module = Module {
@@ -34,8 +37,10 @@ pub const MODULE: Module = Module {
         case!(a_fast_template_names_an_opus_that_has_it),
         case!(a_swarm_template_launches_a_lead),
         case!(a_session_opens_with_review),
+        case!(a_phone_resumes_a_session),
         case!(a_machine_launches_a_session),
         case!(a_risky_launch_asks_first),
+        case!(a_risky_resume_asks_first),
         case!(a_quick_yes_waits_for_the_launcher),
         case!(a_phone_manages_the_host),
         case!(session_limits_refuse_account_busy_and_rate),
@@ -839,6 +844,241 @@ fn a_session_opens_with_review(t: &mut Ctx) {
     assert_eq!(v.wait(), 0);
 }
 
+/// 账号的状态里以前的会话：内容简介 → 怎么续接（那一行的第 15 样：[会话的编号, 用哪个账号]；没有这一样的是空的）
+fn past_of(st: &Value) -> BTreeMap<String, Vec<String>> {
+    let row = |r: &Value| {
+        let again = r.list().get(14).map(|x| x.list().iter().map(|v| v.str().to_string()).collect());
+        (r.list()[12].str().to_string(), again.unwrap_or_default())
+    };
+    st["cost"]["sessions"].list().iter().map(row).collect()
+}
+
+/// 续接以前的会话（docs/dev/launch.md「在手机上续接会话」）：和远程启动、远程管理分开允许，只给能操作的手机。手机从账号的状态里拿到会话的
+/// 编号和原来的账号，请启动器接着它：文件夹、参数是这台机器照记录定的（三种工具各有各的写法），换一个账号也行；原来的账号没有了的要先选一个。
+/// 续接不了的说为什么、一个会话都不起。关掉以后编号、说明都没了，硬要续接的不做；日志里不写是哪个会话
+fn a_phone_resumes_a_session(t: &mut Ctx) {
+    let fx = Base::new(t);
+    let (a, b, c) = (fx.device("box"), fx.device("phone"), fx.device("mac"));
+    fx.machines(&[&a, &b, &c]);
+    let peer = phone(&fx, &a, &b);
+    let pid = peer.pid.clone();
+    let mac = machine(&a, &c);
+    // 这台机器上的账号：Claude 的 alice（Team 给的）和 dave，ChatGPT 的 bob，Gemini 的 carol；会话都走这台服务器
+    fsx::write_json(a.cca.join("accounts.json"), &obj! { Device::KEY => "US-A", "dave(dave@example.com)" => "US-A" });
+    fsx::write_json(a.cca.join("codex.json"), &obj! { "bob(bob@example.com)" => "US-A" });
+    fsx::write_json(a.cca.join("agy.json"), &obj! { "carol(carol@example.com)" => "US-A" });
+    let work = relay::work(&a);
+    let (moved, nowhere) = (work.join("old"), Path::new(""));
+    std::fs::create_dir(&moved).expect("建文件夹");
+    // agy 的会话在哪个文件夹记在它的会话索引里：没有 sqlite3 读不了，那一个不续接
+    let has_db = std::process::Command::new("sqlite3").arg("-version").output().is_ok_and(|o| o.status.success());
+    let ids = ["a", "b", "c", "d", "e", "f"].map(|x| format!("{}-0000-4000-8000-000000000000", x.repeat(8)));
+    let [login, colors, logs, left, away, lost] = &ids;
+    relay::past_sessions(
+        &a,
+        &[
+            Old { tool: "claude", id: login, who: "alice@example.com", dir: &work, topic: "修登录页" },
+            Old {
+                tool: "agy", id: colors, who: "carol@example.com", dir: if has_db { &work } else { nowhere }, topic: "改配色"
+            },
+            Old { tool: "codex", id: logs, who: "bob@example.com", dir: &work, topic: "查日志" },
+            Old { tool: "claude", id: left, who: "erin@example.com", dir: &work, topic: "删掉的账号的" },
+            Old { tool: "claude", id: away, who: "alice@example.com", dir: &moved, topic: "搬走了" },
+            Old { tool: "agy", id: lost, who: "carol@example.com", dir: nowhere, topic: "没记在哪" },
+        ],
+    );
+
+    // 只给能操作的手机
+    let r = a.run(&["remote-allow", &mac, "resume", "on"]);
+    assert!(r.code != 0 && r.err.contains("不是手机"), "{r:?}");
+    a.ok(&["remote-allow", &pid, "view"]);
+    let r = a.run(&["remote-allow", &pid, "resume", "on"]);
+    assert!(r.code != 0 && r.err.contains("先让它能看和操作"), "{r:?}");
+    a.ok(&["remote-allow", &pid, "control"]);
+    // 还没允许：手机知道这台电脑会这一样（说怎么打开），会话都没有编号
+    relay::publish(&a);
+    let st = wait_for("账号的状态", secs(30), || peer.status());
+    assert_eq!((st["resume_launch"].i64(), st.get("resume").is_none()), (1, true), "{st}");
+    let past = past_of(&st);
+    assert!(past.len() == ids.len() && past.values().all(Vec::is_empty), "{st}");
+    // 允许：和远程启动、远程管理各是各的
+    assert_eq!(a.ok(&["remote-allow", &pid, "resume", "on"]), "phone\n");
+    let team = fx.team.id.as_str();
+    let show = || a.ok(&["remote-allow", "--show", "phone"]);
+    assert_eq!(first_cols(&show(), 8), [pid.as_str(), "phone", "1", "control", "0", team, "0", "1"]);
+    for (what, code) in [("resume", 0), ("launch", 1), ("manage", 1)] {
+        assert_eq!(a.run(&["remote-launcher", "wanted", what]).code, code, "{what}");
+    }
+
+    // 手机上：每个会话一个按配对算的编号，原来的账号还在的带着它的编号；会话 id、邮箱都不给
+    relay::publish(&a);
+    let st = wait_for("允许以后的状态", secs(30), || peer.status().filter(|s| s["resume"].as_bool() == Some(true)));
+    let acct = |name: &str| {
+        let found = st["accounts"].list().iter().find(|x| x["name"].str() == name).map(|x| x["id"].str().to_string());
+        found.unwrap_or_else(|| panic!("没有 {name}：{st}"))
+    };
+    let past = past_of(&st);
+    let own = |topic: &str| past[topic].get(1).cloned();
+    assert_eq!(
+        (own("修登录页"), own("查日志"), own("改配色")),
+        (Some(acct("alice")), Some(acct("bob")), Some(acct("carol"))),
+        "{st}"
+    );
+    assert_eq!(own("删掉的账号的"), None, "原来的账号不在账号列表里了：只有会话的编号");
+    let tags: BTreeSet<&str> = past.values().map(|x| x[0].as_str()).collect();
+    assert!(tags.len() == ids.len() && tags.iter().all(|x| x.len() == 16), "{past:?}");
+    assert!(ids.iter().all(|id| !st.compact().contains(id.as_str())) && !st.compact().contains("example.com"), "{st}");
+
+    // 启动器的说明：能续接，起不了新的会话（没有模板、账号）
+    let mut l = launcher(&a);
+    let (lsid, doc) = wait_for("启动器的说明", secs(30), || peer.launcher());
+    assert_eq!(cols(&doc, &["rs", "launch", "t", "accounts"]), list![true, false, list![], list![]], "{doc}");
+    assert!(doc.get("rv").is_none() && doc.get("m").is_none(), "{doc}");
+    let ask = |topic: &str, account: Option<&str>| {
+        let mut v = obj! { "v" => 1, "s" => past[topic][0].as_str(), "c" => 250, "r" => 30 };
+        if let Some(x) = account {
+            v.as_obj_mut().expect("对象").insert("a", x);
+        }
+        v
+    };
+    // 接着它起的会话：叫什么、客户端收到的参数、在哪个文件夹
+    let resumed = |lsid: &str, ask: &Value, who: &str, args: &str| {
+        relay::join_gap();
+        let got = peer.launch(lsid, ask);
+        assert_eq!((got["v"].i64(), got["ok"].as_bool()), (1, Some(true)), "{ask}：{got}");
+        let sid = got["sid"].str().to_string();
+        let row = wait_for("新会话", secs(30), || peer.sessions().into_iter().find(|s| s["sid"].str() == sid));
+        assert_eq!(cols(&row, &["name", "cwd"]), list![who, "~/work"]);
+        let (s, ch) = peer.attach(&sid);
+        let mut r = Reader::new(s, ch.expect("握手：宿主的证明对得上"));
+        r.send(&frame(HELLO, &[1, 0, 0, 250, 0, 30]));
+        r.until(|out| has(out, format!("args=[{args}]>")));
+        r.send(&frame(INPUT, b"run /bin/sh -c pwd>pwd.txt\n"));
+        r.until(|out| has(out, "<ran 0>"));
+        assert_eq!(fsx::read_text(work.join("pwd.txt")).trim_end(), work.to_str().expect("UTF-8"));
+        r.send(&frame(INPUT, b"exit 0\n"));
+        assert!(has(r.until(|out| has(out, "<EXIT")), "<EXIT 0>"));
+    };
+    let no = |lsid: &str, ask: &Value| {
+        relay::join_gap();
+        let got = peer.launch(lsid, ask);
+        (refused(&got).0, got["text"].str().to_string())
+    };
+    // 起的就是 cca resume：给工具什么参数由它定（Codex 是接着还是分叉一份，要登录以后才知道），三种工具一样
+    let args = |id: &str, key: &str| format!("'resume', '{id}', '@{key}'");
+    let by_alice = args(login, Device::KEY);
+    let by_dave = |id: &str| args(id, "dave(dave@example.com)");
+    // 不说用哪个账号：用它原来的
+    resumed(&lsid, &ask("修登录页", None), "alice", &by_alice);
+    resumed(&lsid, &ask("查日志", None), "bob", &args(logs, "bob(bob@example.com)"));
+    if has_db {
+        resumed(&lsid, &ask("改配色", None), "carol", &args(colors, "carol(carol@example.com)"));
+    } else {
+        resumed(&lsid, &ask("搬走了", Some(&acct("dave"))), "dave", &by_dave(away));
+    }
+    // 原来的账号没有了的，选了一个就行
+    resumed(&lsid, &ask("删掉的账号的", Some(&acct("dave"))), "dave", &by_dave(left));
+    // 一分钟最多起 4 个（和照模板起的算在一起）；换一个启动器接着测
+    assert_eq!(no(&lsid, &ask("修登录页", None)).0, "rate");
+    l.signal(libc::SIGTERM);
+    assert_eq!(l.wait(secs(15)), 0);
+    wait_for("旧的下线", secs(30), || peer.launcher().is_none().then_some(()));
+    let mut l = launcher(&a);
+    let (again, _) = wait_for("新的启动器", secs(30), || peer.launcher());
+    assert_eq!(again, lsid, "重开的还是同一个编号");
+    // 原来的账号还在，换一个也行
+    resumed(&lsid, &ask("修登录页", Some(&acct("dave"))), "dave", &by_dave(login));
+
+    // 续接不了的
+    let no = |ask: &Value| no(&lsid, ask);
+    // Team 不再分配、还没定删除还是保留的账号：手机上那一行记着（没允许远程管理：只有编号，不说是哪个 Team），硬要用它的不做；定了保留的照旧
+    let dave = ident("dave@example.com");
+    a.config_edit(|c| {
+        c.insert("team_dropped", obj! { &dave => obj! { "team" => team, "name" => "测试组" } });
+    });
+    relay::publish(&a);
+    let dropped = |st: &Value| -> Vec<(String, Value)> {
+        let rows = st["accounts"].list().iter().filter(|x| x.get("dropped").is_some());
+        rows.map(|x| (x["name"].str().to_string(), x["dropped"].clone())).collect()
+    };
+    let marked =
+        wait_for("手机看到 dave 不再分配了", secs(30), || peer.status().map(|s| dropped(&s)).filter(|d| !d.is_empty()));
+    let [(name, what)] = marked.as_slice() else { panic!("{marked:?}") };
+    assert!(name == "dave" && what["id"].str().len() == 16 && what.as_obj().is_some_and(|o| o.len() == 1), "{marked:?}");
+    let (code, text) = no(&ask("修登录页", Some(&acct("dave"))));
+    assert!(code == "dropped" && text.contains("Team 不再分配"), "{code}：{text}");
+    a.ok(&["team-dropped", "keep", "claude:dave@example.com"]);
+    resumed(&lsid, &ask("删掉的账号的", Some(&acct("dave"))), "dave", &by_dave(left));
+    let with = |topic: &str, more: &[(&str, Value)]| {
+        let mut v = ask(topic, None);
+        for (k, x) in more {
+            v.as_obj_mut().expect("对象").insert(*k, x.clone());
+        }
+        v
+    };
+    assert_eq!(no(&ask("删掉的账号的", None)).0, "need_account");
+    // 这台机器上没有这个账号；ChatGPT 的账号接不了 Claude Code 的会话
+    assert_eq!(no(&ask("修登录页", Some("0123456789abcdef"))).0, "no_account");
+    assert_eq!(no(&ask("修登录页", Some(&acct("bob")))).0, "no_account");
+    assert_eq!(no(&with("修登录页", &[("s", "0123456789abcdef".into())])).0, "no_record");
+    // 又说会话又说模板、带着开场白：看不懂
+    assert_eq!(no(&with("修登录页", &[("t", "0123abcd".into()), ("h", "0123456789abcdef".into())])).0, "bad");
+    assert_eq!(no(&with("修登录页", &[("l", "看看 README".into())])).0, "bad");
+    // 这台机器上还没选由谁评审
+    assert_eq!(no(&with("修登录页", &[("rv", true.into())])).0, "no_reviewer");
+    // 没允许远程启动：照模板的不起
+    assert_eq!(no(&obj! { "v" => 1, "t" => "0123abcd", "h" => "0123456789abcdef", "c" => 80, "r" => 24 }).0, "denied");
+    // 文件夹不在了、没记下在哪个文件夹
+    std::fs::remove_dir(&moved).expect("删文件夹");
+    let (code, text) = no(&ask("搬走了", None));
+    assert!(code == "no_dir" && text.contains("~/work/old"), "{code}：{text}");
+    let (code, text) = no(&ask("没记在哪", None));
+    assert!(code == "no_dir" && text.contains("cca resume"), "{code}：{text}");
+    // 还开着（这台机器的终端里）：两边会往同一份记录里写。当它的是一个真的进程：Linux 上辅助程序看 /proc（什么时候起来的要对得上），
+    // macOS 上问假的 ps（一律说 T0）
+    let started = if cfg!(target_os = "linux") { fleet::now() as i64 } else { fleet::t0_epoch() };
+    let mut open = Cmd::new("/bin/sleep").arg("600").spawn().expect("起来");
+    fleet::session(&a, &CliSession { pid: open.pid().into(), started, ..CliSession::default() });
+    let (home, mark) = (a.acct(Device::KEY), format!("cli-{}.json", open.pid()));
+    let live = obj! {
+        "v" => 1, "tool" => "claude", "id" => Device::acct_ident(), "pid" => open.pid(), "usd" => 0.5, "now" => login.as_str(),
+        "s" => obj! { login.as_str() => obj! { "b" => 0, "l" => 0.5 } },
+    };
+    fsx::write_json(home.join("live").join(&mark), &live);
+    let (code, text) = no(&ask("修登录页", None));
+    assert!(code == "running" && text.contains("还开着"), "{code}：{text}");
+    assert_eq!(a.ok(&["remote-list", "--local"]), "", "续接不了的一个会话都没起");
+    // 关掉了：又能续接
+    open.stop().expect("停掉");
+    std::fs::remove_file(home.join(&mark)).expect("删登记");
+    resumed(&lsid, &ask("修登录页", None), "alice", &by_alice);
+
+    // 换成只让远程启动：说明里不再说能续接，硬要续接的不做；手机那一份里也没有编号了
+    a.ok(&["remote-allow", &pid, "launch", "on"]);
+    a.ok(&["remote-allow", &pid, "resume", "off"]);
+    wait_for("说明里不能续接了", secs(30), || peer.launcher().filter(|(_, d)| d.get("rs").is_none()));
+    let (code, text) = no(&ask("修登录页", None));
+    assert!(code == "denied" && text.contains("续接"), "{code}：{text}");
+    relay::publish(&a);
+    let st = wait_for("关掉以后的状态", secs(30), || peer.status().filter(|s| s.get("resume").is_none()));
+    assert!(past_of(&st).values().all(Vec::is_empty), "{st}");
+    // 改成只看：允许过的跟着清掉，改回能操作时不自己打开；没有手机要了，启动器自己退出
+    a.ok(&["remote-allow", &pid, "resume", "on"]);
+    a.ok(&["remote-allow", &pid, "view"]);
+    a.ok(&["remote-allow", &pid, "control"]);
+    assert_eq!(first_cols(&show(), 8), [pid.as_str(), "phone", "1", "control", "0", team, "0", "0"]);
+    assert_eq!(l.wait(secs(20)), 0);
+
+    // 日志：哪台手机、续接、起没起成；不写是哪个会话
+    let log = log_of(&a);
+    for code in ["rate", "dropped", "need_account", "no_account", "no_record", "bad", "no_reviewer", "denied", "no_dir", "running"]
+    {
+        assert!(log.contains(&format!("没起（{code}）")), "{code}：{log}");
+    }
+    assert!(log.contains("phone") && log.contains("续接以前的会话") && log.contains("起了会话"), "{log}");
+    assert!(ids.iter().all(|id| !log.contains(id.as_str())) && past.keys().all(|topic| !log.contains(topic.as_str())), "{log}");
+}
+
 fn machine(a: &Device, b: &Device) -> String {
     let mut p = Popen::spawn(&mut relay::helper_cmd(a, &["remote-pair-show"]));
     let line = p.out_line();
@@ -993,9 +1233,11 @@ fn a_machine_launches_a_session(t: &mut Ctx) {
     assert!(r.code == 65 && r.err.contains("「box」现在没让这台机器远程启动会话"), "{r:?}");
 }
 
+/// [`share_an_exit`] 加的账号
+const BOB: &str = "副号(bob@example.com)";
+
 /// box 上再加一个账号「副号」，和 alice 用同一个节点 node；打开启动前的检查（默认关着，测试的环境里整个关掉）：用哪一个起都要先问
 fn share_an_exit(a: &mut Device, node: &str) {
-    const BOB: &str = "副号(bob@example.com)";
     a.env.remove("CCA_RISK");
     let table = a.cca.join("accounts.json");
     let mut tab = fsx::read_json(&table);
@@ -1017,6 +1259,27 @@ fn end_sessions(a: &Device) {
         }
         doc["sessions"].list().is_empty().then_some(())
     });
+}
+
+/// 手机请启动器起一个（req），发现了风险的照样启动：问到的那一样选第 pick(标题) 种，带着它给的授权再说一次。给出问了哪几样（最多 most 样）、
+/// 起来的会话的编号
+fn launch_anyway(peer: &SpecPeer, lsid: &str, req: &Value, most: usize, pick: impl Fn(&str) -> usize) -> (Vec<String>, String) {
+    let (mut asked, mut req) = (Vec::new(), req.clone());
+    loop {
+        relay::join_gap();
+        let got = peer.launch(lsid, &req);
+        if got["ok"].as_bool() == Some(true) {
+            return (asked, got["sid"].str().to_string());
+        }
+        assert_eq!(refused(&got).0, "risk_confirm", "{req}：{got}");
+        let title = got["risk"]["title"].str();
+        let g = got["risk"]["choices"].list()[pick(title)]["grant"].str();
+        asked.push(title.to_string());
+        assert!(asked.len() <= most, "来回问：{asked:?}");
+        let visible = g.bytes().all(|b| (0x21..=0x7e).contains(&b));
+        assert!(visible && g.len() <= 160 && g.starts_with("risk_conflict"), "手机上只有这样的才带得回去：{g}");
+        req.as_obj_mut().expect("对象").insert("g", g);
+    }
 }
 
 /// 那台机器启动前的检查发现了可以照样启动的风险：哪一头起的都先问，选了照样启动的带着它给的授权再说一次。这里连着两样：两个账号共用
@@ -1049,27 +1312,7 @@ fn a_risky_launch_asks_first(t: &mut Ctx) {
     let started = || log_of(&a).matches("起了会话").count();
 
     // 手机上起一个，头一种照样启动的都选：起好以前问了哪几样
-    let from_phone = || {
-        let (mut asked, mut grant) = (Vec::new(), None::<String>);
-        loop {
-            let mut req = ask_as(&id, &digest, None, &bob);
-            if let Some(g) = &grant {
-                req.as_obj_mut().expect("对象").insert("g", g.as_str());
-            }
-            relay::join_gap();
-            let got = peer.launch(&lsid, &req);
-            if got["ok"].as_bool() == Some(true) {
-                return asked;
-            }
-            assert_eq!(refused(&got).0, "risk_confirm", "带着 {grant:?}：{got}");
-            asked.push(got["risk"]["title"].str().to_string());
-            assert!(asked.len() <= ASKED.len(), "来回问：{asked:?}");
-            let g = got["risk"]["choices"].list()[0]["grant"].str().to_string();
-            let visible = g.bytes().all(|b| (0x21..=0x7e).contains(&b));
-            assert!(visible && g.len() <= 160 && g.starts_with("risk_conflict:"), "手机上只有这样的才带得回去：{g}");
-            grant = Some(g);
-        }
-    };
+    let from_phone = || launch_anyway(&peer, &lsid, &ask_as(&id, &digest, None, &bob), ASKED.len(), |_| 0).0;
     assert_eq!(from_phone(), ASKED);
 
     // 终端里：当场问，回车是不启动；照样启动的接着问下一样，都同意了就起、接进去
@@ -1134,6 +1377,66 @@ fn a_risky_launch_asks_first(t: &mut Ctx) {
     assert_eq!(started(), before + 2);
     // 那台机器记下来了：这个项目换账号不再问，别的照问
     assert_eq!(from_phone(), ASKED[..1]);
+    end_sessions(&a);
+    l.signal(libc::SIGTERM);
+    assert_eq!(l.wait(secs(15)), 0);
+}
+
+/// 那台机器开着启动前的检查，手机用别的账号续接 Claude Code 的对话：同照模板起的，先问，最后一样是「要继续的是另一个账号的对话」。选复制一份再
+/// 继续的，启动器先复制好去掉原账号标识的那一份、起的是它，原来的不动；选直接继续的照旧交给 cca resume
+fn a_risky_resume_asks_first(t: &mut Ctx) {
+    const ASKED: [&str; 2] = ["两个账号共用一个出口", "要继续的是另一个账号的对话"];
+    let fx = Base::new(t);
+    let (mut a, b) = (fx.device("box"), fx.device("phone"));
+    share_an_exit(&mut a, "US-A");
+    fx.machines(&[&a, &b]);
+    let peer = phone(&fx, &a, &b);
+    let id = "aaaaaaaa-0000-4000-8000-000000000000";
+    relay::past_sessions(&a, &[Old { tool: "claude", id, who: "alice@example.com", dir: &relay::work(&a), topic: "修登录页" }]);
+    // 会话记录里写着它是 alice 的；各个账号的 projects 都指着共享的那一份（真的 cca 就这样）
+    let projects = a.home.join(".claude/projects");
+    std::os::unix::fs::symlink(&projects, a.acct(BOB).join("claude/projects")).expect("建链接");
+    let project = std::fs::read_dir(&projects).expect("列得出来").next().expect("有一个").expect("读得出来").path();
+    let record = project.join(format!("{id}.jsonl"));
+    let owner = obj! { "type" => "session-owner", "accountUuid" => "uuid-alice", "organizationUuid" => "org-1", "sessionId" => id };
+    let was = fsx::read_text(&record) + &owner.compact() + "\n";
+    fsx::write(&record, &was);
+    let copies = || -> Vec<String> {
+        let names = std::fs::read_dir(&project).expect("列得出来").map(|e| e.expect("读得出来").file_name());
+        let names = names.map(|n| n.to_str().expect("UTF-8").trim_end_matches(".jsonl").to_string());
+        names.filter(|n| n != id).collect()
+    };
+
+    a.ok(&["remote-allow", &peer.pid, "resume", "on"]);
+    relay::publish(&a);
+    let st = wait_for("允许以后的状态", secs(30), || peer.status().filter(|s| s["resume"].as_bool() == Some(true)));
+    let bob = st["accounts"].list().iter().find(|x| x["name"].str() == "副号").expect("有「副号」")["id"].str();
+    let req = obj! { "v" => 1, "s" => past_of(&st)["修登录页"][0].as_str(), "c" => 250, "r" => 30, "a" => bob };
+    let mut l = launcher(&a);
+    let (lsid, _) = wait_for("启动器的说明", secs(30), || peer.launcher());
+    // 最后那一样选第 nth 种：问了哪几样、起来的会话收到的参数对不对
+    let resumed = |nth: usize, args: &dyn Fn() -> String| {
+        let (asked, sid) = launch_anyway(&peer, &lsid, &req, ASKED.len(), |title| if title == ASKED[1] { nth } else { 0 });
+        assert_eq!(asked, ASKED);
+        wait_for("新会话", secs(30), || peer.sessions().into_iter().find(|s| s["sid"].str() == sid));
+        let (s, ch) = peer.attach(&sid);
+        let mut r = Reader::new(s, ch.expect("握手：宿主的证明对得上"));
+        r.send(&frame(HELLO, &[1, 0, 0, 250, 0, 30]));
+        let args = args();
+        r.until(|out| has(out, format!("args=[{args}]>")));
+        r.send(&frame(INPUT, b"exit 0\n"));
+        r.until(|out| has(out, "<EXIT"));
+    };
+    resumed(1, &|| format!("'resume', '{id}', '@{BOB}'"));
+    assert_eq!(copies(), Vec::<String>::new(), "启动器自己不复制：起来的 cca 照平常的来");
+    resumed(0, &|| {
+        let made = copies();
+        let [copy] = made.as_slice() else { panic!("复制了一份：{made:?}") };
+        let text = fsx::read_text(project.join(format!("{copy}.jsonl")));
+        assert!(text.contains(copy.as_str()) && !text.contains("uuid-alice") && !text.contains(id), "{text}");
+        format!("'@{BOB}', '--', '--resume', '{copy}'")
+    });
+    assert_eq!(fsx::read_text(&record), was, "原来的不动");
     end_sessions(&a);
     l.signal(libc::SIGTERM);
     assert_eq!(l.wait(secs(15)), 0);

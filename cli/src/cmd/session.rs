@@ -24,7 +24,7 @@ use crate::py::text;
 use crate::py::time::{strptime_local, time};
 use crate::py::{die, Fail, R};
 use crate::{dict, err, out, re};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 
 /// 这个模块移植好的子命令
@@ -831,14 +831,19 @@ pub fn cli_marks(key: &str) -> Vec<Dict> {
 }
 
 /// `cli_marks`，再带上这次会话现在花了多少（`usd`：状态栏的命令、Codex 的 notify 记下的，meter/live.rs；有才带，agy 只记会话的
-/// （本次金额关着）不带）和它在哪个远程会话里（`hs`：会话宿主的编号）：_gui state、`cca remote list` 用（上报进程、折合金额用不着，不读那些文件）
+/// （本次金额关着）不带）、它在哪个远程会话里（`hs`：会话宿主的编号）和里面开着哪个会话（`sid`：`live::current`）：_gui state、
+/// `cca remote list` 用（上报进程、折合金额用不着，不读那些文件）
 pub fn cli_marks_usd(key: &str) -> Vec<Dict> {
     use crate::cmd::meter::live;
     let (d, aid) = (adir(key), acct_id(key, t()));
     let marks = cli_marks_at(&d, key);
     for m in &marks {
         let pid = m.get("pid").and_then(|p| p.as_int());
-        if let Some(l) = pid.and_then(|pid| live::load(&d, &aid, pid)).filter(|l| !l.truthy("q")) {
+        let l = pid.and_then(|pid| live::load(&d, &aid, pid));
+        if let Some(sid) = l.as_ref().and_then(live::current) {
+            m.set("sid", sid);
+        }
+        if let Some(l) = l.filter(|l| !l.truthy("q")) {
             m.set("usd", live::usd_of(&l));
             if let Some(h) = l.str("hs").filter(|h| re!(r"[0-9a-f]{32}").fullmatch(h).is_some()) {
                 m.set("hs", &*h);
@@ -869,6 +874,28 @@ pub fn cli_marks_at(d: &str, key: &str) -> Vec<Dict> {
 /// lstart 只到秒
 pub fn cli_alive(pid: i64, started: i64, starts: &HashMap<i64, i64>) -> bool {
     starts.get(&pid).is_some_and(|s| (s - started).abs() <= 1)
+}
+
+/// 这几个登记里还在运行的各开着哪个会话，记进 into（`工具:会话 id`）：续接以前看它开没开着（cmd/past.rs）。状态栏关着的 Claude Code
+/// 会话没有记下是哪个，认不出来
+pub fn cli_open(tool: &str, marks: &[Dict], starts: &HashMap<i64, i64>, into: &mut HashSet<String>) {
+    let int = |m: &Dict, k: &str| m.at(k).as_int().unwrap_or(0);
+    for m in marks.iter().filter(|m| cli_alive(int(m, "pid"), int(m, "started"), starts)) {
+        into.extend(m.str("sid").map(|sid| format!("{tool}:{sid}")));
+    }
+}
+
+/// 三种工具的账号现在各开着哪些会话（`cli_open`）；各张账号表要先读好（`ctx`）
+pub fn cli_open_all() -> HashSet<String> {
+    let mut out = HashSet::new();
+    for tool in tools() {
+        let _using = crate::core::tool::Using::tool(tool);
+        let keys = tool.tab().map(|t| t.keys()).unwrap_or_default();
+        let marks: Vec<Dict> = keys.iter().flat_map(|k| cli_marks_usd(k)).collect();
+        let pids: Vec<i64> = marks.iter().filter_map(|m| m.at("pid").as_int()).collect();
+        cli_open(tool.name, &marks, &proc_starts(&pids), &mut out);
+    }
+    out
 }
 
 /// _gui state 里账号的 cli：还在运行的会话有几个、最早那个从什么时候开始；记下了花多少的那几个（官方账号，状态栏开着）再带上它们

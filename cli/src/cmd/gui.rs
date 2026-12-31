@@ -12,7 +12,7 @@ use super::keyshare::keyshare_error;
 use super::launchers::{launcher_badges, launcher_names};
 use super::leak::coffee_parse;
 use super::presence::app_proc_re;
-use super::session::{cli_marks_usd, cli_view, gui_procs, proc_starts};
+use super::session::{cli_marks_usd, cli_open, cli_view, gui_procs, proc_starts};
 use super::usage::{parse_ts, sync::Synced, usage_entry, usage_latest, usage_row, usage_weeks_groups_view, usage_weeks_view};
 use super::{arg, arity, Cmd};
 use crate::cmd::secrets::{kc_hints, kc_list, kc_slot, py_in};
@@ -861,6 +861,8 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
     let entries = out.list("tools").expect("刚建的");
     let mut enabled_ids: Vec<&'static str> = Vec::new();
     let mut counts: Vec<HubKind> = Vec::new();
+    // 各账号现在开着的会话（`工具:会话 id`；cost_sessions[].resume 的 running）
+    let mut open = std::collections::HashSet::new();
     // 账号浏览器的安装引导、Team 的配置几个账号共用的一份（用到才读：只有 macOS 上的官方账号有）
     let browser: BrowserEnv = std::cell::LazyCell::new(super::browser::setup::Env::load);
     for tool in tools() {
@@ -912,6 +914,7 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
             // 没有登记时不跑 ps
             let pids: Vec<i64> = marks.iter().flat_map(|(_, ms)| ms.iter().map(|m| m.at("pid").as_int().unwrap_or(0))).collect();
             let starts = proc_starts(&pids);
+            marks.iter().for_each(|(_, ms)| cli_open(tool.name, ms, &starts, &mut open));
             let accounts = List::new();
             for ((k, v), (_, ms)) in table.items().into_iter().zip(marks.iter()) {
                 accounts.push(gui_account(&c, &k, &v, &procs, &badges, &pm, &src, &aliases, &mut env, now, cli_view(ms, &starts))?);
@@ -948,7 +951,9 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
     let total = cv.total(&enabled_ids);
     // 并行评审评过的会话（PROTOCOL 2.2 的 reviews：App 的评审导图；review/log.rs），折合金额关着也有
     let logged = super::review::logs();
-    out.set("reviews", super::review::map(&logged));
+    let published = crate::cmd::cost::Published::load();
+    let desk = super::past::Desk::new(&c, open, &published, &logged);
+    out.set("reviews", super::review::map(&logged, &desk));
     // 这台设备上的会话各花了多少（PROTOCOL 2.2 的 cost_sessions：最后使用的在前，cost_sessions_by_usd：金额多的在前；App 的「会话用量」
     // 按时间、按金额，cost/sessions.rs；只在本机，不经 Team 同步；每种工具各最多 SESS_STATE 个）：折合金额用不了时和 cost_total 一样是 null
     let (sessions, by_usd) = if matches!(total, V::None) {
@@ -956,7 +961,7 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
     } else {
         let links = super::review::Links::new(&logged);
         let orders = [SessOrder::Recent, SessOrder::Usd];
-        let mut two = sessions_views(&enabled_ids, SESS_STATE, now, &orders, &links).into_iter().map(V::from);
+        let mut two = sessions_views(&published, &enabled_ids, SESS_STATE, now, &orders, &links, &desk).into_iter().map(V::from);
         (two.next().unwrap_or(V::None), two.next().unwrap_or(V::None))
     };
     // 实际模型里认不出是哪个账号的（PROTOCOL 2.2 的顶层 actual_models：Antigravity App 里的、不经 cca 启动的 agy 的）：折合金额用不了、

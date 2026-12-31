@@ -10,6 +10,9 @@ import UIKit
 ///   `launch size 列 行`（新会话照多大起）、`launch ok <新会话的编号>` / `launch fail <原因码> <App 说的那句话>`；起来了接着像 -test-attach 那样
 ///   接入它（`state open` …，后面几项照样）。那台电脑的 cca 让挑账号时（3.7.10 起）挑 `-test-account <名字>` 给的那个，没给的话能挑的只有
 ///   一个时挑它，挑不出来是 `launch fail no_pick`
+/// - `-test-resume <会话的编号>`（HostResume.id；可以再给 `-test-account <名字>`）：同上，等「会话与评审」里有这个以前的会话，照「续接」那样请电脑
+///   接着它（给了名字的照「换个账号续接」）→ `resume ok <新会话的编号>` / `resume fail <原因码> <App 说的那句话>`（列表里没有它是 no_past，
+///   没有叫这个名字、能换成的账号是 no_pick）；起来了接着像 -test-attach 那样
 /// - `-test-restore`（不带 -test-pair、-test-attach）：当成被系统关掉以后再打开，照场景里记着的接上（AppModel.restore；别的 -test- 开关在时
 ///   不接，-test-open 除外），等它把终端接上、显示出来 → `restored 会话编号` / `restore fail none`（60 秒没有），接着像 -test-attach 那样（`state open` …，后面几项照样）
 /// - `-test-open <链接>`：当成点了小组件、别处的链接（AppModel.open），再看 10 秒有没有终端显示出来 → `opened 会话编号` / `opened none`
@@ -115,6 +118,9 @@ enum TestDriver {
         if let id = value("-test-launch") {
             guard let launched = await launch(model, id) else { return }
             t = launched
+        } else if let id = value("-test-resume") {
+            guard let resumed = await resume(model, id) else { return }
+            t = resumed
         } else if args.contains("-test-restore") {
             var restored: TerminalSession?
             for _ in 0..<600 where restored == nil {
@@ -471,6 +477,46 @@ enum TestDriver {
             return nil
         }
         say("launch ok \(t.session.sid)")
+        return t
+    }
+
+    /// 等电脑列出这个以前的会话（用量里的、评审导图上的），照「续接」那样请它接着（AppModel.resume），起来了是新会话的终端
+    private static func resume(_ model: AppModel, _ id: String) async -> TerminalSession? {
+        var found: PastSession?
+        for _ in 0..<60 where found == nil {
+            await model.fetch()
+            for p in model.peers {
+                guard let h = model.status(p) else { continue }
+                if let s = h.cost?.sessions.first(where: { $0.resume?.id == id }), let r = s.resume {
+                    found = PastSession(peer: p, tool: s.tool, resume: r, topic: s.topic, dir: s.dir)
+                } else if let s = h.reviews.first(where: { $0.resume?.id == id }), let r = s.resume {
+                    found = PastSession(peer: p, tool: s.tool, resume: r, topic: s.topic, dir: s.dir)
+                }
+                if found != nil { break }
+            }
+            if found == nil { try? await Task.sleep(for: .milliseconds(500)) }
+        }
+        guard let past = found else {
+            say("resume fail no_past")
+            return nil
+        }
+        var account: AccountStatus?
+        if let n = value("-test-account") {
+            account = model.resumeAccounts(past).first { $0.name == n }
+            guard account != nil else {
+                say("resume fail no_pick")
+                return nil
+            }
+        }
+        if let why = await model.resume(past, as: account) {
+            say("resume fail \(why.code) \(why.text)")
+            return nil
+        }
+        guard let t = model.terminal else {
+            say("resume fail no_terminal")
+            return nil
+        }
+        say("resume ok \(t.session.sid)")
         return t
     }
 

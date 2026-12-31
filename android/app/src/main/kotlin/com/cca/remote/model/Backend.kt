@@ -73,6 +73,12 @@ interface Backend {
         grant: String?,
     ): LaunchResult = launch(peer, launcher, template, account, cols, rows, line)
 
+    /**
+     * 续接以前的一个会话（:kit 的 RemoteClient.resume）：请那台电脑的启动器接着它再起一次。session：它的编号（HostResume.id）；account：换成哪个账号
+     * （AccountStatus.id），null 是它原来的
+     */
+    fun resume(peer: Peer, launcher: HostLauncher, session: String, account: String?, cols: Int, rows: Int, review: Boolean, grant: String?): LaunchResult
+
     /** 请那台电脑做一样（远程管理：刷新用量、改别名……）：在电脑上运行 cca 的同一条命令，回它做没做、为什么 */
     fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult
 
@@ -134,6 +140,17 @@ class LiveBackend(store: RemoteStore, deviceName: String) : Backend {
         review: Boolean,
         grant: String?,
     ): LaunchResult = client.launch(peer, launcher.sid, template, cols, rows, line, account?.id, review, grant)
+
+    override fun resume(
+        peer: Peer,
+        launcher: HostLauncher,
+        session: String,
+        account: String?,
+        cols: Int,
+        rows: Int,
+        review: Boolean,
+        grant: String?,
+    ): LaunchResult = client.resume(peer, launcher.sid, session, cols, rows, account, review, grant)
 
     override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult = client.manage(peer, launcher.sid, op)
 

@@ -45,6 +45,11 @@ impl Peer {
     pub fn manages(&self) -> bool {
         self.manage && self.can_manage()
     }
+
+    /// 允许了续接会话、现在也能（同上，说明里带 `rs`）。会话只列给手机看，所以和远程管理一样只给手机
+    pub fn resumes(&self) -> bool {
+        self.resume && self.can_manage()
+    }
 }
 
 impl Incoming {
@@ -96,6 +101,9 @@ pub struct Peer {
     /// 对方能在手机上管理这台机器（远程管理，ops.rs；`cca remote allow 名字 manage on`）。看和操作都让的手机才算（`can_manage`），
     /// 配对表里同样只在开着时写
     pub manage: bool,
+    /// 对方能在手机上续接这台机器上以前的会话（launch.rs；`cca remote allow 名字 resume on`）。和远程启动分开同意：不是照模板起，在会话
+    /// 原来的文件夹里。看和操作都让的手机才算（`can_manage`），配对表里同样只在开着时写
+    pub resume: bool,
 }
 
 /// 配对表里 hub 这一项（Team 的编号）是哪台服务器。没有这一项的是以前在维护者那一台上配的：3.6.0 起那台服务器没了，
@@ -160,10 +168,12 @@ fn row_of(pid: &str, d: &Dict) -> Option<Peer> {
         hub: hub_of(d.get("hub").filter(|v| !v.is_none()).map(|v| v.py_str()).as_deref())?,
         launch: false,
         manage: false,
+        resume: false,
     })
     .map(|mut p| {
         p.launch = d.get("launch").and_then(|v| v.as_bool()) == Some(true) && p.can_launch();
         p.manage = d.get("manage").and_then(|v| v.as_bool()) == Some(true) && p.can_manage();
+        p.resume = d.get("resume").and_then(|v| v.as_bool()) == Some(true) && p.can_manage();
         p
     })
 }
@@ -196,6 +206,9 @@ pub fn save(peers: &[Peer]) -> R<()> {
         }
         if p.manage {
             row.set("manage", true); // 同上
+        }
+        if p.resume {
+            row.set("resume", true); // 同上
         }
         row.set("hub", p.hub.team());
         all.set(p.pid.as_str(), row);
@@ -343,6 +356,7 @@ mod tests {
             hub: HubKind::Team(TeamTag::new(&"01".repeat(16)).expect("是个 Team 的编号")),
             launch: false,
             manage: false,
+            resume: false,
         };
         let peers = vec![peer("ab", "服务器"), peer("cd", "服务器"), peer("ef", "笔记本")];
         assert_eq!(find(&peers, "笔记本").unwrap().pid, "ef".repeat(16));

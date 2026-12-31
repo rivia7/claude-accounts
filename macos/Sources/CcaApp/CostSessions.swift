@@ -5,9 +5,10 @@ import SwiftUI
 /// - 「用量」（cca 给的 `cost_sessions`，PROTOCOL 2.2）：这台 Mac 上近 30 天每个会话在做什么（内容简介）、折合多少，按工具分组（和折合金额页一样只列
 ///   显示着的、有折合金额的工具），组里一个会话一行，默认最后一条回复新的在前；「按金额」换成 cca 给的 `cost_sessions_by_usd`（近 30 天全部会话里金额
 ///   最多的在前，记在 App 的设置里）。两份都是 cca 挑好、排好的。每组先列 `initial` 个，「显示全部」列出 cca 给的这个工具的全部（每种工具最多 100 个）。
-///   点一行展开：起止时间、token、模型、用过的几个账号、评审的结果、补上的和估算的说明，「复制会话 ID」「在访达中显示」
+///   点一行展开：起止时间、token、模型、用过的几个账号、评审的结果、补上的和估算的说明，「续接」「换个账号续接」（SessionResumeRow），「复制会话 ID」「在访达中显示」
 /// - 「评审导图」（`reviews`，Review.swift）：并行评审评过的会话（三种工具的）、各自请过谁、结果怎样。折合金额关着也有；旧版 cca 没有，不给切换
-/// 两边能互相跳：导图的卡片 → 用量里那一行，展开的细节里「看评审导图」→ 那一棵。只是记录，接不进会话：不叫「会话」，免得当成「远程会话」。
+/// 两边能互相跳：导图的卡片 → 用量里那一行，展开的细节里「看评审导图」→ 那一棵。两边都能续接（在终端里再打开一次，`cca resume`）；正在运行的会话不在这里接入：
+/// 不叫「会话」，免得当成「远程会话」。
 /// 会话只记在这台 Mac 上、不同步，所以不跟着折合金额页选的设备走。数字都是 cca 给的，App 只排版
 struct CostSessionsPage: View {
     @Environment(AppModel.self) private var model
@@ -345,7 +346,7 @@ private struct CostSessionRow: View {
         }
     }
 
-    /// 展开以后：左边一栏说明、右边是 cca 给的数（可以选中复制），下面几句说明和两个操作
+    /// 展开以后：左边一栏说明、右边是 cca 给的数（可以选中复制），下面几句说明，续接这个会话的一行，别的几个操作
     private var details: some View {
         let s = session
         // 评审过的会话在导图里的那一项；是评审自己的对话时，被评审的那个会话的（工具和会话的 id 都对上：两种工具的会话 id 可能一样）
@@ -376,6 +377,9 @@ private struct CostSessionRow: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let r = s.resume, model.resumeAvailable {
+                SessionResumeRow(tool: s.tool, session: s.sessionID, directory: s.cwd, resume: r)
+            }
             HStack(spacing: 8) {
                 if let review {
                     RowAction("看评审导图", systemImage: "arrow.triangle.branch") { showReview(review.id) }
@@ -394,5 +398,136 @@ private struct CostSessionRow: View {
         .padding(.leading, 14 + 28 + 10)
         .padding(.trailing, 14)
         .padding(.bottom, 12)
+    }
+}
+
+// MARK: - 续接以前的会话
+
+/// 续接这个会话（PROTOCOL 6 的 `cca resume`，在终端里打开）：「续接」用它原来的账号，「换个账号续接」的菜单里是别的账号；原来的用不了时只有「选一个账号续接」，
+/// 旁边说为什么。还开着的先不能续接
+struct SessionResumeRow: View {
+    @Environment(AppModel.self) private var model
+    let tool: ToolID
+    let session: String
+    let directory: String?
+    let resume: SessionResume
+
+    var body: some View {
+        let mine = resume.account.flatMap { model.account(AccountRef(tool: tool, key: $0)) }
+        let dir = directory.map(model.displayPath)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                if let mine {
+                    RowAction(Texts.resume, systemImage: "terminal") { model.resumeSession(tool, session, resume) }
+                        .disabled(resume.running || !mine.can.cli || model.activity(mine.ref) != nil)
+                        .help(resume.running ? Texts.resumeRunning : Texts.resumeHelp(mine.displayName, tool: tool, directory: dir))
+                }
+                if SessionResumeItems.offered(model, tool, resume) {
+                    Menu {
+                        SessionResumeItems(tool: tool, session: session, resume: resume)
+                    } label: {
+                        Label(mine == nil ? Texts.resumePick : Texts.resumeOther, systemImage: "person.2")
+                    }
+                    .glassMenu()
+                    .disabled(resume.running)
+                    .help(resume.running ? Texts.resumeRunning : Texts.resumeOtherHelp)
+                }
+            }
+            if let note = Texts.resumeNote(resume, tool: tool, others: model.resumeAccounts(tool, resume).count) {
+                Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// 评审导图里会话卡片右下角的「续接」：点了是一个菜单，用原来的账号、换一个账号都在里面（手机上那张卡片也是这样）
+struct SessionResumeMenu: View {
+    @Environment(AppModel.self) private var model
+    let tool: ToolID
+    let session: String
+    let resume: SessionResume
+
+    /// 有没有这个按钮：原来的账号还在，或者有别的账号可换
+    @MainActor
+    static func offered(_ model: AppModel, _ tool: ToolID, _ resume: SessionResume?) -> Bool {
+        guard model.resumeAvailable, let resume else { return false }
+        return resume.account.flatMap { model.account(AccountRef(tool: tool, key: $0)) } != nil || SessionResumeItems.offered(model, tool, resume)
+    }
+
+    var body: some View {
+        Menu {
+            SessionResumeItems(tool: tool, session: session, resume: resume, whole: true)
+        } label: {
+            Text(Texts.resume)
+        }
+        .glassMenu()
+        .controlSize(.small)
+        .disabled(resume.running)
+        .help(resume.running ? Texts.resumeRunning : Texts.resumeWhy(resume) ?? Texts.resumeMenuHelp)
+    }
+}
+
+/// 续接的菜单里的几项（用量里的「换个账号续接」，导图里卡片上的「续接」和右键）：这种工具别的账号，名字下面写着现在怎么样；选好了由谁评审的另有
+/// 「带并行评审续接」，里面原来的账号也有
+struct SessionResumeItems: View {
+    @Environment(AppModel.self) private var model
+    let tool: ToolID
+    let session: String
+    let resume: SessionResume
+    /// 导图里的：旁边没有单独的「续接」，原来的账号是第一项，别的账号收在下一级；要说的一句（为什么要选一个、还开着）写在最上面
+    var whole = false
+
+    /// 有没有东西可选
+    @MainActor
+    static func offered(_ model: AppModel, _ tool: ToolID, _ resume: SessionResume) -> Bool {
+        !model.resumeAccounts(tool, resume).isEmpty || (resume.account != nil && model.sessionReviewer(tool) != nil)
+    }
+
+    var body: some View {
+        if whole, let note = Texts.resumeNote(resume, tool: tool, others: model.resumeAccounts(tool, resume).count) {
+            Section(note) { list }
+        } else {
+            list
+        }
+    }
+
+    @ViewBuilder private var list: some View {
+        let others = model.resumeAccounts(tool, resume)
+        let mine = resume.account.flatMap { model.account(AccountRef(tool: tool, key: $0)) }
+        if whole, let mine {
+            own(mine, title: Texts.resumeWith(mine.displayName), review: false)
+            if !others.isEmpty { Menu(Texts.resumeOther) { items(others, review: false) }.disabled(resume.running) }
+        } else {
+            items(others, review: false)
+        }
+        if let by = model.sessionReviewer(tool) {
+            if whole || !others.isEmpty { Divider() }
+            Menu(Texts.resumeReview) {
+                Section(Texts.reviewOpenBy(by)) {
+                    if let mine { own(mine, title: mine.displayName, review: true) }
+                    items(others, review: true)
+                }
+            }
+            .disabled(resume.running)
+        }
+    }
+
+    /// 原来的那个账号
+    private func own(_ a: Account, title: String, review: Bool) -> some View {
+        Button(title) { model.resumeSession(tool, session, resume, review: review) }
+            .disabled(resume.running || !a.can.cli || model.activity(a.ref) != nil)
+    }
+
+    private func items(_ accounts: [Account], review: Bool) -> some View {
+        let now = Date().timeIntervalSince1970
+        return ForEach(accounts) { a in
+            Button {
+                model.resumeSession(tool, session, resume, with: a.ref, review: review)
+            } label: {
+                Text(a.displayName)
+                Text(model.accountNote(a, now: now))
+            }
+            .disabled(resume.running || !a.can.cli || model.activity(a.ref) != nil)
+        }
     }
 }

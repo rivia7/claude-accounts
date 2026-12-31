@@ -275,6 +275,8 @@ private struct ReviewTree: View {
     private static let sessionHeight: CGFloat = 88
     private static let talkHeight: CGFloat = 72
     private static let gap: CGFloat = 10
+    /// 会话卡片上「续接」占的宽（卡片里的字让开它）
+    private static let resumeWidth: CGFloat = 58
 
     private func talkY(_ i: Int, _ height: CGFloat) -> CGFloat {
         let n = CGFloat(review.by.count)
@@ -334,8 +336,9 @@ private struct ReviewTree: View {
         let a = account(review.tool, review.account)
         let who = a?.displayName ?? review.name ?? "无法识别账号"
         let line = Texts.reviewSessionLine(review, who: who, path: review.cwd.map(model.displayPath))
-        let time = "最后评审 " + Texts.costSessionTime(review.atEpoch, now: now)
-        return ReviewCard(id: review.id, session: review.session, cwd: review.cwd, listed: listed, reveal: reveal) {
+        let at = Texts.costSessionTime(review.atEpoch, now: now), time = "最后评审 " + at
+        let again = SessionResumeMenu.offered(model, review.tool, review.resume)
+        return ReviewCard(id: review.id, session: review.session, cwd: review.cwd, resume: review.resume.map { (review.tool, $0) }, listed: listed, reveal: reveal) {
             HStack(alignment: .top, spacing: 10) {
                 BadgeAvatar(badge: a?.badge, isAPI: a?.isAPI ?? false, size: 26)
                 VStack(alignment: .leading, spacing: 3) {
@@ -345,12 +348,24 @@ private struct ReviewTree: View {
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                     Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    Text(time).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                    // 右边给「续接」留着地方：窗口窄时先不写「最后评审」
+                    ViewThatFits(in: .horizontal) {
+                        Text(time).fixedSize()
+                        Text(at).lineLimit(1)
+                    }
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .padding(.trailing, again ? Self.resumeWidth : 0)
                 }
             }
         }
         .help(review.topic ?? Texts.sessionUntitled)
         .accessibilityLabel(Texts.reviewerFor(review.tool) + "：" + [review.topic ?? Texts.sessionUntitled, line, time].joined(separator: "，"))
+        // 叠在卡片上面：卡片自己是一个按钮（查看用量），里面放不了第二个
+        .overlay(alignment: .bottomTrailing) {
+            if again, let r = review.resume {
+                SessionResumeMenu(tool: review.tool, session: review.session, resume: r).padding(.trailing, 8).padding(.bottom, 7)
+            }
+        }
     }
 
     private func talkCard(_ t: ReviewTalk) -> some View {
@@ -396,13 +411,15 @@ private struct ReviewTree: View {
     }
 }
 
-/// 导图里的一张卡片（和分流图的节点一个样子）。在「用量」里列着的点了过去看；右键能复制会话的编号
+/// 导图里的一张卡片（和分流图的节点一个样子）。在「用量」里列着的点了过去看；右键能续接这个会话（和卡片右下角的「续接」一样；评审自己的对话不能）、复制会话的编号
 private struct ReviewCard<Content: View>: View {
     @Environment(AppModel.self) private var model
     /// CostSession.id；没开成对话的是 nil
     let id: String?
     let session: String?
     let cwd: String?
+    /// 哪种工具的会话、怎么续接；续接不了的是 nil
+    var resume: (ToolID, SessionResume)?
     let listed: Set<String>
     let reveal: (String) -> Void
     @ViewBuilder let content: () -> Content
@@ -421,6 +438,10 @@ private struct ReviewCard<Content: View>: View {
             }
         }
         .contextMenu {
+            if let session, let (tool, r) = resume, model.resumeAvailable {
+                SessionResumeItems(tool: tool, session: session, resume: r, whole: true)
+                Divider()
+            }
             if let target { Button("查看用量") { reveal(target) } }
             if let session { Button("复制会话 ID") { model.copy(session) } }
             if let cwd, FileManager.default.fileExists(atPath: cwd) {

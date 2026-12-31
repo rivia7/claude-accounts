@@ -3,7 +3,7 @@
 //! - [`against_the_spec`]：kit::spec（照 server/README.md 独立写的那一份）出数据，那一份的对照程序（iPhone 的 ios/Tests/KitTests、
 //!   Android 的 ccaguest kit-tests）逐项核对；它封的配对消息、发的记录、拼的 LAUNCH、签名再拿回这边核对（签名用 ssh-keygen -Y verify）
 //! - [`pair_list_attach_type`]、[`wrong_pin_and_used_code`]、[`session_ends`]、[`a_phone_renames_and_pastes`]、[`a_phone_decides_review_findings`]、
-//!   [`lan_direct_from_the_phone`]、[`a_phone_launches_a_session`]、
+//!   [`lan_direct_from_the_phone`]、[`a_phone_launches_a_session`]、[`a_phone_resumes_a_session`]、
 //!   [`a_phone_manages_the_host`]、[`a_phone_manages_team_things`]、[`pushes_reach_the_phone`]、[`accounts_reach_the_phone`]、
 //!   [`a_phone_behind_an_entry`]（连不上服务器的手机经入口走）、[`a_phone_opens_a_shared_session`]、
 //!   [`a_phone_shares_a_session`]（会话共享的两头）：整条路。box 上是真的 cca（辅助程序：
@@ -19,7 +19,7 @@ use crate::fsx::{self, wait_for};
 use crate::harness::Ctx;
 use crate::json::{self, Style, Value};
 use crate::proc::{Child, Cmd, Stdio};
-use crate::relay::{self, has, secs, Base, Entry, Pace, Popen};
+use crate::relay::{self, has, secs, Base, Entry, Old, Pace, Popen};
 use crate::spec::{self, Channel};
 use crate::{crypto, list, obj, pki};
 use std::ffi::OsString;
@@ -55,7 +55,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 649;
+pub const KIT_CHECKS: u32 = 654;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -593,13 +593,14 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             // 没算钱的请求数, 模型]）。不是数组、没有工具、没有最后的时间的不要；账号编号不像的当作认不出，目录清理过，开始晚于最后的当作同一刻，
             // 负的金额是 0，token 不是四个数的不要，没有记号、认不出的记号是 0；模型（[名字, 美分, 请求数, 没算钱的, 按谁的价格]）只看前 3 项，
             // 不是数组、不到四样的不要，名字清理过。后面两样：内容简介（清理过，不是字符串的不要）、评审（评审过的会话是 [评了几次, 几次有问题,
-            // 最后一次的结果]，一次都没评的不要；评审自己的对话是它评的那个会话的内容简介）
+            // 最后一次的结果]，一次都没评的不要；评审自己的对话是它评的那个会话的内容简介）、续接（[会话的编号, 用哪个账号]：账号不像的当作要先选
+            // 一个，编号不像的、不是数组的当作不能续接）
             "sessions" => list![
                 list![
                     "claude", "a".repeat(16), "~/work/app\u{202e}", now - 7200.0, now - 60.0, 1243, 186, list![41230, 98211, 8233190, 412003], 1,
                     41, 2,
                     list![list!["claude-sonnet-5-6\u{202e}", 900, 20, 0, "claude-sonnet-5-5"], "bad", list!["x", 1], list!["claude-haiku-4-5", 5, 1, 0]],
-                    "改登录\u{202e}", list![9, 2, "f"]
+                    "改登录\u{202e}", list![9, 2, "f"], list!["5".repeat(16), "a".repeat(16)]
                 ],
                 list![
                     "codex", Value::Null, Value::Null, now - 90000.0, now - 86400.0, 185, 40, list![30000, 12000, 50000, 0], 0, 0, 0, list![],
@@ -608,8 +609,11 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                 obj! { "tool" => "claude" },
                 list!["", Value::Null, Value::Null, now, now, 1, 1, list![0, 0, 0, 0]],
                 list!["claude", "a".repeat(16), "~/x", now - 5.0, Value::Null, 1, 1, list![0, 0, 0, 0]],
-                list!["agy", "XYZ", "", now - 50.0, now - 100.0, -5, 2, list![1, 2], 2],
-                list!["claude", Value::Null, "~/y", now - 300.0, now - 200.0, 7, 1, list![0, 0, 0, 0], 9, -3, "x", "not-a-list", 7, list![0, 0, "o"]]
+                list!["agy", "XYZ", "", now - 50.0, now - 100.0, -5, 2, list![1, 2], 2, 0, 0, list![], Value::Null, Value::Null, list!["6".repeat(16), "XYZ"]],
+                list![
+                    "claude", Value::Null, "~/y", now - 300.0, now - 200.0, 7, 1, list![0, 0, 0, 0], 9, -3, "x", "not-a-list", 7, list![0, 0, "o"],
+                    list!["5555", "a".repeat(16)]
+                ]
             ],
             // 按金额挑的那一份（sessions_by_usd，2026-12 起：同样的一项，金额多的在前、宿主排好的；「会话用量」的「按金额」）：坏的照样不要，
             // 编号是在这一份里第几个
@@ -638,8 +642,9 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                 list!["same", "ide", "", "gemini-4-neon", 1, now, now]
             ]
         },
-        // 普通屏幕、局域网直连的开关（host_of 的 inline、lan）；并行评审启动时才打开（review_launch，旧版的没有）
-        "inline" => true, "lan" => false, "review_launch" => 1,
+        // 普通屏幕、局域网直连的开关（host_of 的 inline、lan）；并行评审启动时才打开（review_launch，旧版的没有）；能让手机续接会话（resume_launch）、
+        // 让这台手机续接（doc_for 的 resume）
+        "inline" => true, "lan" => false, "review_launch" => 1, "resume_launch" => 1, "resume" => true,
         // 自动审查的等效模型（host_of 的 cost_review）：不像模型名的、重复的不要，没写名字的用模型名，现在按的那个不在能选的里面时补上
         "cost_review" => obj! {
             "model" => "codex-auto-review", "as" => "gpt-6-astra", "default" => "gpt-6-luna",
@@ -678,7 +683,7 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
         },
         // 评过的会话（status.rs 的 reviews_doc：[Claude 账号编号, 名字, 内容简介, 目录, 最后评审的时间, [[工具, 账号编号, 名字, 模型, 思考强度, 快速
         // 模式, 评了几次, 几次有问题, [[时间, 结果, 确凿几条, 待核实几条]…]]…]]）：不是数组、没有时间、一个评审都没有的不要；评审没有工具的、
-        // 一次评审的结果认不出的不要，账号编号不像的当作没有，有问题的次数不比评的次数多
+        // 一次评审的结果认不出的不要，账号编号不像的当作没有，有问题的次数不比评的次数多。后面两样：工具（Claude Code 的会话是 null）、续接（同会话用量的）
         "reviews" => list![
             list![
                 "a".repeat(16), Value::Null, "改登录\u{202e}", "~/work/app\u{202e}", now - 60.0,
@@ -690,7 +695,8 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                     list!["agy", Value::Null, "旧账号\u{202e}", Value::Null, Value::Null, 0, 1, 5, list![list![now - 3000.0, "x", 0, 0]]],
                     list!["", Value::Null, Value::Null, Value::Null, Value::Null, 0, 1, 0, list![]],
                     "bad"
-                ]
+                ],
+                Value::Null, list!["7".repeat(16)]
             ],
             list![Value::Null, "以前的", Value::Null, Value::Null, now - 7000.0, list![list!["codex", "XYZ", Value::Null, "m", "high", 0, 1, 0, list![]]]],
             list![Value::Null, Value::Null, "没有评审的", Value::Null, now - 8000.0, list![]],
@@ -1001,9 +1007,10 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             "forged" => spec::launch_seal(&crypto::random(32), &lpid, &lsid, &ldoc),
             "dir" => spec::dir_seal(&lp, &lpid, &lsid, &obj! { "v" => 1, "machine" => "m", "tool" => "claude", "name" => "n", "cwd" => "~", "since" => 1 }),
             "old_blob" => spec::launch_seal(&lp, &lpid, &lsid, &obj! { "v" => 1, "machine" => "m", "more" => 0, "t" => list![tpl("0a0b0c0d", "0123456789abcdef", "旧的", "claude")] }),
-            // 远程管理（3.8.0 起）：只让远程管理的那一份（launch 是 false、没有模板）、两样都让的那一份（多一个 m）
+            // 远程管理（3.8.0 起）：只让远程管理的那一份（launch 是 false、没有模板）、两样都让的那一份（多一个 m）；只让续接会话的（rs）
             "manage_blob" => spec::launch_seal(&lp, &lpid, &lsid, &obj! { "v" => 1, "machine" => "m", "more" => 0, "t" => list![], "accounts" => list![], "launch" => false, "m" => true }),
             "both_blob" => spec::launch_seal(&lp, &lpid, &lsid, &obj! { "v" => 1, "machine" => "m", "more" => 0, "t" => list![tpl("0a0b0c0d", "0123456789abcdef", "旧的", "claude")], "accounts" => list![], "m" => true }),
+            "resume_blob" => spec::launch_seal(&lp, &lpid, &lsid, &obj! { "v" => 1, "machine" => "m", "more" => 0, "t" => list![], "accounts" => list![], "launch" => false, "rs" => true }),
             "want" => obj! {
                 "machine" => "box", "more" => 3,
                 "t" => list![
@@ -1024,7 +1031,7 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                 ],
                 "rv" => obj! { "claude" => "codex" }
             },
-            "ask" => obj! { "t" => "0123abcd", "h" => "0123456789abcdef", "c" => 100, "r" => 30, "l" => "你好", "a" => "0011223344556677" },
+            "ask" => obj! { "t" => "0123abcd", "h" => "0123456789abcdef", "c" => 100, "r" => 30, "l" => "你好", "a" => "0011223344556677", "s" => "8899aabbccddeeff" },
             "bad_lines" => list!["", "   ", "a\u{1b}b", "a\nb", "字".repeat(501)],
             "launched" => list![
                 launched(&ok_reply(&new_sid, 1), obj! { "ok" => true, "sid" => &new_sid }),
@@ -1092,6 +1099,14 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
     // 打开并行评审的多一个 rv
     let got = launch_frame("launch_frame_review");
     assert_eq!((got.obj().len(), relay::cols(&got, &["a", "rv"])), (7, list!["0011223344556677", true]));
+    // 续接以前的会话：说的是会话的编号（没有模板、开场白）；不说用哪个账号的是用它原来的
+    let got = launch_frame("resume_frame");
+    assert_eq!(
+        (got.obj().len(), relay::cols(&got, &["v", "s", "c", "r", "a", "rv"])),
+        (6, list![1, "8899aabbccddeeff", 100, 30, "0011223344556677", true])
+    );
+    let got = launch_frame("resume_frame_plain");
+    assert_eq!((got.obj().len(), relay::cols(&got, &["v", "s", "c", "r"])), (4, list![1, "8899aabbccddeeff", 100, 30]));
     // 签名：ssh-keygen 认
     let s = &out["sign"];
     assert!(s["pub"].str().starts_with("ssh-ed25519 "), "{s}");
@@ -1682,6 +1697,97 @@ pub fn a_phone_launches_a_session(t: &mut Ctx, phone: &Phone) {
     a.ok(&["remote-allow", &pid, "launch", "off"]);
     assert_eq!(l.wait(secs(20)), 0);
     wait_for("手机上启动器没了", secs(30), || g.rows().iter().all(|r| r["launcher"].is_null()));
+}
+
+/// 续接以前的会话（docs/dev/launch.md「在手机上续接会话」）：box 上打开了「允许续接会话」以后，手机从账号的状态里看到哪些会话能续接、
+/// 用哪个账号，会话用量和评审导图上同一个会话是同一个编号；请 box 接着它、接进去。原来的账号没有了的要先选一个。关掉以后都没了。
+/// 三种工具各自的参数、文件夹、续接不了的那些在 tests/remote_launch.rs 的同名用例里测
+pub fn a_phone_resumes_a_session(t: &mut Ctx, phone: &Phone) {
+    let (fx, a) = guest_fx(t);
+    let g = Guest::new(&fx, phone, phone.name);
+    let pid = pair(&a, &g).0.split_whitespace().nth(1).expect("peer 后面是配对编号").to_string();
+    fsx::write_json(a.cca.join("accounts.json"), &obj! { Device::KEY => "US-A", "dave(dave@example.com)" => "US-A" });
+    let work = relay::work(&a);
+    let (login, left) = ("aaaaaaaa-0000-4000-8000-000000000000", "dddddddd-0000-4000-8000-000000000000");
+    relay::past_sessions(
+        &a,
+        &[
+            Old { tool: "claude", id: login, who: "alice@example.com", dir: &work, topic: "修登录页" },
+            Old { tool: "claude", id: left, who: "erin@example.com", dir: &work, topic: "删掉的账号的" },
+        ],
+    );
+    // 头一个还评审过：评审导图上有它
+    let round = list![fleet::now().floor(), 40, "ok", 0, 0];
+    let talk = obj! { "tool" => "codex", "id" => "bob-x", "name" => "bob", "count" => 1, "found" => 0, "rounds" => list![round] };
+    let reviewed = obj! {
+        "v" => 1, "tool" => "claude", "topic" => "修登录页", "cwd" => work.to_str().expect("UTF-8"), "account" => Device::acct_ident(),
+        "name" => "alice", "at" => fleet::now().floor(), "by" => list![talk],
+    };
+    fsx::write_json(a.cca.join(format!("review/log/{login}.json")), &reviewed);
+    // 手机上那台电脑的账号的状态：以前的会话（内容简介 → 怎么续接），评审导图上的那一个怎么续接
+    let status = |want: bool| {
+        relay::publish(&a);
+        wait_for("手机看到 box 放上来的", secs(30), || {
+            let head = g.rows().into_iter().find(|r| r["pid"].str() == pid && r.get("sid").is_none())?;
+            (head["status"]["resume"].as_bool() == Some(want)).then(|| head["status"].clone())
+        })
+    };
+    let past = |st: &Value, topic: &str| -> Value {
+        let rows = st["cost"]["sessions"].list();
+        rows.iter().find(|r| r.list()[12].str() == topic).unwrap_or_else(|| panic!("没有「{topic}」：{st}")).list()[15].clone()
+    };
+    let on_map = |st: &Value| relay::only(&st["reviews"]).list()[7].clone();
+
+    // 还没允许：手机知道这台电脑会这一样，哪个都不能续接
+    let st = status(false);
+    assert_eq!(st["resume_launch"], Value::Bool(true), "{st}");
+    assert!(past(&st, "修登录页").is_null() && past(&st, "删掉的账号的").is_null() && on_map(&st).is_null(), "{st}");
+    a.ok(&["remote-allow", &pid, "resume", "on"]);
+    let st = status(true);
+    let acct = |name: &str| {
+        let found = st["accounts"].list().iter().find(|x| x["name"].str() == name).map(|x| x["id"].str().to_string());
+        found.unwrap_or_else(|| panic!("没有 {name}：{st}"))
+    };
+    let (one, two) = (past(&st, "修登录页"), past(&st, "删掉的账号的"));
+    assert_eq!(one.list()[1].str(), acct("alice"), "{st}");
+    assert!(two.list()[1].is_null(), "原来的账号不在账号列表里了：要先选一个：{st}");
+    assert_eq!(on_map(&st), one, "评审导图上的和会话用量里的一样");
+    let (one, two) = (one.list()[0].str(), two.list()[0].str());
+
+    // 启动器：能续接，没有模板（没允许远程启动）
+    let mut cmd = relay::helper_cmd(&a, &["remote-launcher", "serve"]);
+    cmd.env("CCA_SELF", relay::client(&a));
+    let mut l = Popen::spawn(relay::quick_joins(&mut cmd));
+    let row = wait_for("手机看到启动器", secs(30), || g.rows().into_iter().find(|r| r["launcher"].as_obj().is_some()));
+    assert_eq!(relay::cols(&row["launcher"], &["rs", "t", "accounts"]), list![true, list![], list![]], "{row}");
+    let resumed = |more: &[&str], who: &str, id: &str| {
+        relay::join_gap();
+        let mut argv = vec!["resume", pid.as_str()];
+        argv.extend(more);
+        argv.extend(["--size", "150x40"]);
+        let r = g.run(&argv);
+        assert_eq!(r.code, 0, "{} {}", r.out, r.err);
+        let sid = r.out.trim().strip_prefix("launched ").unwrap_or_else(|| panic!("{:?}", r.out)).to_string();
+        let mut p = g.attach(&pid, &sid, &["--fresh", "--size", "150x40"]);
+        p.wait_open();
+        wait_for("手机看到会话里的客户端", secs(20), || has(&p.out(), format!("args=['resume', '{id}', '@{who}']>")));
+        p.type_in(b"exit 0\r");
+        assert_eq!(p.wait(), 0, "{}", String::from_utf8_lossy(&p.err()));
+    };
+    // 用原来的账号；原来的账号没有了的：不选不行，选了 dave 就用它
+    resumed(&[one], Device::KEY, login);
+    relay::join_gap();
+    let r = g.run(&["resume", &pid, two]);
+    assert!(r.code == 1 && r.out.starts_with("refused need_account "), "{} {}", r.out, r.err);
+    resumed(&[two, "--account", &acct("dave")], "dave(dave@example.com)", left);
+
+    // 关掉：启动器自己退出，手机上编号都没了
+    a.ok(&["remote-allow", &pid, "resume", "off"]);
+    assert_eq!(l.wait(secs(20)), 0);
+    let st = status(false);
+    assert!(past(&st, "修登录页").is_null() && on_map(&st).is_null(), "{st}");
+    let r = g.run(&["resume", &pid, one]);
+    assert_eq!((r.code, r.out.trim()), (1, "fail no_launcher"), "{}", r.err);
 }
 
 /// 让一台手机远程管理 box（[`managed`]）
@@ -2772,6 +2878,8 @@ pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {
     assert_eq!((st["inline"].clone(), st["lan"].clone()), (Value::Bool(false), Value::Bool(true)), "{st}");
     // 这一版的并行评审启动会话时才打开（host_of 的 review_launch）：选了评审账号的说法照它分
     assert_eq!(st["review_launch"].as_bool(), Some(true), "{st}");
+    // 能让手机续接以前的会话（resume_launch）；这台手机还没允许（resume）
+    assert_eq!((st["resume_launch"].as_bool(), st["resume"].as_bool()), (Some(true), Some(false)), "{st}");
     // 「状态栏里显示本次金额」的开关（config.json 里没写：开着，host_of）；alice 没在用，没有本次金额（row_of）
     assert_eq!((st["cost_line"].clone(), acct["usd"].clone(), acct["usd_n"].f64()), (Value::Bool(true), Value::Null, 0.0), "{st}");
     // 自动审查的等效模型（config.json 里没写：默认的 gpt-6-luna；能选的照 cca 的价格表，名字是 cca 给的）

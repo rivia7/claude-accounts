@@ -122,6 +122,9 @@ fn update(old: Option<&Dict>, id: &str, pid: i64, since: f64, thread: Option<&st
     prune(&f);
     let k = old.and_then(|o| live::num(o, "k")).unwrap_or(0.0).max(0.0);
     let doc = live::doc_of(old, id, pid, live::total_of(&s, k), s, k);
+    if let Some(thread) = thread {
+        doc.set("now", top(thread));
+    }
     doc.set("f", f);
     doc
 }

@@ -97,13 +97,27 @@ struct ManageAsk: Identifiable {
     var destructive = true
 }
 
-/// 远程启动命中启动前可放行风控冲突（LAUNCHED 的 `risk_confirm`）：在手机上原样弹出选项，点了其中一个带上它的 `grant` 再发一次启动请求
+/// 「会话与评审」里以前的一个会话，要续接它（用量的一行、评审导图的一张卡片）
+struct PastSession {
+    let peer: Peer
+    let tool: String
+    let resume: HostResume
+    /// 内容简介、在哪个目录：刚打开的终端上先写着，接上以后照电脑说的
+    let topic: String?
+    let dir: String?
+}
+
+/// 远程启动、续接会话命中启动前可放行风控冲突（LAUNCHED 的 `risk_confirm`）：在手机上原样弹出选项，点了其中一个带上它的 `grant` 再请一次
 struct LaunchRiskAsk: Identifiable {
+    /// 请电脑做的：照模板起一个新的，或者续接以前的一个（account：换成的账号，nil 是它原来的）
+    enum What {
+        case template(LaunchTemplate, account: LaunchAccount?, line: String?)
+        case session(PastSession, account: AccountStatus?)
+    }
+
     let id = UUID()
     let peer: Peer
-    let template: LaunchTemplate
-    let account: LaunchAccount?
-    let line: String?
+    let what: What
     /// 打开了并行评审（确认以后照样带上）
     let review: Bool
     let prompt: LaunchRiskPrompt
@@ -264,6 +278,8 @@ final class AppModel {
     private(set) var launching: Set<String> = []
     /// 没起成的原因（配对的 pid）：「新建会话」那一页上说；那一页已经关了的在底下的提示里说（toast）
     private(set) var launchFailure: [String: String] = [:]
+    /// 等着回话的那几台里，请它续接的是哪个会话（配对的 pid → HostResume.id）：那一行写「正在续接…」
+    private(set) var resuming: [String: String] = [:]
     /// 正在后台结束的会话（列表里点了「结束会话」、没开着它能操作的终端的，见 end）
     private(set) var endingSessions: Set<String> = []
     /// 正在等电脑回话的改名（会话编号，见 rename）
@@ -460,6 +476,7 @@ final class AppModel {
         launchFor = nil
         launching = []
         launchFailure = [:]
+        resuming = [:]
         endingSessions = []
         renamingSessions = []
         managingOps = [:]
@@ -808,8 +825,8 @@ final class AppModel {
 
     // MARK: 新建会话（远程启动）
 
-    /// 一台电脑的启动器：那台电脑让这台手机远程启动会话、它的启动器在服务器上登记着时才有（只让远程管理的那一份不算：它没有模板、
-    /// 起不了会话，见 manageable）
+    /// 一台电脑的启动器：那台电脑让这台手机远程启动会话、它的启动器在服务器上登记着时才有（只让远程管理、续接会话的那一份不算：它没有模板、
+    /// 起不了新的会话，见 manageable、resumer）
     func launcher(_ p: Peer) -> HostLauncher? {
         guard let l = listings[p.pid]?.launcher, l.info.canLaunch else { return nil }
         return l
@@ -848,7 +865,10 @@ final class AppModel {
     func answerLaunchRisk(_ ask: LaunchRiskAsk, grant: String?) {
         launchRiskAsk = nil
         guard let grant else { return }
-        startLaunch(ask.template, on: ask.peer, as: ask.account, line: ask.line, review: ask.review, grant: grant)
+        switch ask.what {
+        case .template(let t, let account, let line): startLaunch(t, on: ask.peer, as: account, line: line, review: ask.review, grant: grant)
+        case .session(let s, let account): startResume(s, as: account, review: ask.review, grant: grant)
+        }
     }
 
     /// 「新建会话」那一页换了选择：上次没起成的原因不说了
@@ -873,20 +893,10 @@ final class AppModel {
             let info = SessionInfo(machine: l.info.machine, tool: t.tool, name: account?.name ?? t.account, cwd: t.dir,
                                    since: Date().timeIntervalSince1970, viewOnly: false, aid: account?.aid ?? t.aid)
             if launchFor?.peer.pid == peer.pid { launchFor = nil }
-            let s = TerminalSession(backend: b, peer: peer, session: RemoteSession(sid: sid, info: info, online: true, viewers: 0),
-                                    readOnly: false, fresh: true)
-            present(s)
-            // 起的时候还不知道宿主给这个会话的说明（能不能在手机上结束：说明里的 end）：接上以后查一次列表（看着终端时不定时查）
-            Task {
-                for _ in 0..<90 where !s.isOpen && !s.isClosed {
-                    try? await Task.sleep(for: .milliseconds(500))
-                }
-                guard s.isOpen, b === backend else { return }
-                await fetch()
-            }
+            openFresh(sid, info, on: peer)
             return nil
         case .riskConfirm(let prompt):
-            launchRiskAsk = LaunchRiskAsk(peer: peer, template: t, account: account, line: line, review: review, prompt: prompt)
+            launchRiskAsk = LaunchRiskAsk(peer: peer, what: .template(t, account: account, line: line), review: review, prompt: prompt)
             return nil
         case .refused(let code, let text):
             if ["changed", "no_template", "denied", "other_hub", "no_account", "need_account", "swarm", "no_reviewer"].contains(code) { refresh() }
@@ -894,6 +904,93 @@ final class AppModel {
         case .failed(let f):
             if f.code == "no_session" || f.code == "nohost" { refresh() }
             return (f.code, Texts.launchUnreached(f.code))
+        }
+    }
+
+    /// 那台电脑刚起来的会话（远程启动、续接会话）：打开它的终端（fresh：服务器上可能还没有它）
+    private func openFresh(_ sid: String, _ info: SessionInfo, on peer: Peer) {
+        let b = backend
+        let s = TerminalSession(backend: b, peer: peer, session: RemoteSession(sid: sid, info: info, online: true, viewers: 0),
+                                readOnly: false, fresh: true)
+        present(s)
+        // 起的时候还不知道宿主给这个会话的说明（能不能在手机上结束：说明里的 end）：接上以后查一次列表（看着终端时不定时查）
+        Task {
+            for _ in 0..<90 where !s.isOpen && !s.isClosed {
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            guard s.isOpen, b === backend else { return }
+            await fetch()
+        }
+    }
+
+    // MARK: 续接以前的会话（「会话与评审」里点的；Mac App 在终端里续接，这里请电脑的启动器）
+
+    /// 一台电脑的启动器：那台电脑让这台手机续接会话、它的启动器在服务器上登记着时才有
+    func resumer(_ p: Peer) -> HostLauncher? {
+        guard let l = listings[p.pid]?.launcher, l.info.canResume else { return nil }
+        return l
+    }
+
+    /// 这个会话原来的账号（这台手机看得到、还用得了的）；nil：先选一个
+    func resumeAccount(_ s: PastSession) -> AccountStatus? {
+        s.resume.account.flatMap { id in status(s.peer)?.accounts.first { $0.id == id && $0.tool == s.tool } }
+    }
+
+    /// 能换成的账号：那台电脑上这种工具的，去掉它原来的那个（那是「续接」）和 Team 不再分配、还没定删除还是保留的，照总览里的先后
+    func resumeAccounts(_ s: PastSession) -> [AccountStatus] {
+        (status(s.peer)?.accounts ?? []).filter { $0.tool == s.tool && $0.id != s.resume.account && $0.dropped == nil }
+    }
+
+    /// 续接时能打开并行评审的，由哪种工具的账号评审（那台电脑上选好的）；没选、旧版的 cca 是 nil
+    func resumeReviewer(_ s: PastSession) -> String? {
+        guard let host = status(s.peer), host.reviewPerSession else { return nil }
+        switch host.reviewers.first(where: { $0.tool == s.tool })?.reviewer {
+        case .account(let tool, _)?, .hidden(let tool)?: return tool
+        default: return nil
+        }
+    }
+
+    /// 点了「续接」、选了换成的账号：在 App 这里等回话，起来了打开它的终端，没起成在底下的提示里说
+    func startResume(_ s: PastSession, as account: AccountStatus? = nil, review: Bool = false, grant: String? = nil) {
+        let pid = s.peer.pid
+        guard !launching.contains(pid) else { return }
+        launching.insert(pid)
+        resuming[pid] = s.resume.id
+        let b = backend
+        Task {
+            let why = await resume(s, as: account, review: review, grant: grant)
+            guard b === backend else { return }
+            launching.remove(pid)
+            resuming[pid] = nil
+            if let why { showToast("没能续接「\(s.peer.name)」上的会话：\(why.text)", .warning) }
+        }
+    }
+
+    /// 请那台电脑接着以前的一个会话再起一次：account 是换成的账号，nil 是它原来的；文件夹、参数由那台电脑照记录定。回的同 launch
+    func resume(_ s: PastSession, as account: AccountStatus? = nil, review: Bool = false,
+                grant: String? = nil) async -> (code: String, text: String)? {
+        guard let l = resumer(s.peer) else { return ("no_session", Texts.resumeUnreached("no_session")) }
+        let size = TerminalGrid.forLaunch
+        let b = backend
+        await joinGap(s.peer)
+        let r = await b.resume(peer: s.peer, launcher: l, session: s.resume.id, account: account?.id, cols: size.cols, rows: size.rows,
+                               review: review, grant: grant)
+        guard b === backend else { return nil }   // 中途切了演示
+        switch r {
+        case .launched(let sid):
+            let who = account ?? resumeAccount(s)
+            openFresh(sid, SessionInfo(machine: l.info.machine, tool: s.tool, name: who?.name ?? "", cwd: s.dir ?? "",
+                                       since: Date().timeIntervalSince1970, viewOnly: false, aid: who?.aid ?? "", topic: s.topic ?? ""), on: s.peer)
+            return nil
+        case .riskConfirm(let prompt):
+            launchRiskAsk = LaunchRiskAsk(peer: s.peer, what: .session(s, account: account), review: review, prompt: prompt)
+            return nil
+        case .refused(let code, let text):
+            if ["denied", "no_record", "other_hub", "no_account", "need_account", "dropped", "no_reviewer"].contains(code) { refresh() }
+            return (code, Texts.resumeFailure(code: code, text: text, picked: account != nil))
+        case .failed(let f):
+            if f.code == "no_session" || f.code == "nohost" { refresh() }
+            return (f.code, Texts.resumeUnreached(f.code))
         }
     }
 

@@ -9,7 +9,8 @@
 //! - [`Base`]：每个用例的准备（原来的 Base.setUp）——临时目录、证书、Team、转发器、服务器；在它上面建设备（[`Base::device`]）、
 //!   照文档发请求（[`Base::call`]、[`Base::good`]）、照文档配对（[`Base::spec_pair`]）、跑真的 cca 脚本（[`Base::cca`]、
 //!   [`Base::app_session`]：界面 App 的提问会话）
-//! - 设备上的东西：[`work`]、[`client`]、[`helper`]、[`helper_cmd`]、[`term`]、[`session`]（宿主里的会话）、[`peers`]、[`secret`]
+//! - 设备上的东西：[`work`]、[`client`]、[`helper`]、[`helper_cmd`]、[`term`]、[`session`]（宿主里的会话）、[`peers`]、[`secret`]、
+//!   [`past_sessions`]（以前的会话）
 //! - [`Entry`]：一个真的入口进程（Team 的服务器前面只转连接的那一个），登记在服务器上；[`Base::far_url`] 是一个连不上的
 //!   服务器地址（扮演连不上服务器、连得上入口的设备）
 //! - [`Popen`]：一个接着管道的子进程（等它的一行输出、之后收齐剩下的；原来的 subprocess.Popen）；[`pgrep`]
@@ -42,7 +43,7 @@ use crate::sandbox::{self, Ran};
 use crate::server;
 use crate::spec::{self, Channel};
 use crate::term::{self, Term};
-use crate::{crypto, obj, pki, py};
+use crate::{crypto, list, obj, pki, py};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -1340,6 +1341,73 @@ pub fn publish(dev: &Device) {
     assert_eq!(Popen::spawn(&mut cmd).communicate(secs(60)), (0, String::new(), String::new()));
 }
 
+/// 以前的一个会话（[`past_sessions`] 放的）
+pub struct Old<'a> {
+    /// claude、codex、agy
+    pub tool: &'a str,
+    pub id: &'a str,
+    /// 用它的账号的邮箱
+    pub who: &'a str,
+    /// 在哪个文件夹起的；空的是没记下（agy 的有的就这样）
+    pub dir: &'a Path,
+    /// 内容简介
+    pub topic: &'a str,
+}
+
+/// dev 上放好以前的几个会话（先列的后用，隔一个小时一个）：各个工具自己的会话记录（续接以前 cca 看它在不在），和 cca 统计以后发布的那一份
+/// （cost/session-usage.json：「会话与评审」、`cca resume`、手机上的都照它；照记录统计出它来在 cost_view.rs、回归的 10f2.resume 里测）。
+/// agy 的文件夹记在它的会话索引里：给了 dir 的要有 sqlite3
+pub fn past_sessions(dev: &Device, olds: &[Old]) {
+    let (mut who, mut rows) = (json::Obj::new(), Vec::new());
+    for (i, o) in olds.iter().enumerate() {
+        let dir = o.dir.to_str().expect("临时目录的路径是 UTF-8");
+        let at = fleet::now() as i64 - 3600 * (i as i64 + 1);
+        let (record, line) = match o.tool {
+            "claude" => {
+                let project: String = dir.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+                let line = obj! { "type" => "user", "timestamp" => iso(at as f64), "sessionId" => o.id, "cwd" => dir };
+                (dev.home.join(".claude/projects").join(project).join(format!("{}.jsonl", o.id)), line.compact() + "\n")
+            }
+            "codex" => {
+                let meta = obj! { "id" => o.id, "cwd" => dir, "model_provider" => "openai" };
+                let line = obj! { "timestamp" => iso(at as f64), "type" => "session_meta", "payload" => meta };
+                let day = dev.home.join(".codex/sessions/2026/12/30");
+                (day.join(format!("rollout-2026-12-30T10-00-00-{}.jsonl", o.id)), line.compact() + "\n")
+            }
+            _ => {
+                let agy = dev.home.join(".gemini/antigravity-cli");
+                if !dir.is_empty() {
+                    std::fs::create_dir_all(&agy).unwrap_or_else(|e| panic!("建 {}：{e}", agy.display()));
+                    let sql = format!(
+                        "create table if not exists conversation_summaries (conversation_id text, workspace_uris text);\n\
+                         insert into conversation_summaries values ('{}', '[\"file://{dir}\"]');",
+                        o.id
+                    );
+                    let made = std::process::Command::new("sqlite3").arg(agy.join("conversation_summaries.db")).arg(sql).status();
+                    assert!(made.is_ok_and(|s| s.success()), "给 agy 的会话记文件夹要 sqlite3");
+                }
+                (agy.join("conversations").join(format!("{}.db", o.id)), String::new())
+            }
+        };
+        fsx::write(record, line);
+        // 身份：Claude、Codex 是用户的编号，agy 是邮箱
+        let name = o.who.split('@').next().expect("邮箱");
+        let ident = if o.tool == "agy" { format!("agy:{}", o.who) } else { format!("{}:id-of-{name}", o.tool) };
+        who.insert(ident.as_str(), o.who);
+        let counts = || list![120_000, 3, 0, 9000, 800, 0, 0];
+        let mut row = obj! {
+            "t" => o.tool, "id" => o.id, "a" => at - 600, "z" => at, "m" => obj! { "claude-opus-5-5" => counts() },
+            "w" => obj! { ident.as_str() => counts() }, "n" => o.topic,
+        };
+        if o.tool != "agy" {
+            row.as_obj_mut().expect("对象").insert("c", dir);
+        }
+        rows.push(row);
+    }
+    let doc = obj! { "v" => 1, "build" => "x", "who" => Value::Obj(who), "rows" => rows };
+    fsx::write(dev.cca.join("cost/session-usage.json"), json::dumps(&doc, &Style::default()));
+}
+
 /// dev 的配对表（~/.cca/remote/peers.json 的 peers：{配对编号: {fp, name, incoming, shown, hub…}}）；还没有是 {}
 pub fn peers(dev: &Device) -> Value {
     let p = dev.cca.join("remote").join("peers.json");
@@ -1439,6 +1507,14 @@ impl<'a> SpecPeer<'a> {
         })
     }
 
+    /// 那台机器放上来的账号的状态（[`publish`] 放一轮）：解开的明文；还没放过是 None
+    pub fn status(&self) -> Option<Value> {
+        self.listed.wait();
+        let ask = obj! { "pids" => vec![self.pid.as_str()], "have" => obj! {} };
+        let j = self.fx.good(self.dev, "relay_list", &ask);
+        spec::status_open(&self.p, &self.pid, &j["status"].get(&self.pid)?["blob"])
+    }
+
     /// 请启动器 sid 照 ask（LAUNCH 的内容）起一个会话：接上去握手（和接入会话一样），不发 HELLO、直接发 LAUNCH，等 LAUNCHED。
     /// 返回它的内容（JSON）
     pub fn launch(&self, sid: &str, ask: &Value) -> Value {
@@ -1458,7 +1534,8 @@ impl<'a> SpecPeer<'a> {
         parsed(std::str::from_utf8(&got).expect("MANAGED 是 UTF-8"))
     }
 
-    /// 接到会话上，握手。返回 (连接, 通道)；宿主的证明不对时通道是 None
+    /// 接到会话上，握手。返回 (连接, 通道)；宿主的证明不对时通道是 None。启动器刚起来的会话服务器上可能还没有（`no_session`）：先等
+    /// [`SpecPeer::sessions`] 里有它
     pub fn attach(&self, sid: &str) -> (TcpStream, Option<Channel>) {
         self.attach_with(sid, &self.p)
     }

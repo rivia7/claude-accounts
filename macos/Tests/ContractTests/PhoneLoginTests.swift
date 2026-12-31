@@ -20,7 +20,7 @@ private let phoneState: String = {
         + tool("codex", #""codex""#, [row("c1@example.com", "c1@example.com", "", login: "logged_in"), row("c2@example.com", "c2@example.com", "", login: "logged_in")]) + "]}"
 }()
 
-private let phoneHello = #"{"version":1,"kind":"hello","api":1,"prompt":1,"forms":1,"ios_login":1,"cca_version":"9.9.9","installed":true,"home":"/nonexistent/.cca","tools":{"claude":{"enabled":true,"bin":null},"codex":{"enabled":true,"bin":null}},"gui":{"app":"/x","app_version":null,"staged_version":null}}"#
+private let phoneHello = #"{"version":1,"kind":"hello","api":1,"prompt":1,"forms":1,"ios_login":1,"resume":1,"cca_version":"9.9.9","installed":true,"home":"/nonexistent/.cca","tools":{"claude":{"enabled":true,"bin":null},"codex":{"enabled":true,"bin":null}},"gui":{"app":"/x","app_version":null,"staged_version":null}}"#
 
 @MainActor func phoneLoginTests() async {
     section("在 iOS 设备上登录：流程的停、叫人")
@@ -141,6 +141,8 @@ private let phoneHello = #"{"version":1,"kind":"hello","api":1,"prompt":1,"forms
         _ = await waitUntil { kind(m, k2) == nil }
         check("在登录的账号：检测、打开 App 等它完", t.requests.contains { $0.arguments.contains("check") && $0.arguments.contains(k2.key) }
               && !t.requests.contains { $0.arguments.contains(k1.key) } && kind(m, k1) == .iosLogin(.working))
+        if let r = try? JSONDecoder().decode(SessionResume.self, from: Data(#"{"account":"\#(k1.key)"}"#.utf8)) { m.resumeSession(.claude, "s1", r) }
+        check("它以前的会话也先不续接，说等登录完", m.toast?.text == "work 正在 iOS 设备上登录，完成后再续接", m.toast?.text ?? "")
         m.run(.addAPI())
         check("别的流程照常在主窗口上问", t.started.last == ["add", "api"] && m.flow != nil && m.phoneLogin?.ref == k1)
         other.finish(0)

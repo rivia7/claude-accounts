@@ -188,12 +188,17 @@ data class CostSessionItem(
     /** 那台电脑给不给内容简介（4.1.0 以后的 cca）：不给的标题照旧写账号 */
     val titled: Boolean = false,
 ) {
-    val id: String get() = peer.pid + (if (byUSD) ":u" else ":") + session.index
+    /**
+     * 哪一行：能续接的照会话的编号（HostResume.id），列表刷新了、换了先后还是它，展开着的、开着的菜单不会变成别的会话的；没有编号的（只能看）
+     * 照第几个
+     */
+    val id: String get() = peer.pid + (session.resume?.let { ":" + it.id } ?: ((if (byUSD) ":u" else ":") + session.index))
 }
 
 /** 「评审导图」里的一个会话、它在哪台电脑上（iPhone 的 ReviewedItem） */
 data class ReviewedItem(val peer: Peer, val host: HostStatus, val review: HostReview) {
-    val id: String get() = peer.pid + ":r" + review.index
+    /** 同 CostSessionItem.id */
+    val id: String get() = peer.pid + ":r" + (review.resume?.id ?: review.index)
 }
 
 /** 一组：一个工具的账号（Mac App 的 AccountGroup：Claude、ChatGPT、Antigravity 各一组） */
@@ -519,7 +524,7 @@ object Pages {
         }.map { it.value }
         val tools = AccountShelf.knownTools.filter { t -> sorted.any { it.session.tool == t } }.toMutableList()
         for (x in sorted) if (x.session.tool !in tools) tools.add(x.session.tool)
-        return CostSessions(tools.map { t -> CostSessionGroup(t, sorted.filter { it.session.tool == t }) }, leftOut, partial)
+        return CostSessions(tools.map { t -> CostSessionGroup(t, sorted.filter { it.session.tool == t }.distinctBy { it.id }) }, leftOut, partial)
     }
 
     /** 评审导图的结果（iPhone 的 Pages.reviews）：评审过的会话、太长没放上来的电脑 */
@@ -539,7 +544,7 @@ object Pages {
             }
         }
         // sortedByDescending 是稳定的：同一刻的照原来的先后
-        return Reviews(items.sortedByDescending { it.review.atEpoch }, hosts.filter { it.second.reviewsLeftOut }.map { it.first })
+        return Reviews(items.sortedByDescending { it.review.atEpoch }.distinctBy { it.id }, hosts.filter { it.second.reviewsLeftOut }.map { it.first })
     }
 
     /**

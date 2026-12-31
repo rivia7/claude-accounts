@@ -1013,6 +1013,7 @@ private struct RemotePeerLine: View {
         VStack(alignment: .leading, spacing: 4) {
             line
             if model.remoteLaunchOffered(peer) { launchRow }
+            if model.remoteResumeOffered(peer) { resumeRow }
             if model.remoteManageOffered(peer) { manageRow }
         }
     }
@@ -1056,6 +1057,22 @@ private struct RemotePeerLine: View {
         .font(.callout)
         .padding(.leading, 30)   // 和机器的名字对齐（图标 20 + 间距 10）
         .help(blocked ?? "打开以后，它能挑一个模板在这台 Mac 上新建会话，再接入它：账号、文件夹、参数都照模板")
+    }
+
+    /// 能不能在手机上续接这台 Mac 上以前的会话（只有手机；打开时 cca 先问一句）。和「允许远程启动」分开：不照模板。它得能看和操作这台 Mac 的会话
+    private var resumeRow: some View {
+        let blocked = model.remoteResumeBlocked(peer)
+        return HStack(spacing: 8) {
+            Toggle("允许续接会话", isOn: Binding(get: { peer.resume }, set: { model.setRemoteResume(peer, $0) }))
+                .neutralSwitch()
+                .controlSize(.mini)
+                .disabled(model.remoteBusy || blocked != nil)
+            Text(blocked ?? (peer.resume ? "它能在「会话与评审」里续接这台 Mac 上以前的会话" : "打开后它能在「会话与评审」里续接这台 Mac 上以前的会话"))
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+        }
+        .font(.callout)
+        .padding(.leading, 30)   // 和机器的名字对齐（图标 20 + 间距 10）
+        .help(blocked ?? "打开以后，它能从手机上的「会话与评审」里挑一个以前的会话，让这台 Mac 接着它，再接入：在会话原来的文件夹里，用原来的账号，也可以换成这台 Mac 上别的账号")
     }
 
     /// 能不能在手机上管理这台 Mac（只有手机；打开时 cca 先问一句）。它得能看和操作这台 Mac 的会话：不然开关停用、说原因
@@ -1340,7 +1357,7 @@ struct RemoteTemplateSheet: View {
                                 Toggle(isOn: Binding(get: { d.isAllowed(a) }, set: { d.setAllowed(a, $0) })) {
                                     HStack(spacing: 8) {
                                         Text("\(Texts.product(a.tool))：\(a.displayName)").lineLimit(1)
-                                        Text(model.swarmAccountNote(a, now: now)).foregroundStyle(.secondary).lineLimit(1)
+                                        Text(model.accountNote(a, now: now)).foregroundStyle(.secondary).lineLimit(1)
                                     }
                                 }
                                 .toggleStyle(.checkbox)

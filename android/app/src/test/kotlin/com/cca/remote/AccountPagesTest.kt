@@ -6,6 +6,7 @@ import com.cca.remote.kit.AccountFingerprint
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.HostBrowserPlan
 import com.cca.remote.kit.HostCost
+import com.cca.remote.kit.HostReview
 import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.HostTeam
@@ -573,14 +574,49 @@ class AccountPagesTest {
             val last = g.items.map { it.session.lastEpoch }
             assertEquals(last.sortedDescending(), last)
         }
-        // 展开了的按编号记：两种排法的编号不一样，换了排法不串
-        val timeIds = byTime.groups.flatMap { g -> g.items.map { it.id } }.toSet()
-        assertTrue(byUSD.groups.flatMap { g -> g.items.map { it.id } }.none { it in timeIds })
+        // 展开了的按编号记，换了排法不串：能续接的两种排法里是同一个编号，没有会话编号的（那台电脑没让这台手机续接）两种不一样
+        val rows = { c: Pages.CostSessions, again: Boolean -> c.groups.flatMap { it.items }.filter { (it.session.resume != null) == again } }
+        val timeIds = rows(byTime, false).map { it.id }.toSet()
+        assertTrue(timeIds.isNotEmpty() && rows(byUSD, false).none { it.id in timeIds })
+        val again = rows(byTime, true).associate { it.id to it.session.topic }
+        assertEquals(again, rows(byUSD, true).associate { it.id to it.session.topic })
+        assertTrue(again.size > 2)
         // 以前的 cca：只放了按时间的那一份
         val oldCost = HostCost.fromJson(mapOf("prices_date" to "2026-11-01", "sessions" to listOf(listOf("claude", null, "~/srv", now - 600, now - 60, 1.5, 3))))
         val old = hosts.map { (p, st) -> p to st.copy(cost = oldCost) }
         assertFalse(Pages.costSessionsOfferUSD(old))
         assertEquals(hosts.map { it.first }, Pages.costSessions(old, CostSessionOrder.Usd).partial)
+    }
+
+    /**
+     * 一行是哪个会话照会话的编号认：列表刷新了、前面多了一个，展开着的、开着的续接菜单还是原来那个会话的（不然会续接到别的会话上）；没有编号的（只能看）
+     * 照第几个。同一个编号给了两次的留头一个（Android 的列表遇到重复的键会崩）
+     */
+    @Test
+    fun rowsFollowTheirSession() {
+        val (p, st) = state.hostStatuses().first()
+        fun row(topic: String, last: Double, tag: String?): List<Any?> =
+            listOf("claude", null, "~/srv", now - 900, last, 150, 3, listOf(1, 2, 3, 4), 0, 0, 0, emptyList<Any>(), topic, null, tag?.let { listOf(it) })
+        fun ids(vararg rows: List<Any?>): Map<String?, String> {
+            val cost = HostCost.fromJson(mapOf("sessions" to rows.toList()))
+            return Pages.costSessions(listOf(p to st.copy(cost = cost))).groups.flatMap { it.items }.associate { it.session.topic to it.id }
+        }
+        val a = "a1".repeat(8)
+        val b = "b2".repeat(8)
+        val before = ids(row("甲", now - 60, a), row("乙", now - 120, null))
+        val after = ids(row("新的", now - 10, b), row("甲", now - 60, a), row("乙", now - 120, null))
+        assertEquals(before["甲"], after["甲"])
+        assertEquals(3, after.values.toSet().size)
+        assertTrue(before.values.first() !in listOf(after["新的"], after["乙"]))
+        assertEquals("重复的只留头一个", setOf("甲"), ids(row("甲", now - 60, a), row("乙", now - 120, a)).keys)
+
+        val seen = st.reviews.filter { it.resume != null }
+        assertTrue(seen.size > 2)
+        fun maps(list: List<HostReview>) = Pages.reviews(listOf(p to st.copy(reviews = list))).items.associate { it.review.topic to it.id }
+        val moved = seen.reversed().mapIndexed { i, r -> r.copy(index = i.toLong()) }
+        assertEquals(maps(seen), maps(moved))
+        assertEquals(seen.size, maps(seen + seen.map { it.copy(topic = "又一次") }).size)
+        assertEquals(seen.size, maps(seen.map { it.copy(resume = null) }).values.toSet().size)
     }
 
     @Test

@@ -78,7 +78,10 @@ struct SettingsView: View {
                         if let p = model.peers.first, let fp = model.backend.fingerprint(on: p.server) {
                             Text("这台手机的指纹：\(fp.prefix(19))…（可在电脑上运行 cca remote peers 核对）")
                         }
-                        if !model.peers.isEmpty { Text(Texts.manageHint) }
+                        if !model.peers.isEmpty {
+                            Text(Texts.manageHint)
+                            Text(Texts.resumeHint)
+                        }
                     }
                 }
                 Section {

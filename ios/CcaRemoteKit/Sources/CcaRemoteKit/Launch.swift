@@ -127,9 +127,11 @@ public struct LauncherInfo: Sendable, Equatable {
     public let canLaunch: Bool
     /// 这台手机能管理那台电脑（说明里的 `m`，3.8.0 起；Manage.swift）
     public let canManage: Bool
+    /// 这台手机能续接那台电脑上以前的会话（说明里的 `rs`；旧版的 cca 没有这一项）：LaunchAsk 的 session，和远程启动分开允许
+    public let canResume: Bool
 
     public init(machine: String, templates: [LaunchTemplate], more: Int = 0, accounts: [LaunchAccount]? = nil,
-                reviews: [String: String]? = nil, canLaunch: Bool = true, canManage: Bool = false) {
+                reviews: [String: String]? = nil, canLaunch: Bool = true, canManage: Bool = false, canResume: Bool = false) {
         self.machine = machine
         self.templates = templates
         self.more = more
@@ -137,6 +139,7 @@ public struct LauncherInfo: Sendable, Equatable {
         self.reviews = reviews
         self.canLaunch = canLaunch
         self.canManage = canManage
+        self.canResume = canResume
     }
 
     /// 用这个模板起会话时能挑的账号（模板的那个工具的）；那台电脑上的 cca 是旧版时是 nil
@@ -179,7 +182,7 @@ func launchKeys(_ p: Bytes) -> SealKeys {
 /// 模型、思考强度、快速模式（mo、ef、fa，3.9.5 起）：不是字的、不是真假的当没设。
 /// 能挑的账号（accounts）同样：编号、工具不是那个样子的、编号重复的不要；没有这一项（旧版的 cca）是 nil，不是列表的当作空的
 /// （和辅助程序 far.rs 的 launcher_of 一样）。能打开并行评审的工具（rv）：不认识的工具、自己评自己的不要；没有这一项是 nil，不是对象的当作空的。
-/// `launch` 是 false 的不能起会话（只让远程管理），`m` 是 true 的能管理那台电脑
+/// `launch` 是 false 的不能起会话（只让远程管理、续接会话），`m` 是 true 的能管理那台电脑，`rs` 是 true 的能续接那台电脑上以前的会话
 func launchOpen(_ keys: SealKeys, pid: String, sid: String, _ blob: Any?) -> LauncherInfo? {
     guard let pt = unseal("cca-remote-launch", keys, [pid, sid], blob), let j = parsed(pt), jsonInt(j["v"]) == 1 else { return nil }
     var seen = Set<String>()
@@ -214,12 +217,13 @@ func launchOpen(_ keys: SealKeys, pid: String, sid: String, _ blob: Any?) -> Lau
         }
     }
     return LauncherInfo(machine: clean(j["machine"], 48), templates: rows, more: max(jsonInt(j["more"]) ?? 0, 0), accounts: accounts,
-                        reviews: reviews, canLaunch: jsonBool(j["launch"]) != false, canManage: jsonBool(j["m"]) == true)
+                        reviews: reviews, canLaunch: jsonBool(j["launch"]) != false, canManage: jsonBool(j["m"]) == true,
+                        canResume: jsonBool(j["rs"]) == true)
 }
 
 /// 要起哪个（LAUNCH 帧的内容）：`{"v":1,"t":编号,"h":摘要,"c":列,"r":行,"l":开场白,"a":账号,"rv":true}`，紧凑的 JSON、非 ASCII 原样、键照这个
-/// 先后，没有开场白时不带 l，不说用哪个账号（那台电脑上的 cca 是旧版）时不带 a，不打开并行评审时不带 rv。和辅助程序 launch.rs 的
-/// `Ask::parse` 是一对：它不认的这里就不发
+/// 先后，没有开场白时不带 l，不说用哪个账号（那台电脑上的 cca 是旧版）时不带 a，不打开并行评审时不带 rv。续接以前的会话时没有 t、h、l，换成
+/// `"s":会话的编号`，不带 a 是用它原来的账号。和辅助程序 launch.rs 的 `Ask::parse` 是一对：它不认的这里就不发
 public enum LaunchAsk {
     /// 新会话的大小（列、行）的范围
     public static let cols = 20...500
@@ -250,8 +254,22 @@ public enum LaunchAsk {
     /// 或者风控授权不像样：nil
     public static func payload(id: String, digest: String, cols c: Int, rows r: Int, line: String? = nil, account: String? = nil,
                                review: Bool = false, grant: String? = nil) -> Bytes? {
-        guard lowerHex(id, 8), lowerHex(digest, 16), cols.contains(c), rows.contains(r) else { return nil }
-        var s = "{\"v\":1,\"t\":\"\(id)\",\"h\":\"\(digest)\",\"c\":\(c),\"r\":\(r)"
+        guard lowerHex(id, 8), lowerHex(digest, 16) else { return nil }
+        let what = "\"t\":\"\(id)\",\"h\":\"\(digest)\""
+        return payload(what, cols: c, rows: r, line: line, account: account, review: review, grant: grant)
+    }
+
+    /// 续接以前的一个会话：session 是它的编号（HostResume.id），account 是换成哪个账号（AccountStatus.id；nil：用它原来的）。不能发是 nil（同上）
+    public static func payload(session: String, cols c: Int, rows r: Int, account: String? = nil, review: Bool = false,
+                               grant: String? = nil) -> Bytes? {
+        guard lowerHex(session, 16) else { return nil }
+        return payload("\"s\":\"\(session)\"", cols: c, rows: r, line: nil, account: account, review: review, grant: grant)
+    }
+
+    private static func payload(_ what: String, cols c: Int, rows r: Int, line: String?, account: String?, review: Bool,
+                                grant: String?) -> Bytes? {
+        guard cols.contains(c), rows.contains(r) else { return nil }
+        var s = "{\"v\":1,\(what),\"c\":\(c),\"r\":\(r)"
         if let line {
             guard lineOK(line) else { return nil }
             s += ",\"l\":" + quoted(line)
@@ -274,6 +292,11 @@ public enum LaunchAsk {
                              review: Bool = false, grant: String? = nil) -> Bytes? {
         payload(id: id, digest: digest, cols: c, rows: r, line: line, account: account, review: review, grant: grant)
             .map { Frame.make(Frame.launch, $0) }
+    }
+
+    public static func frame(session: String, cols c: Int, rows r: Int, account: String? = nil, review: Bool = false,
+                             grant: String? = nil) -> Bytes? {
+        payload(session: session, cols: c, rows: r, account: account, review: review, grant: grant).map { Frame.make(Frame.launch, $0) }
     }
 
     /// JSON 的字符串：引号、反斜杠转义，控制字符写成 \u00XX（开场白里本来就不许有），别的原样（MANAGE 的别名也用它）
@@ -353,7 +376,8 @@ public enum LaunchResult: Equatable, Sendable {
     case launched(sid: String)
     /// 命中启动前高危风控冲突（非烧毁出口硬阻断）：需要先在手机上确认选项，再带上对应的 grant 重发一次 LAUNCH
     case riskConfirm(LaunchRiskPrompt)
-    /// 启动器说不起：原因码（denied、changed、need_account、risk_blocked……，App 的 Texts.launchFailure 照它说）、那台电脑写的原因（清理过，可能是空的）
+    /// 启动器说不起：原因码（denied、changed、need_account、risk_blocked……，续接会话的另有 no_record、running，App 的 Texts.launchFailure 照它说）、
+    /// 那台电脑写的原因（清理过，可能是空的）
     case refused(code: String, text: String)
     /// 没等到启动器回话。原因是服务器、这一头的（RemoteFailure 的那些：unreachable、no_session……）、连接关掉的那几个词（Link：
     /// nohost、lost、refused……），另有 timeout（20 秒没回话）、cancelled（调用方不等了）、bad_ask（大小、开场白不能发）

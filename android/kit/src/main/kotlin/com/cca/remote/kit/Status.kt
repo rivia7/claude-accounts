@@ -1136,6 +1136,10 @@ data class HostStatus(
      * 带上是哪种工具的会话（`t`）。旧版的宿主不给是空的：只有 reviewer（Claude Code 的会话的），菜单照旧
      */
     val reviewers: List<HostToolReviewer> = emptyList(),
+    /** 那台电脑上的 cca 能让手机续接以前的会话（宿主的 resume_launch）；旧版的宿主不给是 false：手机上什么都不说 */
+    val resumeLaunch: Boolean = false,
+    /** 那台电脑让这台手机续接（宿主的 resume：那边的「允许续接会话」）：会话、评审导图里带着 HostResume */
+    val canResume: Boolean = false,
     /**
      * 选好的只管由谁评审，启动时打开了并行评审的会话才评审（宿主的 review_launch，cca 4.1.28 起：LaunchAsk 的 review）；旧版的宿主不给是
      * false：选了以后，新启动的会话都评审。App 里的说法照它分
@@ -1238,6 +1242,8 @@ data class HostStatus(
                 reviewer = reviewer,
                 reviewerKnobs = if (reviewer?.accountID == null) null else HostReviewerKnobs.fromJson(j["reviewer"]),
                 reviewers = HostToolReviewer.list(j["reviewers"]),
+                resumeLaunch = (jsonInt(j["resume_launch"]) ?: 0L) > 0L,
+                canResume = jsonBool(j["resume"]) == true,
                 reviewPerSession = (jsonInt(j["review_launch"]) ?: 0L) > 0L,
                 reviews = HostReview.list(j["reviews"]),
                 reviewsLeftOut = jsonBool(j["reviews"]) == false,

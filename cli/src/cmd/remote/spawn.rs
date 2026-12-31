@@ -37,6 +37,8 @@ pub struct Spec<'a> {
     /// `cca [工具] @账号`（领队是 `cca [工具] swarm @账号`）后面、`--` 前面给 cca 的：领队的 `--allow`、`--max`、`--id`，打开并行评审的
     /// `--review`
     pub opts: Vec<String>,
+    /// 续接以前的会话（会话 id）：起的是 `cca resume 会话id @账号`，文件夹、给工具的参数由它定（args 不看）
+    pub past: Option<String>,
 }
 
 /// 新的会话编号
@@ -68,7 +70,9 @@ pub fn spawn_headless(s: Spec) -> Option<String> {
         argv.extend(["--swarm".into(), t.arg()]);
     }
     argv.extend([s.tool.to_string(), s.key.to_string(), s.name.to_string(), "--".into(), SELF_PATH.to_string()]);
-    if s.tool != "claude" {
+    if let Some(id) = &s.past {
+        argv.extend(["resume".into(), id.clone()]);
+    } else if s.tool != "claude" {
         argv.push(s.tool.to_string());
     }
     if s.swarm.is_some() && !detach {
@@ -76,8 +80,10 @@ pub fn spawn_headless(s: Spec) -> Option<String> {
     }
     argv.push(format!("@{}", s.key));
     argv.extend(s.opts);
-    argv.push("--".into());
-    argv.extend(s.args);
+    if s.past.is_none() {
+        argv.push("--".into());
+        argv.extend(s.args);
+    }
     let mut env = s.env;
     env.push(("TERM".into(), "xterm-256color".into()));
     env.push(("CCA_REMOTE".into(), "1".into()));

@@ -168,7 +168,9 @@ struct CostSessionItem: Identifiable {
     var byUSD = false
     /// 那台电脑给不给内容简介（4.1.0 以后的 cca）：不给的标题照旧写账号
     var titled = false
-    var id: String { peer.pid + (byUSD ? ":u" : ":") + String(session.index) }
+    /// 哪一行：能续接的照会话的编号（HostResume.id），列表刷新了、换了先后还是它，展开着的、开着的菜单不会变成别的会话的；没有编号的（只能看）
+    /// 照第几个
+    var id: String { peer.pid + (session.resume.map { ":" + $0.id } ?? (byUSD ? ":u" : ":") + String(session.index)) }
 }
 
 /// 「评审导图」里的一个会话、它在哪台电脑上
@@ -176,7 +178,8 @@ struct ReviewedItem: Identifiable {
     let peer: Peer
     let host: HostStatus
     let review: HostReview
-    var id: String { peer.pid + ":r" + String(review.index) }
+    /// 同 CostSessionItem.id
+    var id: String { peer.pid + ":r" + (review.resume?.id ?? String(review.index)) }
 }
 
 /// 一组：一个工具的账号（Mac App 的 AccountGroup：Claude、ChatGPT、Antigravity 各一组）
@@ -479,7 +482,13 @@ enum Pages {
         }.map(\.element)
         var tools = AccountShelf.knownTools.filter { t in sorted.contains { $0.session.tool == t } }
         for x in sorted where !tools.contains(x.session.tool) { tools.append(x.session.tool) }
-        return (tools.map { t in CostSessionGroup(tool: t, items: sorted.filter { $0.session.tool == t }) }, leftOut, partial)
+        return (tools.map { t in CostSessionGroup(tool: t, items: unique(sorted.filter { $0.session.tool == t })) }, leftOut, partial)
+    }
+
+    /// 编号一样的只留头一个（cca 放上来的不会有）
+    private static func unique<T: Identifiable>(_ items: [T]) -> [T] {
+        var seen = Set<T.ID>()
+        return items.filter { seen.insert($0.id).inserted }
     }
 
     /// 评审导图（各台电脑放上来的 reviews，每台最后评审的几个）：放在一起，最后评审的在前。leftOut：太长、没放上来的电脑。账号不在账号列表里了的
@@ -499,7 +508,7 @@ enum Pages {
             let (x, y) = (a.element.review.atEpoch, b.element.review.atEpoch)
             return x != y ? x > y : a.offset < b.offset
         }.map(\.element)
-        return (sorted, hosts.filter(\.host.reviewsLeftOut).map(\.peer))
+        return (unique(sorted), hosts.filter(\.host.reviewsLeftOut).map(\.peer))
     }
 
     /// 有没有评审导图可看（Mac App 的 reviewsAvailable）：电脑上的 cca 有并行评审（给了请的是哪个账号，开没开都算；三种工具的会话各一份的也算），

@@ -4,7 +4,7 @@
 //! - against_the_spec：kit::spec 出数据，ios/Tests/KitTests 逐项核对，它封的、发的再拿回这边核对
 //! - pair_list_attach_type、wrong_pin_and_used_code、session_ends、a_phone_renames_and_pastes、a_phone_decides_review_findings、
 //!   lan_direct_from_the_phone、
-//!   a_phone_launches_a_session、
+//!   a_phone_launches_a_session、a_phone_resumes_a_session、
 //!   a_phone_manages_the_host、a_phone_manages_team_things、pushes_reach_the_phone、accounts_reach_the_phone、a_phone_behind_an_entry、
 //!   a_phone_opens_a_shared_session、a_phone_shares_a_session：整条路，手机那一头是 ios/tools/ccaguest（和 App 用的是同一份 CcaRemoteKit）
 //! - in_the_simulator：模拟器里真的 App（要 Xcode；先跑 `bash ios/test.sh`，再带 CCA_IOS_SIM=1）：配对、接入、敲键（按键条、
@@ -59,6 +59,7 @@ pub const MODULE: Module = Module {
         case!(a_phone_decides_review_findings).needs(SWIFT).timeout(600),
         case!(lan_direct_from_the_phone).needs(SWIFT).timeout(600),
         case!(a_phone_launches_a_session).needs(SWIFT).timeout(600),
+        case!(a_phone_resumes_a_session).needs(SWIFT).timeout(600),
         case!(a_phone_manages_the_host).needs(SWIFT).timeout(600),
         case!(a_phone_manages_team_things).needs(SWIFT).timeout(600),
         case!(pushes_reach_the_phone).needs(SWIFT).timeout(600),
@@ -172,6 +173,10 @@ fn lan_direct_from_the_phone(t: &mut Ctx) {
 
 fn a_phone_launches_a_session(t: &mut Ctx) {
     phone::a_phone_launches_a_session(t, &guest());
+}
+
+fn a_phone_resumes_a_session(t: &mut Ctx) {
+    phone::a_phone_resumes_a_session(t, &guest());
 }
 
 fn a_phone_manages_the_host(t: &mut Ctx) {

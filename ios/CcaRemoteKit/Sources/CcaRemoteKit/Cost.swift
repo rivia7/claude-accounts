@@ -657,8 +657,8 @@ public struct HostRemovedShare: Sendable, Equatable {
 }
 
 /// 那台电脑上最近的一个会话（宿主的 sessions_doc 给的一项：`[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, [输入, 输出, 缓存读, 缓存写],
-/// 记号, 其中补上的美分, 没算钱的请求数, [模型…], 内容简介, 评审]`，取自 cca 的 cost_sessions，PROTOCOL 2.2；后面没有的几样不写）。不带会话的编号
-/// （手机上用不上：续接要在电脑上）
+/// 记号, 其中补上的美分, 没算钱的请求数, [模型…], 内容简介, 评审, 续接]`，取自 cca 的 cost_sessions，PROTOCOL 2.2；后面没有的几样不写）。会话的
+/// id 不放上来：能续接的（HostResume）只有按配对算的编号
 public struct HostSession: Sendable, Equatable, Identifiable {
     /// claude、codex、agy
     public let tool: String
@@ -689,6 +689,8 @@ public struct HostSession: Sendable, Equatable, Identifiable {
     public let reviewed: SessionReviewed?
     /// 这是评审自己的对话：评的那个会话的内容简介（说不出来的是 ""）；不是评审的对话是 nil
     public let reviewOf: String?
+    /// 怎么续接它；那台电脑没让这台手机续接（HostStatus.canResume）、续接不了的（记录没了、评审自己的对话）是 nil
+    public let resume: HostResume?
     /// 在那台电脑给的列表（sessions 或者 sessions_by_usd）里第几个（宿主排好的先后）
     public let index: Int
 
@@ -703,7 +705,7 @@ public struct HostSession: Sendable, Equatable, Identifiable {
 
     public init(tool: String, account: String?, dir: String?, firstEpoch: Double, lastEpoch: Double, cents: Int, requests: Int,
                 tokens: CostTokens?, mark: Int = 0, gapCents: Int = 0, unpricedRequests: Int = 0, models: [HostSessionModel] = [],
-                topic: String? = nil, reviewed: SessionReviewed? = nil, reviewOf: String? = nil, index: Int) {
+                topic: String? = nil, reviewed: SessionReviewed? = nil, reviewOf: String? = nil, resume: HostResume? = nil, index: Int) {
         self.tool = tool
         self.account = account
         self.dir = dir
@@ -719,6 +721,7 @@ public struct HostSession: Sendable, Equatable, Identifiable {
         self.topic = topic
         self.reviewed = reviewed
         self.reviewOf = reviewOf
+        self.resume = resume
         self.index = index
     }
 
@@ -735,7 +738,27 @@ public struct HostSession: Sendable, Equatable, Identifiable {
                   models: l.count > 11 ? (l[11] as? [Any] ?? []).prefix(3).compactMap(HostSessionModel.init(json:)) : [],
                   topic: l.count > 12 ? Texts0.nonEmpty(clean(l[12], Self.topicMax)) : nil,
                   reviewed: l.count > 13 ? SessionReviewed(json: l[13]) : nil,
-                  reviewOf: l.count > 13 && l[13] is String ? clean(l[13], Self.topicMax) : nil, index: index)
+                  reviewOf: l.count > 13 && l[13] is String ? clean(l[13], Self.topicMax) : nil,
+                  resume: l.count > 14 ? HostResume(json: l[14]) : nil, index: index)
+    }
+}
+
+/// 怎么续接以前的一个会话（宿主的 Again 给的：`[会话的编号, 用哪个账号]`；会话用量的第 15 样、评审导图的第 8 样）：那台电脑让这台手机续接会话时才有
+public struct HostResume: Sendable, Equatable {
+    /// 会话的编号（16 个小写的十六进制字符，按配对算的）：续接时带回去（LAUNCH 的 s）
+    public let id: String
+    /// 原来的账号在这个配对里的编号（AccountStatus.id）；nil：它在这里用不了（不在那台电脑的账号表里了、Team 不再分配、这个配对看不到），先选一个
+    public let account: String?
+
+    public init(id: String, account: String? = nil) {
+        self.id = id
+        self.account = account
+    }
+
+    /// 宿主给的一项；不是数组、编号不是那个样子的是 nil
+    init?(json x: Any?) {
+        guard let l = x as? [Any], let id = l.first as? String, lowerHex(id, 16) else { return nil }
+        self.init(id: id, account: l.count > 1 ? (l[1] as? String).flatMap { lowerHex($0, 16) ? $0 : nil } : nil)
     }
 }
 

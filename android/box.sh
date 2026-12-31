@@ -821,6 +821,14 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		shot "$d-cost-sessions"
 		page "$d" cost-sessions-usd
 		shot "$d-cost-sessions-usd"
+		# 续接：点开第一个会话，点「换个账号续接」开菜单，选了一个就请电脑接着它、打开它的终端（演示的一秒左右就起来）
+		page "$d" cost-sessions --es tips off
+		tap_on content-desc "给订单接口加幂等键" || die "${d}：会话与评审里找不到第一个会话"
+		tap_on content-desc "换个账号续接" || die "${d}：展开的会话下面找不到「换个账号续接」"
+		sleep 1
+		shot "$d-cost-sessions-resume"
+		tap_on text "API" || die "${d}：续接的菜单里找不到「API」"
+		ui_find content-desc "终端选项" >/dev/null || die "${d}：换个账号续接以后没有打开终端"
 		page "$d" review-map
 		shot "$d-review-map"
 		page "$d" review-map --es tips off

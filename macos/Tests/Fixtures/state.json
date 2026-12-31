@@ -4020,6 +4020,12 @@
     {
       "tool": "claude",
       "session": "5f3c2a10-8d4e-4b7a-9c21-0e6f1a2b3c4d",
+      "resume": {
+        "account": "工作(bob@example.com)",
+        "why": null,
+        "was": null,
+        "running": false
+      },
       "topic": "给登录页加上短信验证码",
       "cwd": "/Users/demo/work/app",
       "account": "工作(bob@example.com)",
@@ -4119,6 +4125,12 @@
     },
     {
       "session": "a1b2c3d4-0000-4000-8000-000000000002",
+      "resume": {
+        "account": "测试(dave@example.com)",
+        "why": null,
+        "was": null,
+        "running": false
+      },
       "topic": "把官网的价格表换成新套餐",
       "cwd": "/Users/demo/work/site",
       "account": "carol@example.com",
@@ -4164,6 +4176,12 @@
     {
       "tool": "codex",
       "session": "019a7c3e-1111-7000-8000-000000000003",
+      "resume": {
+        "account": "frank@example.com",
+        "why": null,
+        "was": null,
+        "running": true
+      },
       "topic": "给接口补上限流",
       "cwd": "/Users/demo/work/api",
       "account": "frank@example.com",
@@ -4201,6 +4219,12 @@
     },
     {
       "session": "a1b2c3d4-0000-4000-8000-000000000009",
+      "resume": {
+        "account": null,
+        "why": "gone",
+        "was": "judy@example.com",
+        "running": false
+      },
       "topic": null,
       "cwd": null,
       "account": null,
@@ -4234,6 +4258,12 @@
     {
       "tool": "claude",
       "id": "5f3c2a10-8d4e-4b7a-9c21-0e6f1a2b3c4d",
+      "resume": {
+        "account": "工作(bob@example.com)",
+        "why": null,
+        "was": null,
+        "running": false
+      },
       "cwd": "/Users/demo/work/app",
       "topic": "给登录页加上短信验证码",
       "reviewed": {
@@ -4281,6 +4311,7 @@
     {
       "tool": "codex",
       "id": "019a7c3e-2222-7000-8000-000000000007",
+      "resume": null,
       "cwd": "/Users/demo/work/app",
       "topic": null,
       "review_of": {
@@ -4321,6 +4352,12 @@
     {
       "tool": "claude",
       "id": "a1b2c3d4-0000-4000-8000-000000000002",
+      "resume": {
+        "account": "测试(dave@example.com)",
+        "why": null,
+        "was": null,
+        "running": false
+      },
       "cwd": "/Users/demo/work/site",
       "topic": "把官网的价格表换成新套餐",
       "reviewed": {
@@ -4369,6 +4406,12 @@
     {
       "tool": "codex",
       "id": "019a7c3e-1111-7000-8000-000000000003",
+      "resume": {
+        "account": "frank@example.com",
+        "why": null,
+        "was": null,
+        "running": true
+      },
       "cwd": "/Users/demo/work/api",
       "topic": "给接口补上限流",
       "reviewed": {
@@ -4410,6 +4453,12 @@
     {
       "tool": "claude",
       "id": "a1b2c3d4-0000-4000-8000-000000000004",
+      "resume": {
+        "account": null,
+        "why": "unknown",
+        "was": null,
+        "running": false
+      },
       "cwd": null,
       "topic": null,
       "first_epoch": 1793264400,
@@ -4445,6 +4494,12 @@
     {
       "tool": "claude",
       "id": "a1b2c3d4-0000-4000-8000-000000000005",
+      "resume": {
+        "account": null,
+        "why": "gone",
+        "was": "heidi@example.com",
+        "running": false
+      },
       "cwd": "/Users/demo/scratch",
       "topic": "试一下新模型",
       "first_epoch": 1793001600,
@@ -4480,6 +4535,7 @@
     {
       "tool": "claude",
       "id": "a1b2c3d4-0000-4000-8000-000000000006",
+      "resume": null,
       "cwd": "/Users/demo/work/migrate",
       "topic": "把订单库迁到新的集群，分三步切流量，每一步都能退回去",
       "first_epoch": 1792303200,
@@ -4517,6 +4573,7 @@
     {
       "tool": "claude",
       "id": "a1b2c3d4-0000-4000-8000-000000000006",
+      "resume": null,
       "cwd": "/Users/demo/work/migrate",
       "topic": "把订单库迁到新的集群，分三步切流量，每一步都能退回去",
       "first_epoch": 1792303200,
@@ -4552,6 +4609,12 @@
     {
       "tool": "claude",
       "id": "5f3c2a10-8d4e-4b7a-9c21-0e6f1a2b3c4d",
+      "resume": {
+        "account": "工作(bob@example.com)",
+        "why": null,
+        "was": null,
+        "running": false
+      },
       "cwd": "/Users/demo/work/app",
       "topic": "给登录页加上短信验证码",
       "reviewed": {
@@ -4599,6 +4662,12 @@
     {
       "tool": "claude",
       "id": "a1b2c3d4-0000-4000-8000-000000000002",
+      "resume": {
+        "account": "测试(dave@example.com)",
+        "why": null,
+        "was": null,
+        "running": false
+      },
       "cwd": "/Users/demo/work/site",
       "topic": "把官网的价格表换成新套餐",
       "reviewed": {
@@ -4647,6 +4716,12 @@
     {
       "tool": "codex",
       "id": "019a7c3e-1111-7000-8000-000000000003",
+      "resume": {
+        "account": "frank@example.com",
+        "why": null,
+        "was": null,
+        "running": true
+      },
       "cwd": "/Users/demo/work/api",
       "topic": "给接口补上限流",
       "reviewed": {
@@ -4688,6 +4763,7 @@
     {
       "tool": "codex",
       "id": "019a7c3e-2222-7000-8000-000000000007",
+      "resume": null,
       "cwd": "/Users/demo/work/app",
       "topic": null,
       "review_of": {
@@ -4728,6 +4804,12 @@
     {
       "tool": "claude",
       "id": "a1b2c3d4-0000-4000-8000-000000000004",
+      "resume": {
+        "account": null,
+        "why": "unknown",
+        "was": null,
+        "running": false
+      },
       "cwd": null,
       "topic": null,
       "first_epoch": 1793264400,
@@ -4763,6 +4845,12 @@
     {
       "tool": "claude",
       "id": "a1b2c3d4-0000-4000-8000-000000000005",
+      "resume": {
+        "account": null,
+        "why": "gone",
+        "was": "heidi@example.com",
+        "running": false
+      },
       "cwd": "/Users/demo/scratch",
       "topic": "试一下新模型",
       "first_epoch": 1793001600,

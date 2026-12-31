@@ -4,7 +4,7 @@ import SwiftUI
 /// 「会话与评审」页的「评审导图」（各台电脑放上来的 reviews，Review.swift；Mac App 的 ReviewMapContent）：提示卡片下面是「并行评审怎么用」，再下面是
 /// 各台电脑现在请谁评审、用什么模型（三种工具的会话各一句；让这台手机远程管理的能就地换），下面一个会话一棵（Claude Code、Codex、Antigravity 的
 /// 会话都有）：会话在上面，请过的评审缩进在下面、用线连着（手机窄，Mac 上是左右两栏）。圆点是最后几次的结果；手机上没有鼠标指着看，点评审的卡片
-/// 展开，写着各是什么时候、有几条
+/// 展开，写着各是什么时候、有几条。那台电脑让这台手机续接的，会话的卡片上有「续接」
 struct ReviewMapContent: View {
     @Environment(AppModel.self) private var model
     @Environment(\.motion) private var motion
@@ -342,6 +342,7 @@ private struct ReviewDot: View {
 /// 一个会话和请过的评审（Mac App 的 ReviewTree）：会话的卡片下面，一个评审一行，从会话往下分出来的线是那个评审账号的颜色；最近在用的那个对话的线
 /// 是实的，以前的淡一些
 private struct ReviewTree: View {
+    @Environment(AppModel.self) private var model
     let item: ReviewedItem
     /// 几台电脑时写上是哪台的
     let machine: String?
@@ -387,21 +388,47 @@ private struct ReviewTree: View {
         let dir = review.dir.map { $0.replacingOccurrences(of: "/", with: "/\u{2060}") }
         let line = [machine, Texts.reviewSessionLine(review, who: who, path: dir)].compactMap { $0 }.joined(separator: " · ")
         let time = "最后评审 " + Texts.costSessionTime(review.atEpoch, now: now)
-        return HStack(alignment: .top, spacing: 10) {
-            ReviewAvatar(account: account(review.tool, review.account), size: ReviewBranch.avatar)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(review.topic ?? Texts.sessionUntitled)
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(review.topic == nil ? .secondary : .primary)
-                    .lineLimit(2)
-                Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
-                Text(time).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+        return HStack(alignment: .center, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                ReviewAvatar(account: account(review.tool, review.account), size: ReviewBranch.avatar)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(review.topic ?? Texts.sessionUntitled)
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(review.topic == nil ? .secondary : .primary)
+                        .lineLimit(2)
+                    Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+                    Text(time).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Texts.reviewerFor(review.tool) + "：" + [review.topic ?? Texts.sessionUntitled, line, time].joined(separator: "，"))
+            if let r = review.resume {
+                resumeMenu(PastSession(peer: item.peer, tool: review.tool, resume: r, topic: review.topic, dir: review.dir))
+            }
         }
         .modifier(ReviewCardLook())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Texts.reviewerFor(review.tool) + "：" + [review.topic ?? Texts.sessionUntitled, line, time].joined(separator: "，"))
+    }
+
+    /// 卡片右边的「续接」：一个菜单，用原来的账号、换一个、带并行评审（用量里展开的那两个按钮合成一个，卡片上放不下两个）
+    private func resumeMenu(_ past: PastSession) -> some View {
+        let mine = model.resumeAccount(past)
+        let working = model.resuming[past.peer.pid] == past.resume.id
+        return Menu {
+            if let note = SessionResumeItems.note(model, past, mine: mine) { Text(note) }
+            SessionResumeItems(past: past, mine: mine, whole: true).disabled(!SessionResumeItems.ready(model, past))
+        } label: {
+            HStack(spacing: 4) {
+                if working { ProgressView().controlSize(.mini) } else { Image(systemName: "terminal") }
+                Text(working ? Texts.resuming : Texts.resume).lineLimit(1)
+            }
+            .font(.caption.weight(.medium))
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .controlSize(.small)
+        .fixedSize()
+        .accessibilityLabel("续接「\(review.topic ?? Texts.sessionUntitled)」")
     }
 
     private func talkCard(_ t: HostReviewTalk, id: String) -> some View {

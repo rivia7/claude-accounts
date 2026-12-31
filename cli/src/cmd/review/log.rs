@@ -4,6 +4,7 @@
 
 use super::agent::Actual;
 use super::{knobs_line, Picked, AREA};
+use crate::cmd::past::{Desk, Last};
 use crate::core::model::{acct_id, name_of};
 use crate::core::tool::{claude, tools, Tool};
 use crate::dict;
@@ -196,13 +197,22 @@ impl Logged {
     }
 
     /// 给界面看的（PROTOCOL 2.2 的 `reviews` 的一项）：只带最后的几个评审、各自最后的几次
-    fn view(&self, keys: &Keys, talks: usize, rounds: usize) -> V {
+    fn view(&self, keys: &Keys, talks: usize, rounds: usize) -> Dict {
         let skip = self.by.len().saturating_sub(talks);
-        V::Dict(dict! {
+        dict! {
             "session" => self.session.as_str(), "tool" => self.tool.name, "topic" => some(&self.topic), "cwd" => some(&self.cwd),
             "account" => key_in(keys, self.tool, &self.account), "name" => self.name.as_str(), "at_epoch" => self.at.round(),
             "by" => List::from_vec(self.by[skip..].iter().map(|b| b.view(keys, rounds)).collect())
-        })
+        }
+    }
+
+    /// 怎么续接它（`Desk::resume`）；会话记录已经没了是 null
+    fn resume(&self, desk: &Desk) -> V {
+        if desk.gone(self.tool, &self.session) {
+            V::None
+        } else {
+            V::Dict(desk.resume(self.tool, &self.session))
+        }
     }
 
     fn of(session: &str, d: &Dict) -> Option<Logged> {
@@ -342,10 +352,42 @@ fn logs_in(names: &[String]) -> Vec<Logged> {
     all
 }
 
-/// 各个 App 的评审导图：最后评过的那些会话，各自请了谁、最后几次的结果（PROTOCOL 2.2 的 `reviews`）
-pub fn map(all: &[Logged]) -> List {
+/// 各个 App 的评审导图：最后评过的那些会话，各自请了谁、最后几次的结果，怎么续接（PROTOCOL 2.2 的 `reviews`）
+pub fn map(all: &[Logged], desk: &Desk) -> List {
+    rows(all, desk, MAP_SESSIONS, MAP_TALKS, MAP_ROUNDS)
+}
+
+/// 最后评过的 sessions 个会话，各自最后请的 talks 个评审、每个最后的 rounds 次，加上怎么续接
+fn rows(all: &[Logged], desk: &Desk, sessions: usize, talks: usize, rounds: usize) -> List {
     let keys = if all.is_empty() { Keys::new() } else { account_keys() };
-    List::from_vec(all.iter().take(MAP_SESSIONS).map(|l| l.view(&keys, MAP_TALKS, MAP_ROUNDS)).collect())
+    let one = |l: &Logged| {
+        let d = l.view(&keys, talks, rounds);
+        d.set("resume", l.resume(desk));
+        V::Dict(d)
+    };
+    List::from_vec(all.iter().take(sessions).map(one).collect())
+}
+
+/// 评过的会话最后一次评审时是哪个账号在用（`Desk` 的 last）：`工具:会话 id` → 账号表里的键、那时的名字（记录里没有邮箱）
+pub fn last(all: &[Logged]) -> HashMap<String, Last> {
+    let keys = if all.is_empty() { Keys::new() } else { account_keys() };
+    let one = |l: &Logged| {
+        let key = keys.get(&(l.tool.name, l.account.clone())).cloned();
+        (format!("{}:{}", l.tool.name, l.session), (key, Some(l.name.clone()).filter(|n| !n.is_empty())))
+    };
+    all.iter().filter(|l| !l.account.is_empty()).map(one).collect()
+}
+
+/// 评过的会话，照会话用量的那几项写（`cca resume` 找会话：折合金额关着、还没统计到的也认得，cmd/past.rs）
+pub fn sessions(all: &[Logged], desk: &Desk) -> Vec<Dict> {
+    all.iter()
+        .map(|l| {
+            dict! {
+                "tool" => l.tool.name, "id" => l.session.as_str(), "topic" => some(&l.topic), "cwd" => some(&l.cwd),
+                "last_epoch" => l.at.round(), "resume" => l.resume(desk)
+            }
+        })
+        .collect()
 }
 
 /// 会话用量里的会话和评审的关系：哪个会话评过、结果怎样，哪个会话是评审自己的对话（PROTOCOL 2.2 的 `cost_sessions` 的 `reviewed`、`review_of`）
@@ -406,8 +448,8 @@ pub fn cmd_log(args: &[String]) -> R<()> {
     match args {
         [] => {}
         [a] if a == "--json" => {
-            let keys = account_keys();
-            let rows = List::from_vec(all.iter().map(|l| l.view(&keys, usize::MAX, usize::MAX)).collect());
+            crate::core::ctx::ctx()?; // 各张账号表：续接用哪个账号
+            let rows = rows(&all, &Desk::now(&all)?, usize::MAX, usize::MAX, usize::MAX);
             out!("{}", json::dumps(&V::Dict(dict! { "version" => 1, "kind" => "review_log", "sessions" => rows }), json::LINE));
             return Ok(());
         }
@@ -534,12 +576,12 @@ mod tests {
             assert_eq!(row(tool, id), r#"{"topic": "原来的"}"#, "{tool} {id}");
         }
         let keys = Keys::from([(("agy", "b".to_string()), "乙(b@example.com)".to_string())]);
-        let v = l.view(&keys, MAP_TALKS, MAP_ROUNDS).as_dict().unwrap();
+        let v = l.view(&keys, MAP_TALKS, MAP_ROUNDS);
         let by = v.list("by").unwrap();
         assert_eq!((by.len(), v.get("account").unwrap().is_none()), (MAP_TALKS, true), "最先请的那个放不下了；账号删掉了");
         let last = by.items().last().unwrap().as_dict().unwrap();
         assert_eq!(last.str("account").as_deref(), Some("乙(b@example.com)"));
-        assert_eq!(l.view(&keys, usize::MAX, MAP_ROUNDS).as_dict().unwrap().list("by").unwrap().len(), MAP_TALKS + 1);
+        assert_eq!(l.view(&keys, usize::MAX, MAP_ROUNDS).list("by").unwrap().len(), MAP_TALKS + 1);
         assert_eq!(l.by[0].view(&keys, MAP_ROUNDS).as_dict().unwrap().list("rounds").unwrap().len(), MAP_ROUNDS);
     }
 

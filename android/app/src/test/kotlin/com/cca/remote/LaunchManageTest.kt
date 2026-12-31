@@ -18,6 +18,7 @@ import com.cca.remote.kit.LaunchResult
 import com.cca.remote.kit.LaunchRiskPrompt
 import com.cca.remote.kit.LaunchTemplate
 import com.cca.remote.kit.ManageOp
+import com.cca.remote.kit.ManageResult
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.ReviewerKnob
@@ -35,10 +36,13 @@ import com.cca.remote.model.DemoAccounts
 import com.cca.remote.model.DemoBackend
 import com.cca.remote.model.LaunchTarget
 import com.cca.remote.model.PageRoute
+import com.cca.remote.model.Pages
+import com.cca.remote.model.PastSession
 import com.cca.remote.model.RiskMode
 import com.cca.remote.model.TerminalGrid
 import com.cca.remote.model.TerminalLink
 import com.cca.remote.model.Toast
+import com.cca.remote.model.hostStatuses
 import com.cca.remote.model.lineLength
 import com.cca.remote.model.openingLine
 import com.cca.remote.model.riskHigh
@@ -51,6 +55,7 @@ import com.cca.remote.ui.MachineMenu
 import com.cca.remote.ui.ReviewerAt
 import com.cca.remote.ui.ReviewerOptions
 import com.cca.remote.ui.ReviewerPage
+import com.cca.remote.ui.SessionResume
 import com.cca.remote.ui.Texts
 import com.cca.remote.ui.UsageSection
 import com.cca.remote.ui.aliasTeamOption
@@ -90,6 +95,11 @@ import com.cca.remote.ui.relayIPs
 import com.cca.remote.ui.relayIPsBad
 import com.cca.remote.ui.relayIPsMessage
 import com.cca.remote.ui.relayLabel
+import com.cca.remote.ui.resumeFailure
+import com.cca.remote.ui.resumeReviewNote
+import com.cca.remote.ui.resumeUnreached
+import com.cca.remote.ui.resumeWhy
+import com.cca.remote.ui.resumeWith
 import com.cca.remote.ui.reviewLaunchNote
 import com.cca.remote.ui.reviewerChoice
 import com.cca.remote.ui.reviewerFor
@@ -115,6 +125,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -131,7 +142,7 @@ class LaunchManageTest {
 
     /**
      * 演示的数据，当成真的：接入的是 FakeLink；refuse 不是 null 时启动器照它回（不起），回之前等 gate 开门（查「正在启动」的那一刻用）。
-     * asked：请起的那几次的列、行、开场白；reviews：打没打开并行评审
+     * asked：请起的那几次的列、行、开场白；reviews：打没打开并行评审；resumed：请续接的那几次是哪个会话、换成的账号
      */
     private class Hosted(
         val links: Links = Links(),
@@ -143,6 +154,7 @@ class LaunchManageTest {
         val asked = ArrayList<Triple<Int, Int, String?>>()
         val grants = ArrayList<String?>()
         val reviews = ArrayList<Boolean>()
+        val resumed = ArrayList<Pair<String, String?>>()
 
         override fun link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Boolean, fresh: Boolean): TerminalLink =
             links.link(peer, session, cols, rows, readOnly, fresh)
@@ -172,6 +184,36 @@ class LaunchManageTest {
             }
             return demo.launch(peer, launcher, template, account, cols, rows, line, review, grant)
         }
+
+        override fun resume(
+            peer: Peer,
+            launcher: HostLauncher,
+            session: String,
+            account: String?,
+            cols: Int,
+            rows: Int,
+            review: Boolean,
+            grant: String?,
+        ): LaunchResult {
+            synchronized(asked) {
+                asked += Triple(cols, rows, null)
+                resumed += session to account
+                grants += grant
+                reviews += review
+            }
+            if (refuse != null && (refuse !is LaunchResult.RiskConfirm || grant == null)) {
+                gate.await(10, TimeUnit.SECONDS)
+                return refuse
+            }
+            return demo.resume(peer, launcher, session, account, cols, rows, review, grant)
+        }
+    }
+
+    /** 工作室的 Mac mini 上以前的一个会话（用量那一页上，照它的内容简介找；null 是没有标题的那个） */
+    private fun past(s: AppState, topic: String?): PastSession {
+        val item = Pages.costSessions(s.hostStatuses()).groups.flatMap { it.items }.first { it.peer.pid == s.peers.first().pid && it.session.topic == topic }
+        val x = item.session
+        return PastSession(item.peer, x.tool, x.resume ?: throw AssertionError("续接不了：" + topic), x.topic, x.dir)
     }
 
     /** 演示的两台电脑查一次的样子（不经 AppModel；演示的查一次要等一会儿，用到的测试才查） */
@@ -644,6 +686,166 @@ class LaunchManageTest {
             assertEquals("没能在「" + p.name + "」上新建会话：" + Texts.launchFailure("no_dir", ""), toast.text)
             assertEquals(Toast.Style.Warning, toast.style)
         }
+    }
+
+    /**
+     * 续接以前的会话（「会话与评审」）：用它原来的账号，也能换一个、带上并行评审；等着回话时那一行写着，别的也先不让点；起来了打开它的终端
+     * （fresh：服务器上可能还没有它），接上以前先写着以前的内容简介、目录
+     */
+    @Test
+    fun resumingAPastSession() {
+        val b = Hosted()
+        withModel(b) { model, main ->
+            val s = model.state.value
+            val (studio, air) = s.peers
+            val one = past(s, "给订单接口加幂等键")
+            val mine = s.resumeAccount(one)
+            assertEquals("工作", mine?.name)
+            assertEquals("别的账号；Team 不再分配、还没定的（「备用」）不列", listOf("API"), s.resumeAccounts(one).map { it.name })
+            assertEquals("codex", s.resumeReviewer(one))
+            assertTrue(s.resumeReady(one) && SessionResume.offered(s, one, mine))
+            assertNull(SessionResume.note(s, one, mine))
+            model.grid.guess = 60 to 20
+            model.startResume(one)
+            assertEquals(mapOf(studio.pid to one.resume.id), model.state.value.resuming)
+            assertFalse("等着它回话", model.state.value.resumeReady(one))
+            model.startResume(one) // 等着时再点的不算
+            val term = waitFor("打开了它的终端") { model.state.value.terminal }
+            waitFor("不等了") { model.state.value.takeIf { it.resuming.isEmpty() && it.launching.isEmpty() } }
+            assertEquals(listOf(one.resume.id to null), b.resumed)
+            assertEquals(listOf(Triple(60, 20, null as String?)), b.asked)
+            assertEquals(listOf(false), b.reviews)
+            assertEquals(listOf("工作", "~/srv/api", "给订单接口加幂等键"), term.session.info.let { listOf(it.name, it.cwd, it.topic) })
+            runBlocking(main) { term.sized(60, 20) }
+            assertTrue(b.links.made.single().fresh)
+            // 换一个账号、带并行评审：带上换成的那个，起的会话说谁在评
+            val other = s.resumeAccounts(one).single()
+            assertNull(runBlocking(main) { model.resume(one, other, review = true) })
+            assertEquals(one.resume.id to other.id, b.resumed.last())
+            assertEquals(true, b.reviews.last())
+            val again = model.state.value.terminal?.session ?: throw AssertionError("没打开终端")
+            assertEquals("API", again.info.name)
+            runBlocking(main) { model.fetch() }
+            assertEquals("ChatGPT", model.state.value.listing(studio)?.sessions?.first { it.sid == again.sid }?.info?.review?.by)
+            // 评审自己的对话续接不了；旧一些的 cca 没有这一样，也不说怎么打开
+            val rows = Pages.costSessions(s.hostStatuses()).groups.flatMap { it.items }
+            assertTrue(rows.filter { it.session.reviewOf != null || it.peer.pid == air.pid }.all { it.session.resume == null && !SessionResume.ask(s, it) })
+            // 新版的 cca 还没让这台手机续接：能操作的说怎么打开，只看的不说
+            fun asks(allow: String): Set<Boolean> {
+                val st = s.status(studio) ?: throw AssertionError("没放上来账号")
+                val l = s.listings.getValue(studio.pid)
+                val off = s.copy(listings = s.listings + (studio.pid to l.copy(status = st.copy(canResume = false, allow = allow))))
+                return rows.filter { it.peer.pid == studio.pid && it.session.reviewOf == null }.map { SessionResume.ask(off, it) }.toSet()
+            }
+            assertEquals(setOf(true) to setOf(false), asks("control") to asks("view"))
+            assertEquals("设置里那台电脑那一行", listOf(true, false), listOf(studio, air).map { Texts.peerHost(s.status(it)).orEmpty().endsWith(" · 可以续接会话") })
+        }
+    }
+
+    /** 原来的账号用不了（认不出是谁的、已经不在那台电脑上了）：先选一个；没续接成的弹出来说，说列表过时了的顺手刷新 */
+    @Test
+    fun resumingNeedsAnotherAccountOrFails() {
+        val b = Hosted()
+        withModel(b) { model, main ->
+            val s = model.state.value
+            val studio = s.peers.first()
+            val unknown = past(s, null)
+            assertNull(s.resumeAccount(unknown))
+            assertEquals(listOf("工作", "API"), s.resumeAccounts(unknown).map { it.name })
+            assertEquals(Texts.resumeWhy, SessionResume.note(s, unknown, null))
+            assertEquals("need_account", runBlocking(main) { model.resume(unknown) }?.first)
+            // 演示里这个会话没有记下文件夹：选了账号也说为什么不行
+            model.startResume(unknown, s.resumeAccounts(unknown).first())
+            val toast = waitFor("弹出来说") { model.state.value.toast }
+            assertEquals("没能续接「" + studio.name + "」上的会话：没有记下这个会话原来在哪个文件夹：只能在电脑的终端里续接（cca resume）", toast.text)
+            assertEquals(Toast.Style.Warning, toast.style)
+            // 还开着的那个（评审导图最前面的）
+            val open = Pages.reviews(s.hostStatuses()).items.first()
+            val running = PastSession(open.peer, open.review.tool, open.review.resume ?: throw AssertionError("续接不了"), open.review.topic, open.review.dir)
+            assertEquals("个人", s.resumeAccount(running)?.name)
+            assertEquals("running" to Texts.resumeFailure("running", "", picked = false), runBlocking(main) { model.resume(running) })
+            // 那个账号从电脑上没了：变成先选一个
+            val st = s.status(studio) ?: throw AssertionError("没放上来账号")
+            val gone = s.copy(
+                listings = s.listings + (studio.pid to s.listings.getValue(studio.pid).copy(status = st.copy(accounts = st.accounts.filter { it.name != "工作" }))),
+            )
+            val one = past(gone, "给订单接口加幂等键")
+            assertNull(gone.resumeAccount(one))
+            assertEquals(listOf("API"), gone.resumeAccounts(one).map { it.name })
+            assertNull("没打开终端", model.state.value.terminal)
+        }
+    }
+
+    /** 原来的账号 Team 不再分配、还没定删除还是保留：不接着用它，也不列进能选的；请了的电脑也不让。定了保留的照旧用它 */
+    @Test
+    fun resumingWithADroppedAccount() {
+        val b = Hosted()
+        withModel(b) { model, main ->
+            val s = model.state.value
+            val studio = s.peers.first()
+            val spare = s.status(studio)?.accounts?.first { it.name == "备用" } ?: throw AssertionError("没有「备用」")
+            assertNotNull("还没定", spare.dropped)
+            val one = past(s, "把安装说明改成三步，配上截图")
+            assertNull(one.resume.account)
+            assertNull(s.resumeAccount(one))
+            assertEquals(Texts.resumeWhy, SessionResume.note(s, one, null))
+            assertEquals(listOf("工作", "API"), s.resumeAccounts(one).map { it.name })
+            assertEquals("dropped" to Texts.resumeFailure("dropped", "", picked = true), runBlocking(main) { model.resume(one, spare) })
+            val l = s.resumer(studio) ?: throw AssertionError("没有启动器")
+            assertTrue(b.demo.manage(studio, l, ManageOp.TeamDropped(spare.id, DroppedChoice.Keep)) is ManageResult.Done)
+            runBlocking(main) { model.fetch() }
+            val kept = model.state.value
+            val same = past(kept, "把安装说明改成三步，配上截图")
+            assertEquals("备用", kept.resumeAccount(same)?.name)
+            assertNull(SessionResume.note(kept, same, kept.resumeAccount(same)))
+            assertEquals(listOf("备用", "API"), kept.resumeAccounts(past(kept, "给订单接口加幂等键")).map { it.name })
+        }
+    }
+
+    /** 续接前发现风险：同远程启动，在手机上问；选了照样启动的带上授权再请一次，账号、并行评审照旧 */
+    @Test
+    fun riskBeforeResuming() {
+        val prompt = LaunchRiskPrompt(
+            scope = "risk_repo_handoff:claude",
+            title = "这个项目刚换过账号",
+            text = "容易被关联",
+            choices = listOf(LaunchRiskPrompt.Choice("risk_conflict:once", "这次照样启动")),
+        )
+        val b = Hosted(refuse = LaunchResult.RiskConfirm(prompt))
+        withModel(b) { model, main ->
+            val s = model.state.value
+            val one = past(s, "给订单接口加幂等键")
+            val other = s.resumeAccounts(one).single()
+            model.startResume(one, other, review = true)
+            val ask = waitFor("弹出风控确认框") { model.state.value.launchRiskAsk }
+            assertNull(model.state.value.toast)
+            waitFor("不等了") { model.state.value.takeIf { it.resuming.isEmpty() } }
+            model.answerLaunchRisk(ask, "risk_conflict:once")
+            val term = waitFor("带上授权再请一次，打开终端") { model.state.value.terminal }
+            assertEquals("API", term.session.info.name)
+            assertEquals(List(2) { one.resume.id to other.id }, b.resumed)
+            assertEquals(listOf(null, "risk_conflict:once"), b.grants)
+            assertEquals(listOf(true, true), b.reviews)
+            waitFor("不等了") { model.state.value.takeIf { it.resuming.isEmpty() } }
+            runBlocking(main) { model.leaveTerminal() }
+        }
+    }
+
+    /** 没续接成的几句：和模板无关的照续接说，换了账号的照挑的那个说；电脑写了原因的照它写的 */
+    @Test
+    fun resumeTexts() {
+        assertEquals("用 工作 续接", Texts.resumeWith("工作"))
+        assertEquals("由电脑上选好的 ChatGPT 账号评审", Texts.resumeReviewNote("codex"))
+        assertTrue(Texts.resumeFailure("denied", "", false).contains("cca remote allow 手机名称 resume on"))
+        assertEquals("这个会话原来的文件夹已不存在", Texts.resumeFailure("no_dir", " ", false))
+        assertEquals("这个会话原来的文件夹不在了：~/srv", Texts.resumeFailure("no_dir", "这个会话原来的文件夹不在了：~/srv", false))
+        for (code in listOf("no_account", "other_hub", "account_busy")) {
+            assertTrue(code, Texts.resumeFailure(code, "", false).startsWith("原来的账号"))
+            assertEquals(code, Texts.launchFailure(code, "", picked = true), Texts.resumeFailure(code, "", true))
+        }
+        assertEquals("启动失败（weird）", Texts.resumeFailure("weird", "", false))
+        assertTrue(Texts.resumeUnreached("nohost").startsWith("电脑暂时收不到请求"))
+        assertEquals("电脑没有响应。会话可能已经启动，请稍后在列表中查看", Texts.resumeUnreached("timeout"))
     }
 
     /** 重置额度：电脑上的 cca 先问（会用掉一次），同意了带上同意再请一次；做完了底下说。没让管理的电脑请不了，说为什么 */

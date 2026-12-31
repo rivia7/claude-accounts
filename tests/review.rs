@@ -1636,6 +1636,7 @@ fn who_reviewed_whom(t: &mut Ctx) {
     assert_has(&doc, obj! { "version" => 1, "kind" => "review_log" }, "");
     let one = &doc["sessions"].list()[0];
     assert_has(one, obj! { "session" => sid, "topic" => "修登录", "name" => "甲", "account" => A }, "被评审的会话");
+    assert_has(&one["resume"], obj! { "account" => A, "why" => Value::Null, "running" => false }, "续接它用原来的账号");
     let real = |p: &str| std::fs::canonicalize(p).unwrap();
     assert_eq!(real(one["cwd"].str()), real(fx.work.to_str().unwrap()));
     let by = one["by"].list();

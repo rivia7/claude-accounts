@@ -1214,8 +1214,8 @@ func costSessionTests() {
           CostSessionGroup.make(list, tools: [.agy, .codex]).map(\.tool) == [.codex] && CostSessionGroup.make([], tools: [.claude]).isEmpty)
     check("页面下面那一句：只记在这台 Mac 上；正在统计时说一声", Texts.costSessionsSubtitle(CostScan(state: .scanning), scanning: true, now: generatedAt)
           .hasSuffix("不和别的设备同步。正在统计…") && Texts.costSessionsSubtitle(nil, scanning: false, now: generatedAt).hasPrefix("这台 Mac 上近 30 天每个会话"))
-    check("叫「会话与评审」，提示里说接不进会话、接入在「远程会话」", Texts.costSessionsTitle == "会话与评审"
-          && Texts.costSessionsTip.contains("不能接入会话") && Texts.costSessionsTip.contains("「远程会话」")
+    check("叫「会话与评审」，提示里说怎么续接以前的会话、正在运行的在「远程会话」接入", Texts.costSessionsTitle == "会话与评审"
+          && Texts.costSessionsTip.contains("展开后点「续接」") && Texts.costSessionsTip.contains("正在运行的会话在「远程会话」里接入")
           && Texts.costSessionsTip.contains("「按金额」"))
     check("金额：估算的新模型前面加 ≈，都没有公开价格的照说", list.map { Texts.costSessionMoney($0, currency: "USD") }
           == ["$12.43", "$0.84", "≈ $3.20", "$1.85", "$0.02", "没有公开价格", "$48.20"])

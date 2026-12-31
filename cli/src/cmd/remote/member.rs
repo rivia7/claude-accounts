@@ -198,6 +198,7 @@ mod tests {
             hub: d.srv.kind,
             launch: false,
             manage: false,
+            resume: false,
         }
     }
 

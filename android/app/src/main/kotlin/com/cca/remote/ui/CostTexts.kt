@@ -310,7 +310,7 @@ fun Texts.costEmpty(tool: String): String = "还没有记录：用 " + (cliProdu
 
 // ---- 会话与评审（各台电脑放上来的 cost.sessions；Mac App 的 CostTexts.swift 的 costSession…；评审导图的字在 ReviewTexts.kt）
 
-/** 那一页的标题、折合金额页上那一行的名字（Mac App 侧栏那一行）。不叫「会话」「最近的会话」：这一页只是记录，免得当成「远程会话」那样能接入 */
+/** 那一页的标题、折合金额页上那一行的名字（Mac App 侧栏那一行）。不叫「会话」「最近的会话」：这里是以前的会话，免得当成「远程会话」那样能接入 */
 val Texts.costSessionsTitle: String get() = "会话与评审"
 
 /** 折合金额页上那一行的第二行（Mac App 侧栏那一行的第二行） */
@@ -324,11 +324,64 @@ fun Texts.costSessionsSubtitle(hosts: List<HostCost>, now: Double): String {
     return what + "电脑上" + agoPhrase(now - at) + "统计。"
 }
 
-/** 「这一页怎么看」（Mac App 的 costSessionsTip）：怎么分的组、怎么排，以及这里接不进会话（接入在「远程会话」） */
+/** 「这一页怎么看」（Mac App 的 costSessionsTip）：怎么分的组、怎么排，怎么续接；正在运行的会话在「远程会话」里接入 */
 val Texts.costSessionsTip: String
     get() = "按 Claude Code、Codex、Antigravity 分组，各台电脑的会话放在一起，每个会话写着它的标题；默认最后使用的在前，选「按金额」改为近 14 天金额最多的在前。" +
         "点击一个会话查看时间、token 和模型。打开了并行评审的，切到「评审导图」看每个会话请谁评审过、结果怎样。" +
-        "这里只是记录，不能接入会话：要接入正在运行的会话，请打开「远程会话」。"
+        "展开后点「续接」，用这个会话原来的账号在电脑上接着它，也可以换一个账号；正在运行的会话在「远程会话」里接入。"
+
+// ---- 续接以前的会话（iPhone 的 CostTexts.swift 里同名的那几句，iPhone 照 Mac 的；手机上是请电脑的启动器接着它，起来了打开它的终端）
+
+val Texts.resume: String get() = "续接"
+val Texts.resumeOther: String get() = "换个账号续接"
+val Texts.resumePick: String get() = "选一个账号续接"
+val Texts.resumeReview: String get() = "带并行评审续接"
+val Texts.resuming: String get() = "正在续接…"
+
+/** 「选一个账号续接」下面的一句。手机分不出是哪一种：不在那台电脑的账号列表里了、Team 不再分配、认不出是谁的、会话走别的 Team 的服务器 */
+val Texts.resumeWhy: String get() = "原来的账号在这里用不了，选一个账号接着它"
+
+/** 一个能换的也没有 */
+fun Texts.resumeNoAccount(tool: String): String = "电脑上没有可用的 " + toolName(tool) + " 账号（账号需要经这个配对所在的服务器中转）"
+
+/** 「带并行评审续接」里那几个账号上面的一行：由谁评审（手机只说是哪种工具的账号） */
+fun Texts.resumeReviewNote(by: String): String = "由电脑上选好的 " + toolName(by) + " 账号评审"
+val Texts.resumeAsleep: String get() = "电脑暂时收不到请求（可能已休眠、断网，或远程启动的后台进程没有运行）。"
+
+/** 菜单里原来的那个账号 */
+fun Texts.resumeWith(name: String): String = "用 " + name + " 续接"
+
+/** 那台电脑还没让这台手机续接：展开的会话下面说怎么打开 */
+val Texts.resumeAsk: String
+    get() = "想在手机上续接它：先在电脑上的 cca App「远程会话」页为这台手机打开「允许续接会话」（或在电脑的终端运行 cca remote allow 手机名称 resume on）。"
+
+/** 设置里「已配对的电脑」下面那一句（和 manageHint 放在一起） */
+val Texts.resumeHint: String
+    get() = "电脑上的 cca App「远程会话」页为这台手机打开「允许续接会话」后，可以在「会话与评审」里续接电脑上以前的会话（或在电脑的终端运行 cca remote allow 手机名称 resume on）。"
+
+/** 电脑说没续接：原因码同 launchFailure，和模板无关的照它说；电脑写了原因的（没有记下文件夹、文件夹不在了）照它写的。picked：换了账号 */
+fun Texts.resumeFailure(code: String, text: String, picked: Boolean): String =
+    when {
+        code == "denied" -> "电脑不允许这台手机续接会话。请在 Mac 上打开 cca App 的「远程会话」，在「已配对的机器」中为这台手机打开「允许续接会话」（或在终端运行 cca remote allow 手机名称 resume on）"
+        code == "no_record" -> "电脑上已没有这个会话的记录，列表已刷新"
+        code == "running" -> "这个会话在电脑上还开着。请在「远程会话」里接入它，或者先关掉它再续接"
+        code == "no_dir" -> nonEmpty(text) ?: "这个会话原来的文件夹已不存在"
+        code == "need_account" -> "原来的账号在这里用不了，请选一个账号续接。列表已刷新"
+        code == "dropped" -> "Team 不再分配这个账号了，请换一个账号。想接着用它，先在电脑上选择保留。列表已刷新"
+        code == "no_account" && !picked -> "原来的账号在电脑上已不存在，请选一个账号续接。列表已刷新"
+        code == "other_hub" && !picked -> "原来的账号现在经另一个 Team 的服务器中转，无法从这里续接。请换一个账号，或使用经那个 Team 的配对"
+        code == "account_busy" && !picked -> "原来的账号在电脑上打开的会话已达上限，请先结束几个或换一个账号再试"
+        else -> launchFailure(code, text, picked = true)
+    }
+
+/** 没等到回话（同 launchUnreached） */
+fun Texts.resumeUnreached(code: String): String =
+    when (code) {
+        "no_session", "nohost" -> "电脑暂时收不到请求：可能已休眠、断网，或远程启动的后台进程没有运行"
+        "bad_ask" -> "请求无法发送，请把本 App 更新到最新版"
+        "refused" -> "电脑不允许这台手机续接会话"
+        else -> launchUnreached(code)
+    }
 
 /**
  * 一个会话都没有时（Mac App 的 costSessionsEmpty、costSessionsOld）。手机分不出是没有会话还是电脑上的 cca 太旧（3.8.12 起才放上来；

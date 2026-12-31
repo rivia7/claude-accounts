@@ -882,15 +882,15 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
 - 记着的在 `~/.cca/remote/status.json`（600）：`{"v":1,"pids":{配对编号:{"sum","put","old","noted"}}}`，`noted` 是推过的“用完了”
   （`{账号编号/窗口: 这一轮的时间}`）；没有邮箱、名字。配对表里没有了的配对下一轮忘掉
 
-**明文**（v1，紧凑的 JSON；手机不认的项不管，样子不对的账号丢掉）：`{"v":1,"machine","cca"?,"update"?,"remote"?,"allow"?,"manage"?,"cost_line"?,"cost_review"?,"fp_threshold"?,"session_limits"?,"reviewer"?,"reviewers"?,"review_launch"?,"browser_macs"?,"browser_all"?,"browser_now"?,"browser_now_one"?,"problems"?,"accounts":[…],"more"?,"weeks"?,"cost"?,"team"?,"relay"?,"reviews"?,"off"?,"at"}`
+**明文**（v1，紧凑的 JSON；手机不认的项不管，样子不对的账号丢掉）：`{"v":1,"machine","cca"?,"update"?,"remote"?,"allow"?,"manage"?,"resume"?,"cost_line"?,"cost_review"?,"fp_threshold"?,"session_limits"?,"reviewer"?,"reviewers"?,"review_launch"?,"resume_launch"?,"browser_macs"?,"browser_all"?,"browser_now"?,"browser_now_one"?,"problems"?,"accounts":[…],"more"?,"weeks"?,"cost"?,"team"?,"relay"?,"reviews"?,"off"?,"at"}`
 - `machine`：和会话的说明里的一样（短主机名，`peers::machine_name`）；`at`：放的时间；`off`：不让接入了（`accounts` 是空的）
 - 这台电脑的几样（`host_of`；少放账号时照样带着）：`cca`（cca 的版本）、`update`（有新版本：下面「电脑那头另查的」）、`android`（Android 上的 App 最近一次改动的那一版：cca 的 `ANDROID_APP`，只给不比这台的 cca 新的正式公开版，`android_of`；Android 的 App 比它旧时提示有新版本，docs/dev/android.md「新版本的提示」；iPhone 不看它）、`remote`（「远程会话」的开关：之后启动的会话放不放进
-  会话宿主）、`allow`（这台手机在这台电脑上：`control` 能操作、`view` 只看）、`manage`（`true`：这台电脑让这台手机远程管理，launch.md「远程管理」；没让时不写）、`cost_line`（「状态栏里显示本次金额」的开关，PROTOCOL 2.2 的
+  会话宿主）、`allow`（这台手机在这台电脑上：`control` 能操作、`view` 只看）、`manage`（`true`：这台电脑让这台手机远程管理，launch.md「远程管理」；没让时不写）、`resume`（新加的，`true`：这台电脑让这台手机续接以前的会话，launch.md「在手机上续接会话」；没让时不写）、`cost_line`（「状态栏里显示本次金额」的开关，PROTOCOL 2.2 的
   `config.cost_line`：远程管理的「⋯」里开关它，docs/dev/cost.md「状态栏里的本次金额」；旧版的 cca 不给）、`cost_review`（Codex 的自动审查按哪个模型的价格折算，PROTOCOL 2.2 的
   `config.cost_review` 原样：`{model, as, default, choices}`；远程管理的「⋯」里换它，docs/dev/cost.md「自动审查的等效模型」；旧版的 cca 不给）、`fp_threshold`（3.9.20 起，模型检测的阈值，PROTOCOL 2.2 的 `config.fingerprint_threshold`：
   `{default, choices, tools}`；给所有手机：账号页「模型检测」照它说阈值，能远程管理的在「⋯」里改它，fingerprint.md「阈值」；旧版的 cca 不给）、`session_limits`（4.0.22 起，官方账号的会话限制，PROTOCOL 2.2 的
   `config.session_limits` 原样：每一项 `{value, default, max, choices, window?}`，Claude 的几项名字前面带 `claude_`；能远程管理的在「⋯」里改它，usage.md「命令行会话登记」；旧版的 cca 不给）、`reviewer`（新加的，并行评审请哪个账号，review.md：`{on: false}`，
-  或者 `{on: true, tool}` 加上 `id`（这个配对看得到的账号：「一个账号」里的编号）、`hidden: true`（别的 Team 的、看不到的账号：只说有）、`gone: true`（不在账号表里了），看得到的账号另有 `model`、`effort`、`fast`、`default`、`choices`（PROTOCOL 2.2 的同名几项原样；4.1.0 及以前的 cca 没有这几项：手机只给换账号）；能远程管理的在「⋯」里换它；旧版的 cca 不给）、`reviewers`（新加的，三种工具的会话各请谁：`{"claude": …, "codex": …, "agy": …}`，每一份的样子和 `reviewer` 一样（`reviewer` 还是 Claude Code 的会话的那一份，给旧版的手机）；能远程管理的在「⋯」里分开换，MANAGE 的 `reviewer` 带 `t`；旧版的 cca 不给：手机只换得了 Claude Code 的）、`review_launch`（4.1.28 起，`1`：选好的只管由谁评审，启动时打开了的会话才评审，review.md「起会话时打开并行评审」；旧版的 cca 不给：选了以后新启动的会话都评审，手机照那样说）、`browser_macs`（4.1.0 起，账号的浏览器指定得了的机型和系统，browser.md「指定机型和系统」：
+  或者 `{on: true, tool}` 加上 `id`（这个配对看得到的账号：「一个账号」里的编号）、`hidden: true`（别的 Team 的、看不到的账号：只说有）、`gone: true`（不在账号表里了），看得到的账号另有 `model`、`effort`、`fast`、`default`、`choices`（PROTOCOL 2.2 的同名几项原样；4.1.0 及以前的 cca 没有这几项：手机只给换账号）；能远程管理的在「⋯」里换它；旧版的 cca 不给）、`reviewers`（新加的，三种工具的会话各请谁：`{"claude": …, "codex": …, "agy": …}`，每一份的样子和 `reviewer` 一样（`reviewer` 还是 Claude Code 的会话的那一份，给旧版的手机）；能远程管理的在「⋯」里分开换，MANAGE 的 `reviewer` 带 `t`；旧版的 cca 不给：手机只换得了 Claude Code 的）、`review_launch`（4.1.28 起，`1`：选好的只管由谁评审，启动时打开了的会话才评审，review.md「起会话时打开并行评审」；旧版的 cca 不给：选了以后新启动的会话都评审，手机照那样说）、`resume_launch`（新加的，`1`：这台电脑的 cca 能让手机续接会话；没让这台手机的（没有 `resume`），手机说在电脑上怎么打开；旧版的 cca 不给，手机什么都不说）、`browser_macs`（4.1.0 起，账号的浏览器指定得了的机型和系统，browser.md「指定机型和系统」：
   `{models: [{id, name, from}], systems: [旧的在前], host?}`，`from` 是这一款最早装得上 `systems` 里的第几个，`host`（4.1.6 起）是那台电脑的真实硬件那一行（`Apple M4 Pro · 14 核 · macOS 26.7.4`，读不出时没有，browser.md「真实硬件」）：有它的第一项是「真实硬件」，MANAGE 的 `m` 是 `host`、不带 `os`；只给能远程管理、又有账号带着 `browser.pick` 的手机：账号页的「机型和系统…」照它列；旧版的 cca 不给）、`browser_all`（4.1.1 起，只在是 `true` 时有：能一键备份、一起开关自动同步，browser.md「一键备份」；只给能远程管理、又有账号带着 `browser` 的手机：「所有账号的浏览器」那一页照它给）、`browser_now`（4.1.2 起，和 `browser_all` 一起有：备份、同步分开，那一页给「全部备份」「全部同步」两个按钮，MANAGE 的 `browser_sync_now`；没有的是一个「全部备份并同步」）、`browser_now_one`（4.1.12 起，和 `browser_now` 一起有：能只同步一个账号，账号的「更多」里给「立即同步」，`browser_sync_now` 带着 `a`；没有它的电脑不看 `a`、会把看得到的账号都同步一遍，手机不给）、`problems`（Mac App 页顶的那几条提示，`[{code, tool?, items?}]`，先后照 Mac 的 `TopBanners`：
   各工具的 `errors`（像 `table_invalid`）、`settings_problems`（`code` 是 `settings_problems`，`items` 是共享设置里的项：来源和配置键，不带值，最多 6 项）、`_gui state` 的
   `errors`，再是电脑那头另查的 `usage_consent`、`usage_failed`（带 `tool`）、`core_down`，私有版收不到更新的 `update_token`（3.8.13 起：私有版上 `config.private_token` 说 GitHub 不认存着的令牌、还没有令牌，release.md「私有版」）；同一个原因、同一个工具的只给一次，最多 8 条）。只给原因码，不给说明：说明里有
@@ -932,9 +932,10 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
     `ker`（`{v, auto, new?}`：下次打开用哪一版 CCA-Chromium、跟不跟着自动更新，`new` 是停在旧版的、电脑上已经有的更新的那一版；browser.md「内核的自动更新」）、
     `sync`（4.1.1 起，`{on, why?}`：在这台电脑上和云端自动同步没有，存得了云端的才有；`why` 是上次为什么没存上，去掉了邮箱、地址；browser.md「自动同步」）、`owner`（4.1.2 起，只在是 false 时有：别人建的 Team 给的，那台电脑只和云端同步，「全部备份」不算它；browser.md「备份和同步分开」）。`pick`、`ker`、`sync` 用 Google Chrome 的没有。
     手机的账号页照它画「浏览器」一节、「所有账号的浏览器」那一页，发远程管理的 `browser_backup`、`browser_restore`、`browser_config`、`browser_kernel`、`browser_sync`、`browser_backup_all`、`browser_sync_now`（launch.md「远程管理」）。没有邮箱、路径，不在少放的先后里（一个账号几百字节）
-  - `dropped`（3.9.6 起；只给能远程管理的手机）：Team 不再给、这台电脑本来就有、还没定删除还是保留（PROTOCOL 2.2 账号的 `team_dropped`），`{id, del, name?}`：`id` 是
+  - `dropped`（3.9.6 起；给能远程管理的手机，新加的能续接会话的手机也有，那时只有 `id`：续接时不列这样的账号）：Team 不再给、这台电脑本来就有、还没定删除还是保留（PROTOCOL 2.2 账号的 `team_dropped`），`{id, del?, name?}`：`id` 是
     按配对算的 Team 的编号（`team_tag`），`name` 是 Team 的名字（读不出来时没有），`del`（3.9.18 起，总是 true）说这台电脑上的 cca 能删除。手机的账号页照它问
-    「删除…」「保留」，发远程管理的 `team_rm` / `team_keep`；没有 `del` 的（3.9.17 及以前的电脑）问「移出账号列表」「保留」，发 `team_park` / `team_keep`
+    「删除…」「保留」，发远程管理的 `team_rm` / `team_keep`；没有 `del` 的（3.9.17 及以前的电脑）问「移出账号列表」「保留」，发 `team_park` / `team_keep`。
+    问不问看能不能远程管理这台电脑，不看有没有这一项
   - `fp`（新加的，`fp_of`；检测过才有，给所有手机）：上次模型检测的结论（PROTOCOL 2.2 账号的 `fingerprint`，fingerprint.md），`{at, by?, auto?, next?, data?, models: […]}`：
     `at` 是检测的时间，`by` 是在哪台设备上检测的（最多 48 个字），`auto`（只在是 true 时有）是自动检测的，`next` 是主动检测最早什么时候能再做（cca 给的 `next_epoch`，
     取整；手机照它灰掉「检测模型」，不自己算间隔），`data` 是参考库的日期（`YYYY-MM-DD`）；每个系列一项（最多 4 个，`FP_MODELS`）`{series, label, verdict, valid, asked, like?, confidence?, share?, threshold?, top?, tentative?, note?}`：`verdict` 是 cca 的结论码
@@ -1001,17 +1002,18 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   折合金额关着（`cost_total` 是 null）时没有这一项，手机的折合金额页不列这台电脑的账号。
   `sessions`（2026-12-01 起，`sessions_of` → `sessions_doc`；cost.md「每个会话的用量」）：这台电脑的会话用量，取自 PROTOCOL 2.2 的 `cost_sessions`（最后一条回复新的在前）里
   近 14 天的，每种工具最多 20 个（`SESS_PHONE`；以前的 cca 是一共 20 个），一项是数组 `[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, [输入, 输出, 缓存读, 缓存写], 记号, 其中补上的美分, 没算钱的请求数,
-  [[模型名, 美分, 请求数, 没算钱的请求数, 按谁的价格估算|null]…], 内容简介|null, 评审]`（最后两样是新加的，后面是 null 的不写）：账号编号同账号的 `id`（用过几个账号的是头一个这个配对看得到的；没用过账号表里的账号的——认不出的、
+  [[模型名, 美分, 请求数, 没算钱的请求数, 按谁的价格估算|null]…], 内容简介|null, 评审|null, 续接]`（最后三样是新加的，后面是 null 的不写）：账号编号同账号的 `id`（用过几个账号的是头一个这个配对看得到的；没用过账号表里的账号的——认不出的、
   不经 cca 直接登录的——是 null，同 `orphan` 是那台电脑自己的；只用过别的 Team、别的工具的账号的不给），目录的主目录写成 `~`（清理过，最多 256 个字；Antigravity 的会话
   没有目录），记号（`sess_mark`，Mac App 的 `allUnpriced`、`estimated`）2 是请求都用的没有公开价格的模型、1 是有按同系列估算的新模型、0 是都照标价算的，
-  模型（`sess_models`）是金额最多的前 3 个，没写模型名的是 `""`，内容简介（`topic`，最多 60 个字：`TOPIC_PHONE`）是 cost.md「每个会话的用量」的，评审（review.md「记录和评审导图」）是 `[评了几次, 几次有问题, 最后一次的结果]`（`o` 没问题、`f` 有问题、`s` 只有待核实的、`x` 没评成）：评审过的 Claude Code 会话；或者一个字符串：评审自己的对话，写被评审的会话的内容简介（说不出、是别的 Team 的会话时是 `""`）。不放会话的 id（续接要在电脑上）、用过的各个账号是多少。太长时第一个去掉（下面），
+  模型（`sess_models`）是金额最多的前 3 个，没写模型名的是 `""`，内容简介（`topic`，最多 60 个字：`TOPIC_PHONE`）是 cost.md「每个会话的用量」的，评审（review.md「记录和评审导图」）是 `[评了几次, 几次有问题, 最后一次的结果]`（`o` 没问题、`f` 有问题、`s` 只有待核实的、`x` 没评成）：评审过的 Claude Code 会话；或者一个字符串：评审自己的对话，写被评审的会话的内容简介（说不出、是别的 Team 的会话时是 `""`）。续接（`Again`）是 `[会话的编号, 用哪个账号]`，只给允许了续接会话的配对（`resume`）、续接得了的会话：编号是按配对算的（`session_tag`，16 个小写十六进制，手机续接时说的是它：LAUNCH 的 `s`），账号是编号，
+  只有编号一项时要先选一个（原来的账号没有了，或者这个配对看不到）。不放会话的 id、用过的各个账号是多少。太长时第一个去掉（下面），
   写 `"sessions": false`：手机说那台电脑上的账号较多、会话的用量没有上传，不说成没有会话；旧的手机 App 不认这一样
   `sessions_by_usd`（2026-12-03 起，`sessions_by_usd_of` → `sessions_doc`；「会话用量」的「按金额」）：同样的一项，取自 PROTOCOL 2.2 的 `cost_sessions_by_usd` 和
   `cost_sessions` 并在一起、去掉重的（`工具:id`），近 14 天的里金额多的在前（一样多时最后使用的在前），每种工具最多 20 个，同样只给这个配对看得到的：
   按时间挑的那 20 个里没有的贵的会话在这里（手机按金额看时才排得对）。两份都是空的时都不写；太长时比 `sessions` 先去掉（写 `"sessions_by_usd": false`，
   `sessions` 还带着：手机按金额只排得了最后使用的那几个，照它说一声）；`sessions` 是 `false` 时不写这一项。以前的 cca 没有它，旧的手机 App 不认它
 - `reviews`（新加的，`reviews_of`；review.md「记录和评审导图」）：并行评审评过的会话，取自 PROTOCOL 2.2 的 `reviews`，最后评审的在前；没评审过的不写，折合金额关着也有。近 14 天的最多 10 个会话（`REVIEWS_PHONE`）、
-  各自最后的 3 个评审（`REVIEWS_PHONE_TALKS`）、各自最后 8 次（`REVIEWS_PHONE_ROUNDS`）：`[会话的账号的编号|null, 名字|null, 内容简介|null, 目录|null, 最后一次评审的时间, [[工具, 账号编号|null, 名字|null, 模型, 思考强度, 快速模式（1 / 0）, 评了几次, 几次有问题, [[时间, 结果, 确凿几条, 待核实几条]…]]…], 会话的工具?]`（目录、结果的写法同上面的会话；第 7 项是新加的：Codex、Antigravity 的会话写 `codex`、`agy`，Claude Code 的不写）。
+  各自最后的 3 个评审（`REVIEWS_PHONE_TALKS`）、各自最后 8 次（`REVIEWS_PHONE_ROUNDS`）：`[会话的账号的编号|null, 名字|null, 内容简介|null, 目录|null, 最后一次评审的时间, [[工具, 账号编号|null, 名字|null, 模型, 思考强度, 快速模式（1 / 0）, 评了几次, 几次有问题, [[时间, 结果, 确凿几条, 待核实几条]…]]…], 会话的工具?, 续接?]`（目录、结果的写法同上面的会话；第 7 项是新加的：Codex、Antigravity 的会话写 `codex`、`agy`，Claude Code 的不写；第 8 项也是新加的，同上面会话的「续接」，这时 Claude Code 的第 7 项写 null）。
   账号是这个配对看得到的只写编号，不在账号表里了的只写那时的名字，别的 Team 的评审两样都是 null；会话用的是别的 Team 的账号时整个会话不给。不带会话的 id。太长时在两份会话用量后面去掉（下面），写 `"reviews": false`：手机说那台电脑上的没有上传
 - `team`：这个配对所在的 Team（PROTOCOL 4.14 的 `config.teams` 里编号是这台服务器的那一项，`team_of`）：
   `{"name","role","state","seq","accounts","device","host","coadmin"?,"error"?,"joined"?,"update"?,"plan"?,"entries"?,"via"?}`（`error` 最多 160 个字，`update` 是服务器要更新的原因）。

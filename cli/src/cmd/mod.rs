@@ -30,6 +30,7 @@ pub mod mcp;
 pub mod meter;
 pub mod mods;
 pub mod pack;
+pub mod past;
 pub mod presence;
 pub mod relay;
 pub mod remote;
@@ -90,6 +91,7 @@ const MODULES: &[&[Cmd]] = &[
     gui::CMDS,
     edition::CMDS,
     session::CMDS,
+    past::CMDS,
     browser::CMDS,
     presence::CMDS,
     keyshare::CMDS,

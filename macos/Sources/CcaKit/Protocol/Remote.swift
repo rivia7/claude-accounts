@@ -329,9 +329,12 @@ struct RemotePeer: Decodable, Sendable, Equatable, Identifiable {
     /// 它能在手机上管理这台 Mac（远程管理，`cca remote allow <配对的 id> manage on`，PROTOCOL 9.2）：只给能看和操作的手机（`web`）
     /// （改成只看、不让时 cca 一起关掉）。旧版 cca 没有这个字段，当成 false
     var manage: Bool
+    /// 它能在手机上续接这台 Mac 上以前的会话（`cca remote allow <配对的 id> resume on`，PROTOCOL 9.2）：同样只给能看和操作的手机。
+    /// 旧版 cca 没有这个字段，当成 false
+    var resume: Bool
 
     enum CodingKeys: String, CodingKey {
-        case id, short, name, incoming, shown, state, web, team, launch, manage
+        case id, short, name, incoming, shown, state, web, team, launch, manage, resume
         case pairedEpoch = "paired_epoch"
     }
 
@@ -351,6 +354,7 @@ struct RemotePeer: Decodable, Sendable, Equatable, Identifiable {
         team = c.string(.team).flatMap { $0.isEmpty ? nil : $0 }
         launch = c.bool(.launch) ?? false
         manage = c.bool(.manage) ?? false
+        resume = c.bool(.resume) ?? false
     }
 }
 

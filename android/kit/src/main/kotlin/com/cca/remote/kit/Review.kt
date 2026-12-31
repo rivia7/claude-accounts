@@ -219,8 +219,9 @@ data class HostReviewTalk(
 }
 
 /**
- * 那台电脑上评审过的一个会话（宿主的 reviews_doc 给的一项：`[账号编号, 名字, 内容简介, 目录, 最后评审的时间, [评审…], 工具]`，取自
- * `_gui state` 的 reviews，PROTOCOL 2.2；工具只有 Codex、Antigravity 的会话写，新版的 cca 才写）：「评审导图」里的一棵。不带会话的编号（同 HostSession）
+ * 那台电脑上评审过的一个会话（宿主的 reviews_doc 给的一项：`[账号编号, 名字, 内容简介, 目录, 最后评审的时间, [评审…], 工具, 续接]`，取自
+ * `_gui state` 的 reviews，PROTOCOL 2.2；工具只有 Codex、Antigravity 的会话写，新版的 cca 才写）：「评审导图」里的一棵。会话的 id 不放上来（同
+ * HostSession）
  */
 data class HostReview(
     /** 会话用的账号（这种工具的）在这个配对里的编号（AccountStatus.id）；不在那台电脑的账号表里了的是 null（name 是那时的名字） */
@@ -238,6 +239,8 @@ data class HostReview(
     val index: Long,
     /** 被评审的会话是哪种工具的：claude、codex、agy（宿主给的第 7 样；没写的是 claude：旧版的宿主只评 Claude Code 的会话） */
     val tool: String = "claude",
+    /** 怎么续接这个会话（同 HostSession.resume） */
+    val resume: HostResume? = null,
 ) {
     companion object {
         /** 最多认几项、一项最多认几个评审（宿主的 REVIEWS_PHONE、REVIEWS_PHONE_TALKS 还有富余） */
@@ -255,7 +258,7 @@ data class HostReview(
             return HostReview(
                 account = (l[0] as? String)?.takeIf { lowerHex(it, 16) }, name = Texts0.nonEmpty(clean(l[1], 64)),
                 topic = Texts0.nonEmpty(clean(l[2], HostSession.topicMax)), dir = Texts0.nonEmpty(clean(l[3], 256)), atEpoch = at, by = by, index = index,
-                tool = tool ?: "claude",
+                tool = tool ?: "claude", resume = if (l.size > 7) HostResume.fromJson(l[7]) else null,
             )
         }
 

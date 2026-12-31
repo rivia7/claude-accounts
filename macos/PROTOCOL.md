@@ -130,6 +130,9 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   （有 `cost_line` 的 cca 还能开关状态栏里的本次金额，state 里有 `config.cost_review` 的还能换 Codex 自动审查的等效模型，有 `config.fingerprint_threshold` 的还能改模型检测的阈值，有 `config.session_limits` 的还能改会话限制，有 `config.reviewer` 的还能换并行评审的账号（里面有 `choices` 的还能换模型、思考强度、快速模式），有 `config.relay` 的还能换代理中转、换优先用哪个 Team 的中转、测速、改优选 IP、测延迟）
   （`cca remote allow <配对的 id> manage on|off`，`remote list --json` 的 `peers[].manage`；同一个启动器替它运行同样的 cca 命令）。没有这个字段
   （3.8.0-beta.6 及更早）时 App 不给「允许远程管理」。
+- `resume`（新加的）：能续接以前的会话（6：`cca resume <会话的 id> [@账号] [--review]`）：`cost_sessions[]`、`reviews[]` 的 `resume`（2.2）、
+  手机上续接的开关（`cca remote allow <配对的 id> resume on|off`，`remote list --json` 的 `peers[].resume`，9.2）都看它。没有这个字段时 App 不给「续接」和
+  「允许续接会话」（旧版 cca 会把 `resume` 当成启动账号的参数）。
 - `remote_fill`（3.9.3 起）：全屏显示的终端能叫会话照它排（9.3「全屏」：App 往伪终端里写 `ESC _ cca;fill=1 ESC \`）。没有这个字段（3.9.2 及更早）时
   App 不写这一句：那时的接入端不认得它，会当成按键送给会话（Esc 会打断 Claude Code 正在做的事）；全屏时会话照旧取各处都画得下的大小。
 - `remote_rename`（3.9.5 起）：有 `cca remote rename <会话的 id> <别名>`（给会话起别名，9.2），`remote list --json` 的会话有 `alias`、`can_rename`（9.1）。
@@ -878,9 +881,10 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
    "accounts": [{"account": "工作(alice@example.com)", "email": "alice@example.com", "usd": 12.4321, "requests": 186}],
    "models": [{"model": "claude-opus-5-5", "usd": 12.1, "requests": 160, "unpriced_requests": 0},
               {"model": "claude-sonnet-5-7", "usd": 0.3321, "requests": 26, "unpriced_requests": 0, "priced_as": "claude-sonnet-5-6"}],
-   "reviewed": {"count": 9, "found": 2, "last": "ok", "at_epoch": 1794041700}},
+   "reviewed": {"count": 9, "found": 2, "last": "ok", "at_epoch": 1794041700},
+   "resume": {"account": "工作(alice@example.com)", "why": null, "was": null, "running": false}},
   {"tool": "codex", "id": "019a7c3e-2222-7000-8000-000000000007", "topic": null, "cwd": "/Users/alice/work/app", …,
-   "review_of": {"session": "5f3c2a10-8d4e-4b7a-9c1e-2a6f0b3d7e91", "tool": "claude", "topic": "给登录页加上短信验证码"}}
+   "review_of": {"session": "5f3c2a10-8d4e-4b7a-9c1e-2a6f0b3d7e91", "tool": "claude", "topic": "给登录页加上短信验证码"}, "resume": null}
 ]
 ```
 
@@ -894,6 +898,10 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
   评审是另一种工具的（4.1.6 以前只有 Codex、Antigravity 评 Claude Code 的会话）。同一个会话不会两样都有（评过的就不再标评的是谁）。这时 `topic` 是 null，
   `cwd` 写的是被评审的那个会话的（评审自己的那个目录是用完就删的副本）。App 的标题写「评审：<那个会话的内容简介>」，到导图里找那一项要工具和会话的 id 都对上。
 - `cwd`：工作目录（Claude Code 是这个会话第一条算进来的回复里的，Codex 是 `session_meta` 的）；Antigravity 的会话库里没有、会话记录里没写的为 null。
+- `resume`（新加的，hello 有 `resume`）：续接它（6 的 `cca resume`）时用哪个账号。null 是续接不了：会话记录已经没了、Codex 里归档了，或者是评审自己的对话。
+  `account` 是最后用它的那个账号（这种工具的账号表里的键）；null 是要先选一个，`why` 说为什么：`gone`（不在账号列表里了）、`dropped`（Team 不再分配，还没定删除还是保留：
+  账号的 `team_dropped`）、`unknown`（认不出是谁的），`was` 是原来的账号怎么叫（邮箱；只有评审的记录认得出时是那时的名字；不知道的为 null）。`account` 不是 null 时 `why`、`was` 都是 null。
+  `running` 是现在开着：先不能续接（两边会往同一份记录里写）；状态栏关着的会话认不出来，是 false。
 - `first_epoch`、`last_epoch`：算进来的第一条、最后一条回复的时间（整秒）。`usd`、`requests`、`unpriced_requests`、`tokens`、`cache_hit` 的意思和账号的
   `summary` 一样，只算这个会话的：补缺口补上的金额、token 也在里面（docs/dev/cost.md「补缺口」），`gap_usd` 是其中补的多少（补的不加请求数）；
   `cache_hit` 没有输入时为 null。
@@ -922,12 +930,14 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
    "by": [{"tool": "codex", "account": "备用(bob@example.com)", "name": "备用", "session": "019a7c3e-2222-7000-8000-000000000007",
            "model": "gpt-6.3-astra", "effort": "xhigh", "fast": true, "count": 9, "found": 2,
            "rounds": [{"at_epoch": 1794032580, "secs": 132, "result": "found", "confirmed": 2, "suspects": 1},
-                      {"at_epoch": 1794041700, "secs": 64, "result": "ok", "confirmed": 0, "suspects": 0}]}]}
+                      {"at_epoch": 1794041700, "secs": 64, "result": "ok", "confirmed": 0, "suspects": 0}]}],
+   "resume": {"account": "工作(alice@example.com)", "why": null, "was": null, "running": false}}
 ]
 ```
 
 - `tool`（4.1.6 起）是被评审的会话是哪种工具的（`claude`、`codex`、`agy`；没有这一项的旧记录是 `claude`）。`session` 是那个会话的 id（`cost_sessions` 里同一个 `tool` 的 `id`；不同工具的 id 可能一样：
   App 拿工具和 id 一起认）；`topic`、`cwd` 可以是 null。`account` 是会话用的账号在那种工具的账号表里的键，不在账号表里了是 null，`name` 是那时的名字。
+- `resume`（新加的）同 `cost_sessions` 的，同一个会话两处说的一样；折合金额关着时这里照样有。
 - `by[]` 是请过的评审，先请的在前，最多最后的 6 个：评审的一个对话一项（换了账号、对话太长时另起一个，各是一项）。`tool` 是另外两种工具里的一种（被评的是 Claude Code 的会话时是 `codex` 或 `agy`），`account`、`name` 同上（那个工具的账号表）；`session` 是它自己的
   会话 id（`cost_sessions` 里带 `review_of` 的那一行；没开成对话的为 null）；`model`、`effort`、`fast` 是实际用的（前两个不知道时为 null）；`count` 一共评了几次、`found` 几次有确凿的问题。
 - `rounds[]` 是最后的几次，先评的在前，最多 20 次：`result` 是 `ok`（没问题）、`found`（有确凿的问题）、`suspect`（没有确凿的，只有待核实的）、`failed`（没评成；不认识的取值照没评成画）；
@@ -1398,7 +1408,7 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
 只读，App 不用它（App 用 2.2 的 `cost_sessions`、`cost_sessions_by_usd`）。只列这个工具的会话，默认最后一条回复新的在前；`--sort usd`（2026-12-03 起）
 金额多的在前（近 30 天全部会话里金额最多的，同 2.2 的 `cost_sessions_by_usd`）。默认 20 个（`--limit` 最多 500）；带账号时只列用过这几个账号的。
 `--json` 给脚本：`{"version": 1, "kind": "cost_sessions", "tool": "claude", "sort": "time", "generated_epoch": …, "sessions": […], "more": 0}`：`sort` 是怎么排的
-（`time` 或 `usd`，2026-12-03 起；以前的 cca 没有这一项，是 `time`），`sessions` 的每一项和 2.2 的 `cost_sessions` 一样（近 30 天的，不受那里每种工具最多 100 个的限制；也有 `topic`、`reviewed`、`review_of`），
+（`time` 或 `usd`，2026-12-03 起；以前的 cca 没有这一项，是 `time`），`sessions` 的每一项和 2.2 的 `cost_sessions` 一样（近 30 天的，不受那里每种工具最多 100 个的限制；也有 `topic`、`reviewed`、`review_of`、`resume`），
 `more` 是还有几个没列出。退出码同 `cost`：0（没有会话也是 0）；1 账号不对、参数不对（`--limit` 不是正整数、`--sort` 不是 `time` 或 `usd`）；2 用不了（`fail` 事件的 `cost_off`）。
 
 `cca agy cost actual [账号…] [--json]`（新加的；工具的 `features.actual_models` 为 true 才有：现在只有 Antigravity）：在终端里看实际模型（2.2 的 `actual_models`，docs/dev/cost.md「实际模型」）。
@@ -1572,6 +1582,7 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
 | `remote_end` | 会话的 id（`remote list --json` 的 `sessions[].id`，32 个十六进制字符） | `cca remote end`：结束一个会话（这台机器上的，或者别的机器上 `can_end` 的），等于关掉它的终端——里面的程序收到通知（SIGHUP）后自己退出，几秒钟还不退出就被强行结束；它正在做的那一步会中断，接着的各处都断开。`detail` 开头是列表里这个会话的那一行（编号、工具、账号、文件夹；别的机器上的还写着在哪台机器上）。同意只对这一个会话有效 | no |
 | `remote_launch` | 配对的 id（`remote list --json` 的 `peers[].id`，32 个十六进制字符） | `cca remote allow <配对的 id> launch on`（9.4）：让这台配对的设备（手机；有 `hello.remote_launch_machines` 时配对过的电脑也行）能用这台机器上的模板新建会话，不用人在这台机器前面。起的会话和在终端里启动的一样：用它挑的账号（这台机器上模板的那个工具、经同一台中转服务器的账号都能挑；3.7.9 及以前的 cca 是模板定的账号）、在模板的文件夹里运行、带着模板的参数（模板里有 `--dangerously-skip-permissions` 这类参数的话，它起的会话也不问就执行命令）；这台机器上会装一个登录以后自己起来的后台进程等它来。`detail` 说现在有几个模板、怎么关掉（终端里问之前先打出来）。只给能看和操作这台机器的（`incoming` 是 `control`；3.7.6 的 cca 还只给手机：`peers[].web`），不是的 cca 不问、直接 `fail`。同意只对这一台有效；关掉（`launch off`）不用同意 | no |
 | `remote_manage` | 配对的 id（`peers[].id`） | `cca remote allow <配对的 id> manage on`（9.2）：让这台手机能在手机上管理这台机器，不用人在这台机器前面：马上查一次用量、统计折合金额、开关远程会话和 Claude Code 状态栏里的本次金额、改账号的别名（也能改回 Team 给的）和顺序、用掉 ChatGPT 账号重置额度的机会（每次重置都先在手机上问）。能管的账号和它在手机上看得到的一样（会话经同一台中转服务器的）；这台机器上会装一个登录以后自己起来的后台进程等它来（和远程启动是同一个）。只给能看和操作这台机器的手机（`incoming` 是 `control`、`peers[].web`），不是的 cca 不问、直接 `fail`。同意只对这一台有效；关掉（`manage off`）不用同意 | no |
+| `remote_resume` | 配对的 id（`peers[].id`） | `cca remote allow <配对的 id> resume on`（新加的，9.2）：让这台手机能在手机上续接这台机器上以前的会话（它的「会话与评审」里列着的那些），不用人在这台机器前面。会话在它原来的文件夹里打开，用它原来的账号，也可以换成这台机器上的别的账号（会话经同一台中转服务器的）；接上以后和在终端里续接的一样，能看到以前的对话、让它接着改文件、运行命令。和远程启动分开同意：不照模板，哪个文件夹里的会话都能续接。这台机器上会装一个登录以后自己起来的后台进程等它来（和远程启动、远程管理是同一个）。只给能看和操作这台机器的手机（`incoming` 是 `control`、`peers[].web`），不是的 cca 不问、直接 `fail`。同意只对这一台有效；关掉（`resume off`）不用同意 | no |
 | `remote_share` | 给 Team 外面的链接：`<会话的 id>:link`；让 Team 里的设备操作：`<会话的 id>:<设备的编号,…>:control`（编号照命令行的先后用 `,` 连起来） | `cca remote share`（新加的，9.7）：把这台机器上的一个会话共享给别人。给 Team 外面的人一个只能看的链接（`--link`）、让 Team 里的设备操作会话（`--control`：等于能在这台机器上用这个账号让会话里的工具执行命令）都问；给 Team 里的设备只能看的不问。`detail` 开头是这个会话的那一行，说对方看得到什么、做得了什么、多久、怎么停；让 Team 里的设备操作的最后写着各台的核对码（就是设备的编号：名单是 Team 的服务器说的，要紧的时候和对方对一下，对方运行 `cca remote share` 看得到自己的）。同意只对这一个会话、这几台、这一种有效。手机上的远程管理共享的也问它（经启动器交给手机） | no |
 | `team_leave` | Team 的编号（32 个十六进制字符） | `cca team leave`（这台设备是成员）：服务器上移除这台设备，这台设备上这个 Team 的配置都删掉；以后要再加入要管理员重新发邀请 | no |
 | `team_delete` | Team 的编号 | `cca team leave`（这台设备是管理员）：删除这个 Team——部署过同步服务器的先经 SSH 卸掉它（`detail` 说登录哪台（端口、部署时写的私钥：App 里删除照它登录）、删掉哪个目录；没记下部署到哪的照部署的默认猜，也说怎么写清楚），这台设备上就没有这个 Team 的根密钥了，这个 Team 再没有谁能邀请、移除设备、改配置（别的设备照旧用着手里的配置）。App 里是提问会话（「删掉这个 Team…」，4.14），当场问 | no |
@@ -1816,6 +1827,7 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
 | `onboard.add` | `_onboard`（配置向导的「添加账号」，一般是第 3 步） | `confirm` | 还没有账号：现在添加第一个账号吗（默认是）；Team 给的账号这次加进来了：还要再添加一个吗（默认否，`message` 说加了谁）。开始时已经有账号的不问。接着走 `onboard.tool`、`add.basic` / `add.node`，不要求配置了路由器 |
 | `onboard.tool` | `_onboard`（`onboard.add` 答是以后，3.6.15 起） | `choice` | 添加哪种账号：`claude` / `codex` / `agy`（默认 `claude`）。三种都列，这台 Mac 上没装那个命令的也列，它的 `note` 里说加好以后在账号页安装（3.7.12 及以前只列装了命令的，codex、agy 都没装时不问）。选了的工具的账号走 `add.basic` / `add.node`，结果事件 `added` 的 `tool` 是它 |
 | `install.tool` | `install`（终端，三种工具都还没有账号、「现在新增第一个账号？」答是以后） | `choice` | 和 `onboard.tool` 同样的三项（默认 `claude`），终端里列编号；没装那个命令的说明里说选了以后问要不要装上：接着问要不要用官方安装脚本装上（服务器上直连不通时经内置代理装），再走 `add.basic` / `add.node`。已经有账号时不问，改问有账号的工具里没装的命令要不要装。只在终端里问（App 里是配置向导的 `onboard.tool`）；3.7.12 及以前终端里只加 Claude Code 的账号、只问 Claude Code 装不装 |
+| `resume.session` | `resume`（终端，没写续接哪个会话时；`agy resume` 只列 Antigravity 的） | `choice` | 续接哪个会话：近 30 天能续接的，最后使用的在前，最多 50 个，一项是多久以前、哪个程序的、哪个账号的、在哪个文件夹、内容（默认是最近的那个）。只在终端里问（App 总是写明会话的 id，交给终端：6） |
 | `add.basic` | `[codex] add` | `text` ×2 | 登录邮箱（校验 email）、别名（可选，校验 alias） |
 | `add.node` | `[codex] add` | `choice` | 出口节点。Team 的配置锁定了这个邮箱的节点时不问。能用内置代理时末尾有一项「自定义代理…」，选它接着问 `node.custom`；没有路由器、还没有可选节点时只有这一项（`message` 说明） |
 | `node.custom` | `[codex] add`（选节点时「自定义代理…」）/ `[codex\|agy] node use 账号` | `text` | 粘贴一条代理链接当出口节点：分享链接（vmess/vless/ss/trojan/hysteria2/tuic）、`socks5://用户:密码@主机:端口`、`http(s)://用户:密码@主机:端口`；cca 拿内置代理的内核校验，不合格带着原因重问；多行 Clash 配置在终端 `cca node add`。配置了路由器的，节点随后写进路由器的配置文件（要重启时接着问 `consent.router_restart`） |
@@ -1935,6 +1947,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `remote template add … [--replace <编号>] [--model …] [--effort …] [--fast on\|off] --args-line …`、`remote template rm <编号>` | 「远程启动」一节的「新建模板…」、每个模板的「修改…」「删除…」（要 `hello.remote_launch`；模型这几项要 `choices`） | 无交互命令（参数都给全，cca 不问；9.4） |
 | `remote allow <配对的 id> launch on\|off` | 「已配对的机器」里手机那一行的「允许远程启动」（要 `hello.remote_launch`；有 `hello.remote_launch_machines` 时电脑那一行也有） | 无交互命令，打开时先 `consent.remote_launch`（4.2、9.4） |
 | `remote allow <配对的 id> manage on\|off` | 「已配对的机器」里手机那一行的「允许远程管理」（要 `hello.remote_manage`；电脑那一行没有） | 无交互命令，打开时先 `consent.remote_manage`（4.2、9.2） |
+| `remote allow <配对的 id> resume on\|off` | 「已配对的机器」里手机那一行的「允许续接会话」（要 `hello.resume`；电脑那一行没有） | 无交互命令，打开时先 `consent.remote_resume`（4.2、9.2） |
 | `remote launch <配对的 id> <模板的编号> --digest <摘要> --size <列>x<行> [--account <账号的编号>] [--review] [--line <开场白>] --json` | 「可以接入的会话」里允许这台 Mac 远程启动的那台机器那一组的「新建会话…」（要 `hello.remote_launch_machines`，9.5） | 无交互命令；起好了 App 接着 `remote attach`（9.3） |
 | `remote`（`status`、`peers`、不带 `--json` 的 `list`、不带 `--json` 的 `template`、`launcher`、不带 `--json` 的 `launch`） | 没有入口 | 终端里自己运行 |
 | `cost line on\|off` | 设置里「状态栏」一节的「在状态栏里显示本次金额、上下文和额度」（要 `hello.cost_line`） | 无交互命令（3.5）；`result` 的 `cost_line` |
@@ -1949,6 +1962,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `[codex\|agy] ios`（`setup`、`import`、`bind`、`test`、`auto`、`forget`）、`[codex\|agy] login <账号> --ios` | 账号页的「iOS 登录」一节、账号菜单的「在 iOS 设备上登录…」（4.15；要 `hello.ios_login`） | `setup`、`bind`、`login --ios` 是提问会话；`import <Team>`、`forget --team <Team>`（要 `config.ios_login.teams`）、`test`、`auto`、`forget`、`setup --screen on\|off`（要 `config.ios_login.screen`）、`setup --helper …`（要 `config.ios_login.helper`）是无交互命令：`import`、`test` 可能要同意 `ios_import` |
 | `mail`（`status`、`test`） | 没有入口 | 终端里自己运行（诊断用） |
 | `[codex\|agy] @账号 [--review]`、`router ssh` | 账号页「终端」、侧栏账号右键的「在终端里打开」（带 `--review` 的见 6）/ 没有入口 | 终端（本身就是终端程序） |
+| `resume <会话的 id> [@账号] [--review]` | 「会话与评审」页一个会话的「续接」、「换个账号续接」（要 `hello.resume` 和会话的 `resume`） | 终端（6）；不写会话的、`agy resume` 在终端里自己运行 |
 | `uninstall`（`restore` 是同一条命令） | 没有入口 | 终端（要求 cca App 先退出） |
 
 ### 4.11 邮箱助手：账号页的「邮箱」一节
@@ -2291,6 +2305,11 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
 有 `hello.review_launch`、这种工具的会话又选好了由谁评审（2.2 的 `config.reviewers`，`key` 不是 null）时，账号页「终端」的菜单里多一项「带并行评审打开」（里面是同样的那几个文件夹，
 上面写着由谁评审），侧栏账号右键多一项「在终端里打开（带并行评审）」：命令后面加 `--review`，只管这次启动的会话，App 不记。没选好的不给（cca 会当场停下，说怎么选）。
 
+续接以前的会话（要 `hello.resume`）：「会话与评审」页「用量」展开的一行、「评审导图」里会话的卡片上有「续接」，运行 `cca resume <会话的 id>`（会话的 `resume.account` 是 null 时用量里的按钮写「选一个账号续接」：
+菜单里挑一个这种工具的账号，加上 `@<账号表的键>`；是账号时另有「换个账号续接」，带并行评审的加 `--review`；带着 `team_dropped` 的账号不列，先在页顶的提示条里定删除还是保留）。文件夹是 cca 自己定的（会话原来的那个），App 不 `cd`、不记进最近用过的文件夹；
+用的终端和账号的「终端」按钮一样。`resume` 是 null（续接不了）的不给，`running` 是 true 的灰着、说还开着。cca 停下时（文件夹不在了、会话刚被打开……）原因写在终端里，
+`fail` 事件的 `code`：`no_record`（没有这个会话、记录没了）、`running`（还开着）、`no_dir`（原来的文件夹不在了）、`need_account`（要先选一个账号，又没有终端能选）。
+
 账号的会话用哪个终端、从哪个文件夹启动（最近用过的，所有账号共用），都记在 App 自己的设置里，不进 `~/.cca`，cca 不知道也不用知道。
 App 按 bundle id 看这台 Mac 上装了哪些，没装的在选择列表里灰着、不能选。全自动：系统自带的“终端”、iTerm2、Warp、WezTerm、Hyper、cmux（把 `.command` 文件交给它们）、Ghostty、kitty、
 Alacritty、Tabby、Rio（开新进程、参数里带上脚本：Ghostty、kitty 打开文件每次都要确认，Alacritty 不能打开文件，Tabby 每次运行前自己弹窗确认）。半自动：Termius、Wave 没有从外面运行命令的办法，
@@ -2461,7 +2480,7 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
   ],
   "peers": [
     {"id": "b1b1…", "short": "b1b1b1b1", "name": "office-linux", "incoming": "none", "shown": false,
-     "paired_epoch": 1792314000.0, "state": "ok", "web": false, "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "launch": false, "manage": false}
+     "paired_epoch": 1792314000.0, "state": "ok", "web": false, "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "launch": false, "manage": false, "resume": false}
   ],
   "errors": [],
   "launcher": {"running": false, "templates": 0, "peers": 0},
@@ -2561,8 +2580,10 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
   的 cca 配对过的电脑也行。
   `manage`（新加的，要 `hello.remote_manage`；旧版 cca 没有这个字段，当成 false）：它能在手机上管理这台 Mac（远程管理，9.2）。只有手机（`web`）、
   `incoming` 是 `control` 的才会是 true（改成只看、不让接入时 cca 一起关掉）。
+  `resume`（新加的，要 `hello.resume`；旧版 cca 没有这个字段，当成 false）：它能在手机上续接这台 Mac 上以前的会话（9.2）。只有手机（`web`）、`incoming` 是
+  `control` 的才会是 true（同上）。
 - `launcher`（新加的，要 `hello.remote_launch`；旧版 cca 没有）：远程启动的启动器，`{running, templates, peers}`：在不在跑、有几个模板、
-  有几台配对的设备能远程启动（9.4；远程管理的手机不算在 `peers` 里，启动器也替它们开着）。
+  有几台配对的设备能远程启动（9.4；远程管理、续接会话的手机不算在 `peers` 里，启动器也替它们开着）。
 - `peer_launchers[]`（新加的，要 `hello.remote_launch_machines`；旧版 cca 没有）：配对过的机器上允许**这台 Mac** 远程启动的（那台机器上
   `cca remote allow <这台 Mac> launch on`），一个配对最多一项（9.5）。启动器不是会话：不在 `sessions` 里。`--local` 时是空的。
   - `id`：那台机器的启动器在服务器上的编号（32 个十六进制字符）；`peer`：是哪个配对的（`peers[].id`，`remote launch` 的第一个参数）；
@@ -2605,6 +2626,7 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
 | `cca remote rename <会话的 id> <别名>` | 给会话起别名（要 `hello.remote_rename` 和会话的 `can_rename`）：这台 Mac 上的、别的机器上能操作的都行。别名记在会话的宿主那里，各处（这台 Mac、别的机器、手机、终端里的 `cca remote list`）都照它显示，会话结束就没了。空的别名是去掉；cca 去掉控制字符、换行，截到 40 个字 | 无交互命令，不用同意；`result` 的 `remote_updated` |
 | `cca remote allow <配对的 id> launch on\|off` | 这台配对的设备能不能用这台 Mac 上的模板新建会话（远程启动，9.4；要 `hello.remote_launch`）：改 `peers[].launch`，打开时装上、起来启动器，一台都没有了卸掉。只给 `incoming` 是 `control` 的，不是的 `fail`；没有 `hello.remote_launch_machines` 的 cca 还只给手机（`web`） | 无交互命令：打开时第一次运行发 `consent.remote_launch`（范围是配对的 id，4.2），App 弹框，同意后带 `CCA_GRANT` 重跑（4.3）；关掉不用同意；`result` 的 `remote_updated` |
 | `cca remote allow <配对的 id> manage on\|off` | 这台手机能不能在手机上管理这台 Mac（远程管理；要 `hello.remote_manage`）：改 `peers[].manage`，打开时装上、起来启动器（和远程启动是同一个），一台都没有了卸掉。手机那头的「刷新用量」「统计折合金额」「开关远程会话」「状态栏里的本次金额」「自动审查的等效模型」「改别名」「排序」「重置额度」「删除、保留 Team 不再分配的账号」「代理中转」由启动器在这台 Mac 上运行同样的 cca 命令（不交互；要同意的重置额度、删除账号：cca 的问题交给手机问，手机上同意了再来），结果照常进 `_gui state` 和账号的状态。只给 `incoming` 是 `control` 的手机，不是的 `fail` | 无交互命令：打开时第一次运行发 `consent.remote_manage`（范围是配对的 id，4.2），App 弹框，同意后带 `CCA_GRANT` 重跑（4.3）；关掉不用同意；`result` 的 `remote_updated` |
+| `cca remote allow <配对的 id> resume on\|off` | 这台手机能不能在手机上续接这台 Mac 上以前的会话（要 `hello.resume`）：改 `peers[].resume`，打开时装上、起来启动器（和远程启动、远程管理是同一个），一台都没有了卸掉。手机只说续接哪个会话（它的「会话与评审」里列着的）、换不换账号、带不带并行评审；文件夹、参数由启动器照这台 Mac 上的记录定（server/README.md「启动器」、docs/dev/launch.md「在手机上续接会话」）。只给 `incoming` 是 `control` 的手机，不是的 `fail` | 无交互命令：打开时第一次运行发 `consent.remote_resume`（范围是配对的 id，4.2），App 弹框，同意后带 `CCA_GRANT` 重跑（4.3）；关掉不用同意；`result` 的 `remote_updated` |
 
 - 配对是有方向的：显示配对码的那台机器上的会话，可以被输入配对码的那台接入。要双向，再 `allow … control`，不用配第二次。
 - `allow`、`unpair` 的第一个参数也认名字（终端里用的），App 一律给 `peers[].id`：名字可能重。

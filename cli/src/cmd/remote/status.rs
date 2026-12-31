@@ -88,9 +88,9 @@ struct Acct {
     /// 它的浏览器、App 的时区或者语言和出口对不上（快照里账号的 exit_match）：那句话、选过以后不再问没有；同样只给能远程管理的手机
     /// （doc_for 写成 tz_diff：`{t, muted?}`，手机写在「时区跟出口」的开关下面）
     tz_diff: Option<(String, bool)>,
-    /// Team 不再分配了、这台电脑本来就有、还没定删除还是保留（快照里账号的 team_dropped：Team 的编号、名字）：只给能远程管理的手机
+    /// Team 不再分配了、这台电脑本来就有、还没定删除还是保留（快照里账号的 team_dropped：Team 的编号、名字）：给能远程管理的手机
     /// （doc_for 写成 dropped，带着 `"del": true`：这台电脑的 cca 能删（3.9.18 起），手机照它给「删除」，没有的是旧版、只有「移出」；
-    /// 远程管理的 team_rm / team_keep / team_park 照它问）
+    /// 远程管理的 team_rm / team_keep / team_park 照它问）；只能续接会话的手机只有编号（续接时不拿它当能选的账号）
     dropped: Option<(String, String)>,
     /// 能检测模型（快照里账号的 can.fingerprint：装了工具）：只给能远程管理的手机（doc_for 写成 fp_can；手机照它给「检测模型」，
     /// 远程管理的 fingerprint）
@@ -171,6 +171,11 @@ impl Acct {
 /// 手机照它认出是「账号」页里的哪一个
 pub(super) fn account_tag(p: &[u8], tool: &str, ident: &str) -> String {
     tag(p, &["acct", tool, ident])
+}
+
+/// 以前的一个会话按配对算的编号：手机续接它时说的是这个（LAUNCH 的 `s`），launch.rs 照它找回是哪个
+pub(super) fn session_tag(p: &[u8], tool: &str, id: &str) -> String {
+    tag(p, &["sess", tool, id])
 }
 
 /// 一个 Team 按配对算的编号（tid：Team 的编号）：账号的 team_aliases 里认 Team 用它，远程管理的「恢复默认别名」（ops.rs）照它找回是哪个 Team
@@ -851,6 +856,29 @@ fn removed_doc(list: &[RemovedCost], salt: Option<&str>, fit: CostFit) -> List {
     out
 }
 
+/// 怎么续接一个会话（_gui state 里会话的 `resume`，PROTOCOL 2.2）：工具、会话 id、用哪个账号（账号表里的键；None：要先选一个）
+struct Again {
+    tool: String,
+    id: String,
+    key: Option<String>,
+}
+
+impl Again {
+    /// 不能续接的（评审自己的对话、记录没了的）是 None
+    fn of(r: &Dict, tool: &str, id: &str) -> Option<Again> {
+        let how = r.dict("resume")?;
+        Some(Again { tool: tool.to_string(), id: r.str(id)?.to_string(), key: how.str("account").map(|k| k.to_string()) })
+    }
+
+    /// 给手机的那一项：[会话的编号, 用哪个账号（编号）]；账号这个配对看不到的（别的 Team 的）和没有了的一样，只有前一项：手机上先选一个
+    fn row(&self, p: &[u8], accts: &[&Acct]) -> V {
+        let own = self.key.as_ref().and_then(|k| accts.iter().find(|a| a.tool == self.tool && a.key == *k));
+        let mut row = vec![V::from(session_tag(p, &self.tool, &self.id))];
+        row.extend(own.map(|a| V::from(a.tag(p))));
+        V::from(row)
+    }
+}
+
 /// 手机的「会话用量」的一项（_gui state 的 cost_sessions，PROTOCOL 2.2：只在这台电脑上统计，不经 Team 同步，只经配对给手机）
 struct Sess {
     tool: String,
@@ -858,8 +886,9 @@ struct Sess {
     keys: Vec<String>,
     /// 放进手机那一份的 [工具, 账号编号（按配对算，sessions_doc 填）, 目录（主目录写成 ~）, 第一条回复的时间, 最后一条的, 美分, 请求数,
     /// token [输入, 输出, 缓存读, 缓存写], 金额前面的记号（sess_mark）, 其中补上的美分, 没算钱的请求数, 模型（sess_models）,
-    /// 内容简介, 并行评审（sess_review）]；后两项没有的是 null，放进去的时候末尾的 null 去掉
+    /// 内容简介, 并行评审（sess_review）, 续接（Again，sessions_doc 填）]；后三项没有的是 null，放进去的时候末尾的 null 去掉
     row: Vec<V>,
+    again: Option<Again>,
     /// 是评审自己的对话：评的那个会话用的 Claude 账号（账号表里的键）。这个配对看不到这个账号的，不说它评的是什么
     of: Option<String>,
 }
@@ -935,7 +964,8 @@ fn sess_of(r: &Dict, who: &Reviewed) -> Sess {
         topic_phone(r),
         review,
     ];
-    Sess { tool: text(r, "tool", 16), keys, row, of }
+    let tool = text(r, "tool", 16);
+    Sess { again: Again::of(r, &tool, "id"), tool, keys, row, of }
 }
 
 /// 内容简介，太长的截短；没有是 ""
@@ -984,10 +1014,11 @@ struct Rev {
     /// 哪种工具的会话（旧的记录没写：Claude Code 的）、会话用的账号（账号表里的键）；不在账号表里了是 None
     tool: String,
     key: Option<String>,
-    /// [账号编号, 名字, 内容简介, 目录（主目录写成 ~）, 最后一次评审的时间, 评审们, 工具]：头两项 reviews_doc 填，评审们在 by 里；工具只有不是
-    /// Claude Code 的会话才写（新加的）
+    /// [账号编号, 名字, 内容简介, 目录（主目录写成 ~）, 最后一次评审的时间, 评审们, 工具, 续接（Again）]：头两项、后两项 reviews_doc 填，评审们在
+    /// by 里；工具只有不是 Claude Code 的会话才写，续接只给能续接的手机（末尾没有的不写）
     row: Vec<V>,
     by: Vec<RevBy>,
+    again: Option<Again>,
 }
 
 /// 请过的一个评审
@@ -1023,8 +1054,10 @@ fn reviews_of(snap: &Dict, now: f64) -> Vec<Rev> {
     dicts(snap, "reviews")
         .iter()
         .filter(|r| number(r, "at_epoch").is_some_and(|z| z >= lo))
-        .map(|r| Rev {
-            tool: Some(text(r, "tool", 16)).filter(|t| !t.is_empty()).unwrap_or_else(|| "claude".to_string()),
+        .map(|r| (r, Some(text(r, "tool", 16)).filter(|t| !t.is_empty()).unwrap_or_else(|| "claude".to_string())))
+        .map(|(r, tool)| Rev {
+            again: Again::of(r, &tool, "session"),
+            tool,
             key: key(r),
             row: vec![
                 V::None,
@@ -1040,7 +1073,7 @@ fn reviews_of(snap: &Dict, now: f64) -> Vec<Rev> {
 
 /// 这个配对看得到的（手机那一份里的 `reviews`，手机的「评审导图」）：会话用的账号（三种工具的）走这台服务器的，和账号不在账号表里了的。账号在
 /// 这一份里的只给编号（名字手机照编号找），不在账号表里了的只给那时的名字，别的 Team 的评审账号两样都是 null
-fn reviews_doc(p: &[u8], accts: &[&Acct], all: &[Rev]) -> List {
+fn reviews_doc(p: &[u8], accts: &[&Acct], all: &[Rev], resume: bool) -> List {
     let who = |tool: &str, key: &Option<String>, row: &mut [V]| -> bool {
         let Some(k) = key else { return true };
         let id = accts.iter().find(|a| a.tool == tool && a.key == *k).map(|a| a.tag(p));
@@ -1059,9 +1092,13 @@ fn reviews_doc(p: &[u8], accts: &[&Acct], all: &[Rev]) -> List {
             V::from(row)
         });
         row.push(V::from(by.collect::<Vec<V>>()));
+        let again = r.again.as_ref().filter(|_| resume).map(|a| a.row(p, accts));
         if r.tool != "claude" {
             row.push(V::from(r.tool.as_str()));
+        } else if again.is_some() {
+            row.push(V::None);
         }
+        row.extend(again);
         out.push(V::from(row));
         if out.len() >= REVIEWS_PHONE {
             break;
@@ -1109,8 +1146,8 @@ fn sess_models(r: &Dict) -> V {
 /// 这个配对看得到的会话（手机那一份里的 `cost.sessions`、`cost.sessions_by_usd`，手机的「会话用量」按时间、按金额）：用过走这台服务器的
 /// 账号（accts）的，账号编号是头一个这样的账号的；没用过账号表里的账号的（认不出是谁的、不经 cca 直接登录的）也给，账号编号是 null
 /// （同 orphan：这台电脑自己的）；只用过别的 Team 的账号的不给。每种工具最多 SESS_PHONE 个（照给的先后：sessions_of 的最后一条回复
-/// 新的在前，sessions_by_usd_of 的金额多的在前）
-fn sessions_doc(p: &[u8], accts: &[&Acct], all: &[Sess]) -> List {
+/// 新的在前，sessions_by_usd_of 的金额多的在前）。resume：这台手机能续接会话（带上 Again）
+fn sessions_doc(p: &[u8], accts: &[&Acct], all: &[Sess], resume: bool) -> List {
     let out = List::new();
     let mut per: HashMap<&str, usize> = HashMap::new();
     for s in all {
@@ -1128,6 +1165,7 @@ fn sessions_doc(p: &[u8], accts: &[&Acct], all: &[Sess]) -> List {
         if s.of.as_ref().is_some_and(|k| !accts.iter().any(|a| a.tool == "claude" && a.key == *k)) {
             row[SESS_REVIEW] = V::from("");
         }
+        row.push(s.again.as_ref().filter(|_| resume).map_or(V::None, |a| a.row(p, accts)));
         while row.last().is_some_and(|v| v.is_none()) {
             row.pop();
         }
@@ -1313,7 +1351,7 @@ impl Switches {
 
 /// 这台电脑的几样（手机上那台电脑的一栏）：cca 的版本（`cca`）、有新版本时是哪个（`update`，update_of）、Android 上的 App 最近一次改动的
 /// 那一版（`android`，android_of：App 比它旧时提示有新版本）、「远程会话」的开关（`remote`：之后启动的会话放不放进会话宿主，manage.rs 的
-/// `remote_on`；`inline`、`lan`：`Switches`）、能开多账号协作（`swarm`：1）、并行评审在启动会话时打开（`review_launch`：1）、Mac App 页顶的
+/// `remote_on`；`inline`、`lan`：`Switches`）、能开多账号协作（`swarm`：1）、并行评审在启动会话时打开（`review_launch`：1）、允许了的手机能续接会话（`resume_launch`：1）、Mac App 页顶的
 /// 那几条提示（`problems`：账号表校验不过、共享设置里有会盖掉账号代理 / 接口 / 凭证的项、文件读不了，加上 extra：后台查用量要同意、没查成，
 /// 内置代理停了）。提示只给原因码、哪个工具和共享设置里的项（来源和配置键，不带值），不给说明：说明里有路径、账号表的键、端口
 fn host_of(snap: &Dict, sw: Switches, extra: &[(String, String)], update: Option<&str>, android: Option<&str>) -> Dict {
@@ -1333,6 +1371,9 @@ fn host_of(snap: &Dict, sw: Switches, extra: &[(String, String)], update: Option
     // 并行评审在启动会话时打开（`--review`，4.1.28 起；同 hello 的 review_launch）：选了评审的账号只是选好。旧版的 cca 不给：选了，以后启动的
     // 会话就都评审，手机照它说
     d.set("review_launch", 1);
+    // 允许了的手机能续接以前的会话（launch.rs；`cca remote allow 名字 resume on`，同 hello 的 resume）：旧版的 cca 不给，手机上什么都不说；给了、
+    // 这台手机还没允许的（doc_for 没写 `resume`），手机说在哪里打开
+    d.set("resume_launch", 1);
     // 「状态栏里显示本次金额」的开关（meter.rs；PROTOCOL 2.2 的 config.cost_line）：手机上远程管理能开关它
     if let Some(on) = snap.dict("config").and_then(|c| c.get("cost_line")).and_then(|v| v.as_bool()) {
         d.set("cost_line", on);
@@ -2676,6 +2717,8 @@ struct Ctx<'a> {
     macs: Option<&'a Dict>,
     allow: &'a str,
     manage: bool,
+    /// 允许了续接会话（launch.rs）：会话、评审导图的每一行带上怎么续接
+    resume: bool,
     /// 这台电脑的会话用量（sessions_of；折合金额关着时是空的）
     sessions: &'a [Sess],
     /// 同上，按金额挑的那一份的底子（sessions_by_usd_of）
@@ -2774,10 +2817,13 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
             row.set("fp_why", "admin");
         }
         // Team 不再分配、还没定删除还是保留（远程管理的 team_rm / team_keep 照它问；del：这台电脑能删）：同样只给能管理的手机；
-        // Team 用按配对算的编号
-        if let Some((tid, name)) = a.dropped.as_ref().filter(|_| cx.manage) {
-            let e = dict! { "id" => team_tag(p, tid), "del" => true };
-            if !name.is_empty() {
+        // Team 用按配对算的编号。能续接会话的手机也要知道是哪几个（续接时不列它们），只给编号：哪个 Team、能不能删用不着
+        if let Some((tid, name)) = a.dropped.as_ref().filter(|_| cx.manage || cx.resume) {
+            let e = dict! { "id" => team_tag(p, tid) };
+            if cx.manage {
+                e.set("del", true);
+            }
+            if cx.manage && !name.is_empty() {
                 e.set("name", name.as_str());
             }
             row.set("dropped", e);
@@ -2809,7 +2855,7 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
             }
             // 会话用量：太长时最先去掉（false：手机照它说一声，不说成没有会话），按金额挑的那一份比最后使用的那一份先去掉
             // （它是 false 时手机按金额看只排得了最后使用的那几个，照它说一声）。两份都是空的时都不写
-            let (list, by_usd) = (sessions_doc(p, accts, cx.sessions), sessions_doc(p, accts, cx.by_usd));
+            let (list, by_usd) = (sessions_doc(p, accts, cx.sessions, cx.resume), sessions_doc(p, accts, cx.by_usd, cx.resume));
             if !list.is_empty() || !by_usd.is_empty() {
                 match fit.sessions {
                     SessFit::Both => {
@@ -2859,12 +2905,15 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
         d.set("reviewers", each);
     }
     // 评审导图：会话用量都去掉了还放不下才去掉（false：手机照它说一声）；没有评审过的不写
-    let reviews = reviews_doc(p, accts, cx.reviews);
+    let reviews = reviews_doc(p, accts, cx.reviews, cx.resume);
     if !reviews.is_empty() {
         d.set("reviews", if fit.sessions == SessFit::Off { V::Bool(false) } else { V::List(reviews) });
     }
     if !cx.allow.is_empty() {
         d.set("allow", cx.allow);
+    }
+    if cx.resume {
+        d.set("resume", true);
     }
     if cx.manage {
         d.set("manage", true);
@@ -3285,6 +3334,7 @@ fn publish(now: f64) -> R<()> {
                     macs: macs.as_ref(),
                     allow: peer.incoming.word(),
                     manage: peer.manages(),
+                    resume: peer.resumes(),
                     sessions: &sessions,
                     by_usd: &by_usd,
                     reviews: &reviews,
@@ -3532,8 +3582,8 @@ mod tests {
 
     #[test]
     fn dropped_only_for_managing_phones() {
-        // Team 不再分配、还没定删除还是保留（快照里账号的 team_dropped）：只给能远程管理的手机；Team 用按配对算的编号，名字读不出来时不写，
-        // del 说这台电脑能删；没有编号的不算
+        // Team 不再分配、还没定删除还是保留（快照里账号的 team_dropped）：给能远程管理的手机；Team 用按配对算的编号，名字读不出来时不写，
+        // del 说这台电脑能删；没有编号的不算。只能续接会话的手机只有编号
         let tid = "ab".repeat(16);
         let one_of = |e: &str| {
             let a = acct(V::None, V::None);
@@ -3559,6 +3609,15 @@ mod tests {
         assert_eq!(one(at(0).unwrap()), format!(r#"{{"id":"{}","del":true,"name":"测试组"}}"#, team_tag(&P, &tid)));
         assert_eq!(one(at(1).unwrap()), format!(r#"{{"id":"{}","del":true}}"#, team_tag(&P, &tid)));
         assert!(at(2).is_none(), "没有编号：不写");
+        let resuming = rows(&Ctx { resume: true, ..cx(None) });
+        let at = |i: usize| resuming.get(i).unwrap().as_dict().unwrap().dict("dropped");
+        assert_eq!(one(at(0).unwrap()), format!(r#"{{"id":"{}"}}"#, team_tag(&P, &tid)), "哪个 Team、能不能删：不说");
+        assert!(at(1).is_some() && at(2).is_none());
+        m.resume = true;
+        assert_eq!(
+            one(rows(&m).get(0).unwrap().as_dict().unwrap().dict("dropped").unwrap()),
+            one(managed.get(0).unwrap().as_dict().unwrap().dict("dropped").unwrap())
+        );
     }
 
     #[test]
@@ -3963,6 +4022,7 @@ mod tests {
             macs: None,
             allow: "",
             manage: false,
+            resume: false,
             sessions: &[],
             by_usd: &[],
             reviews: &[],
@@ -4470,6 +4530,7 @@ mod tests {
             macs: None,
             allow: "",
             manage: false,
+            resume: false,
             sessions: &[],
             by_usd: &[],
             reviews: &[],
@@ -4520,6 +4581,7 @@ mod tests {
             macs: None,
             allow: "",
             manage: false,
+            resume: false,
             sessions: &[],
             by_usd: &[],
             reviews: &[],
@@ -4840,7 +4902,7 @@ mod tests {
         rows.push(row(SESS_PHONE + 6, "codex"));
         let sess = sessions_of(&dict! { "cost_sessions" => V::List(List::from_vec(rows)) }, NOW);
         let got: Vec<String> =
-            sessions_doc(&P, &refs, &sess).items().iter().map(|r| json::dumps(r, json::Fmt::new().compact())).collect();
+            sessions_doc(&P, &refs, &sess, false).items().iter().map(|r| json::dumps(r, json::Fmt::new().compact())).collect();
         let agy = got.iter().filter(|r| r.starts_with(r#"["agy","#)).count();
         assert_eq!((got.len(), agy), (SESS_PHONE + 2, SESS_PHONE), "{got:#?}");
         assert!(got[SESS_PHONE].starts_with(r#"["claude","#) && got[SESS_PHONE + 1].starts_with(r#"["codex","#), "{got:#?}");
@@ -4891,7 +4953,7 @@ mod tests {
         assert_eq!(sess.len(), 4, "14 天以前的不要");
         let id = refs[0].tag(&P);
         let got: Vec<String> =
-            sessions_doc(&P, &refs, &sess).items().iter().map(|r| json::dumps(r, json::Fmt::new().compact())).collect();
+            sessions_doc(&P, &refs, &sess, false).items().iter().map(|r| json::dumps(r, json::Fmt::new().compact())).collect();
         let (z0, z2) = (NOW as i64 - 60, NOW as i64 - 180);
         assert_eq!(
             got,
@@ -4940,6 +5002,7 @@ mod tests {
             macs: None,
             allow: "",
             manage: false,
+            resume: false,
             sessions: &sess,
             by_usd: &[],
             reviews: &[],
@@ -4976,20 +5039,26 @@ mod tests {
         let snap = format!(
             r#"{{"cost_sessions": [
                 {{"tool": "claude", "id": "s1", "last_epoch": {z}, "accounts": [{{"account": "工作(alice@example.com)"}}], "topic": "{long}",
-                  "reviewed": {{"count": 3, "found": 1, "last": "suspect", "at_epoch": {z}}}}},
+                  "reviewed": {{"count": 3, "found": 1, "last": "suspect", "at_epoch": {z}}},
+                  "resume": {{"account": "工作(alice@example.com)", "why": null, "was": null, "running": false}}}},
                 {{"tool": "codex", "id": "c1", "last_epoch": {z}, "topic": null, "review_of": {{"session": "s1", "topic": "修登录"}}}},
                 {{"tool": "codex", "id": "c2", "last_epoch": {z}, "topic": null, "review_of": {{"session": "s2", "topic": "别的 Team 的"}}}},
                 {{"tool": "codex", "id": "c3", "last_epoch": {z}, "topic": null, "review_of": {{"session": "早就没有了", "topic": "说不准"}}}},
-                {{"tool": "claude", "id": "s5", "last_epoch": {z}, "topic": null}}],
+                {{"tool": "claude", "id": "s5", "last_epoch": {z}, "topic": null,
+                  "resume": {{"account": null, "why": "gone", "was": "dan@example.com", "running": true}}}},
+                {{"tool": "claude", "id": "s6", "last_epoch": {z}, "topic": null, "accounts": [{{"account": "工作(alice@example.com)"}}],
+                  "resume": {{"account": "其他(carol@example.com)", "why": null, "was": null, "running": false}}}}],
               "reviews": [
-                {{"session": "s1", "topic": "修登录", "cwd": "/srv/x", "account": "工作(alice@example.com)", "name": "工作", "at_epoch": {z}, "by": [
+                {{"session": "s1", "topic": "修登录", "cwd": "/srv/x", "account": "工作(alice@example.com)", "name": "工作", "at_epoch": {z},
+                  "resume": {{"account": "工作(alice@example.com)", "why": null, "was": null, "running": false}}, "by": [
                     {{"tool": "codex", "account": "乙(b@example.com)", "name": "乙", "session": "c1", "model": "gpt-6.3-astra", "effort": "xhigh", "fast": true,
                       "count": 12, "found": 5, "rounds": [{rounds}]}},
                     {{"tool": "agy", "account": null, "name": "旧的", "session": null, "model": null, "effort": null, "fast": false, "count": 1, "found": 0,
                       "rounds": [{{"at_epoch": {z}, "secs": 3, "result": "failed", "confirmed": 0, "suspects": 0}}]}}]}},
                 {{"session": "s2", "topic": "别的 Team 的", "account": "其他(carol@example.com)", "name": "其他", "at_epoch": {z}, "by": []}},
-                {{"session": "s3", "topic": null, "cwd": null, "account": null, "name": "删掉了", "at_epoch": {z}, "by": []}},
-                {{"session": "g1", "tool": "agy", "topic": null, "cwd": null, "account": null, "name": "agy 的", "at_epoch": {z}, "by": []}},
+                {{"session": "s3", "topic": null, "cwd": null, "account": null, "name": "删掉了", "at_epoch": {z}, "by": [], "resume": null}},
+                {{"session": "g1", "tool": "agy", "topic": null, "cwd": null, "account": null, "name": "agy 的", "at_epoch": {z}, "by": [],
+                  "resume": {{"account": null, "why": "gone", "was": "agy 的", "running": false}}}},
                 {{"session": "s4", "topic": "太早", "account": null, "name": "x", "at_epoch": {old}, "by": []}}]}}"#,
             long = "长".repeat(TOPIC_PHONE + 5),
             old = z - 15 * 86400,
@@ -5004,15 +5073,42 @@ mod tests {
         );
         let snap = json::loads(&snap).unwrap().as_dict().unwrap();
         let (sess, reviews) = (sessions_of(&snap, NOW), reviews_of(&snap, NOW));
-        let rows = sessions_doc(&P, &refs, &sess).items();
+        let rows = sessions_doc(&P, &refs, &sess, false).items();
         let tail: Vec<String> = rows
             .iter()
             .map(|r| json::dumps(&V::from(r.as_list().unwrap().items()[12..].to_vec()), json::Fmt::new().utf8().compact()))
             .collect();
         let said = format!(r#"["{}…",[3,1,"s"]]"#, "长".repeat(TOPIC_PHONE - 1));
-        assert_eq!(tail, [said.as_str(), r#"[null,"修登录"]"#, r#"[null,""]"#, r#"[null,""]"#, "[]"]);
-        let got: Vec<String> =
-            reviews_doc(&P, &refs, &reviews).items().iter().map(|r| json::dumps(r, json::Fmt::new().utf8().compact())).collect();
+        assert_eq!(tail, [said.as_str(), r#"[null,"修登录"]"#, r#"[null,""]"#, r#"[null,""]"#, "[]", "[]"]);
+        // 允许了续接会话的手机：最后多一项 [会话的编号, 用哪个账号]。原来的账号没有了、这个配对看不到的只有编号（手机上先选一个），不能续接的不写
+        let (s1, s5, s6) = (session_tag(&P, "claude", "s1"), session_tag(&P, "claude", "s5"), session_tag(&P, "claude", "s6"));
+        assert!(s1 != s5 && s1 != session_tag(&P, "codex", "s1") && s1 != session_tag(&[9u8; 32], "claude", "s1"));
+        assert!(super::super::peers::lower_hex(&s1, 16));
+        let again = |l: List, at: usize| -> Vec<String> {
+            let tail = |r: &V| r.as_list().unwrap().items().into_iter().skip(at).collect::<Vec<V>>();
+            l.items().iter().map(|r| json::dumps(&V::from(tail(r)), json::Fmt::new().utf8().compact())).collect()
+        };
+        assert_eq!(
+            again(sessions_doc(&P, &refs, &sess, true), 13),
+            [
+                format!(r#"[[3,1,"s"],["{s1}","{id}"]]"#),
+                r#"["修登录"]"#.to_string(),
+                r#"[""]"#.to_string(),
+                r#"[""]"#.to_string(),
+                format!(r#"[null,["{s5}"]]"#),
+                format!(r#"[null,["{s6}"]]"#),
+            ]
+        );
+        assert_eq!(
+            again(reviews_doc(&P, &refs, &reviews, true), 6),
+            [format!(r#"[null,["{s1}","{id}"]]"#), "[]".to_string(), format!(r#"["agy",["{}"]]"#, session_tag(&P, "agy", "g1"))],
+            "Claude Code 的会话工具那一项是 null"
+        );
+        let got: Vec<String> = reviews_doc(&P, &refs, &reviews, false)
+            .items()
+            .iter()
+            .map(|r| json::dumps(r, json::Fmt::new().utf8().compact()))
+            .collect();
         let kept: Vec<String> = (1..9).map(|n| format!(r#"[{},"{}",{n},1]"#, z + n, if n == 8 { "o" } else { "f" })).collect();
         assert_eq!(
             got,
@@ -5091,7 +5187,7 @@ mod tests {
         };
         let (recent, by_usd) = (sessions_of(&snap, NOW), sessions_by_usd_of(&snap, NOW));
         assert_eq!(
-            picked(&sessions_doc(&P, &refs, &by_usd)),
+            picked(&sessions_doc(&P, &refs, &by_usd, false)),
             [(500, 10 * 86400), (200, 30), (200, 60), (100, 240), (50, 120)],
             "金额多的在前、一样多时最后使用的在前；14 天以前的、只用过别的账号的不要，重的只一个"
         );
@@ -5110,6 +5206,7 @@ mod tests {
             macs: None,
             allow: "",
             manage: false,
+            resume: false,
             sessions: &recent,
             by_usd: &by_usd,
             reviews: &[],
@@ -5191,6 +5288,7 @@ mod tests {
             macs: None,
             allow: "",
             manage: false,
+            resume: false,
             sessions: &[],
             by_usd: &[],
             reviews: &[],
@@ -5282,6 +5380,7 @@ mod tests {
             macs: None,
             allow: "",
             manage: false,
+            resume: false,
             sessions: &[],
             by_usd: &[],
             reviews: &[],
@@ -5615,7 +5714,7 @@ mod tests {
         assert_eq!(
             json_of(&h),
             concat!(
-                r#"{"cca":"3.8.0-beta.2","remote":true,"inline":true,"lan":false,"swarm":1,"review_launch":1,"update":"3.8.1","android":"3.7.9","problems":[{"code":"table_invalid","tool":"claude"},"#,
+                r#"{"cca":"3.8.0-beta.2","remote":true,"inline":true,"lan":false,"swarm":1,"review_launch":1,"resume_launch":1,"update":"3.8.1","android":"3.7.9","problems":[{"code":"table_invalid","tool":"claude"},"#,
                 r#"{"code":"settings_problems","tool":"claude","items":["settings.json:ANTHROPIC_BASE_URL","settings.local.json:env.HTTPS_PROXY"]},"#,
                 r#"{"code":"account_unreadable","tool":"codex"},{"code":"config_unreadable"},{"code":"usage_consent","tool":"codex"},"#,
                 r#"{"code":"core_down"}]}"#
@@ -5623,7 +5722,7 @@ mod tests {
         );
         assert_eq!(
             json_of(&host_of(&Dict::new(), Switches::of(None), &[], None, None)),
-            r#"{"remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1}"#,
+            r#"{"remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"resume_launch":1}"#,
             "没有版本、提示时只有开关"
         );
         // 私有版的令牌 GitHub 不认了：私有版上才说（换回公开版以后留着的记录不算）
@@ -5633,23 +5732,23 @@ mod tests {
         };
         assert_eq!(
             json_of(&host_of(&tok("3.8.13.1"), Switches::of(None), &[], None, None)),
-            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"problems":[{"code":"update_token"}]}"#
+            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"resume_launch":1,"problems":[{"code":"update_token"}]}"#
         );
         assert_eq!(
             json_of(&host_of(&tok("3.8.13"), Switches::of(None), &[], None, None)),
-            r#"{"cca":"3.8.13","remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1}"#
+            r#"{"cca":"3.8.13","remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"resume_launch":1}"#
         );
         let gone = dict! { "saved" => false, "bad" => false };
         let gone = dict! { "cca_version" => "3.8.13.1", "config" => V::Dict(dict! { "private_token" => V::Dict(gone) }) };
         assert_eq!(
             json_of(&host_of(&gone, Switches::of(None), &[], None, None)),
-            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"problems":[{"code":"update_token"}]}"#,
+            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"resume_launch":1,"problems":[{"code":"update_token"}]}"#,
             "令牌没了"
         );
         let old = dict! { "cca_version" => "3.8.13.1", "config" => V::Dict(Dict::new()) };
         assert_eq!(
             json_of(&host_of(&old, Switches::of(None), &[], None, None)),
-            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1}"#,
+            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"resume_launch":1}"#,
             "旧版 cca 没有这一项"
         );
         // 设置里手机上远程管理能改的（PROTOCOL 2.2 的 config）：状态栏里的本次金额、模型检测的阈值、会话限制，原样给
@@ -5662,7 +5761,7 @@ mod tests {
         };
         assert_eq!(
             json_of(&host_of(&cfg, Switches::of(None), &[], None, None)),
-            r#"{"remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"cost_line":false,"fp_threshold":{"default":60,"tools":{"claude":70}},"session_limits":{"max":{"value":5,"default":10}}}"#
+            r#"{"remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"resume_launch":1,"cost_line":false,"fp_threshold":{"default":60,"tools":{"claude":70}},"session_limits":{"max":{"value":5,"default":10}}}"#
         );
         let c = Ctx {
             salt: None,
@@ -5678,6 +5777,7 @@ mod tests {
             macs: None,
             allow: "view",
             manage: false,
+            resume: false,
             sessions: &[],
             by_usd: &[],
             reviews: &[],
@@ -5689,7 +5789,9 @@ mod tests {
         let lean = doc_for(&P, &refs, &c, Fit { weeks: false, cost: CostFit::Off, n: 0, sessions: SessFit::Off });
         assert!(lean.list("problems").is_some() && lean.str("allow").is_some() && lean.str("cca").is_some(), "少放账号时照样带着");
         assert!(doc_for(&P, &refs, &cx(None), full(3)).get("allow").is_none(), "不知道（测试里）时不写");
-        assert!(doc.get("manage").is_none(), "没允许远程管理时不写");
+        assert!(doc.get("manage").is_none() && doc.get("resume").is_none(), "没允许远程管理、续接会话时不写");
+        let r = Ctx { resume: true, ..cx(None) };
+        assert_eq!(doc_for(&P, &refs, &r, full(3)).get("resume").and_then(|v| v.as_bool()), Some(true));
         let m = Ctx { allow: "control", manage: true, ..c };
         assert_eq!(doc_for(&P, &refs, &m, full(3)).get("manage").and_then(|v| v.as_bool()), Some(true));
     }

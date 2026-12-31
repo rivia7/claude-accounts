@@ -144,12 +144,14 @@ struct ReviewedSession: Decodable, Sendable, Equatable, Identifiable {
     var atEpoch: Double
     /// 请过的评审，一个对话一项，先请的在前
     var by: [ReviewTalk]
+    /// 续接它时用哪个账号；续接不了的是 nil（旧版 cca 没有这一项）
+    var resume: SessionResume?
 
     /// 和会话用量里的编号一样（CostSession.id）：`工具:会话 id`
     var id: String { tool.rawValue + ":" + session }
 
     enum CodingKeys: String, CodingKey {
-        case tool, session, topic, cwd, account, name, by
+        case tool, session, topic, cwd, account, name, by, resume
         case atEpoch = "at_epoch"
     }
 
@@ -168,6 +170,7 @@ struct ReviewedSession: Decodable, Sendable, Equatable, Identifiable {
         name = nonEmpty(c.string(.name))
         atEpoch = at
         self.by = by
+        resume = c.lossy(SessionResume.self, .resume)
     }
 }
 

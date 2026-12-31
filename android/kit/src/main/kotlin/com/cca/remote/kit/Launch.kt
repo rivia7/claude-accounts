@@ -112,6 +112,8 @@ data class LauncherInfo(
     val canLaunch: Boolean = true,
     /** 这台手机能管理那台电脑（说明里的 m，3.8.0 起；Manage.kt） */
     val canManage: Boolean = false,
+    /** 这台手机能续接那台电脑上以前的会话（说明里的 rs；旧版的 cca 没有这一项）：LaunchAsk 的 session，和远程启动分开允许 */
+    val canResume: Boolean = false,
 ) {
     /** 用这个模板起会话时能挑的账号（模板的那个工具的）；那台电脑上的 cca 是旧版时是 null（Swift 的 accounts(for:)） */
     fun accountsFor(t: LaunchTemplate): List<LaunchAccount>? = accounts?.filter { it.tool == t.tool }
@@ -155,7 +157,7 @@ fun launchKeys(p: ByteArray): SealKeys = SealKeys(Mac(hmac(p, utf8("cca-remote/v
  * 模型、思考强度、快速模式（mo、ef、fa，3.9.5 起）：不是字的、不是真假的当没设。
  * 能挑的账号（accounts）同样：编号、工具不是那个样子的、编号重复的不要；没有这一项（旧版的 cca）是 null，不是列表的当作空的
  * （和辅助程序 far.rs 的 launcher_of 一样）。能打开并行评审的工具（rv）：不认识的工具、自己评自己的不要；没有这一项是 null，不是对象的当作空的。
- * launch 是 false 的不能起会话（只让远程管理），m 是 true 的能管理那台电脑
+ * launch 是 false 的不能起会话（只让远程管理、续接会话），m 是 true 的能管理那台电脑，rs 是 true 的能续接那台电脑上以前的会话
  */
 fun launchOpen(keys: SealKeys, pid: String, sid: String, blob: Any?): LauncherInfo? {
     val pt = unseal("cca-remote-launch", keys, listOf(pid, sid), blob) ?: return null
@@ -205,13 +207,14 @@ fun launchOpen(keys: SealKeys, pid: String, sid: String, blob: Any?): LauncherIn
     return LauncherInfo(
         machine = clean(j["machine"], 48), templates = rows, more = maxOf(jsonInt(j["more"]) ?: 0L, 0L), accounts = accounts,
         reviews = reviews, canLaunch = jsonBool(j["launch"]) != false, canManage = jsonBool(j["m"]) == true,
+        canResume = jsonBool(j["rs"]) == true,
     )
 }
 
 /**
  * 要起哪个（LAUNCH 帧的内容）：{"v":1,"t":编号,"h":摘要,"c":列,"r":行,"l":开场白,"a":账号,"rv":true}，紧凑的 JSON、非 ASCII 原样、键照这个
- * 先后，没有开场白时不带 l，不说用哪个账号（那台电脑上的 cca 是旧版）时不带 a，不打开并行评审时不带 rv。和辅助程序 launch.rs 的
- * Ask::parse 是一对：它不认的这里就不发
+ * 先后，没有开场白时不带 l，不说用哪个账号（那台电脑上的 cca 是旧版）时不带 a，不打开并行评审时不带 rv。续接以前的会话时没有 t、h、l，换成
+ * "s":会话的编号，不带 a 是用它原来的账号。和辅助程序 launch.rs 的 Ask::parse 是一对：它不认的这里就不发
  */
 object LaunchAsk {
     /** 新会话的大小（列、行）的范围 */
@@ -251,8 +254,31 @@ object LaunchAsk {
         review: Boolean = false,
         grant: String? = null,
     ): ByteArray? {
-        if (!lowerHex(id, 8) || !lowerHex(digest, 16) || cols !in this.cols || rows !in this.rows) return null
-        val s = StringBuilder("{\"v\":1,\"t\":\"$id\",\"h\":\"$digest\",\"c\":$cols,\"r\":$rows")
+        if (!lowerHex(id, 8) || !lowerHex(digest, 16)) return null
+        return payload("\"t\":\"$id\",\"h\":\"$digest\"", cols, rows, line, account, review, grant)
+    }
+
+    /** 续接以前的一个会话：session 是它的编号（HostResume.id），account 是换成哪个账号（AccountStatus.id；null：用它原来的）。不能发是 null（同上） */
+    fun resumePayload(
+        session: String,
+        cols: Int,
+        rows: Int,
+        account: String? = null,
+        review: Boolean = false,
+        grant: String? = null,
+    ): ByteArray? = if (lowerHex(session, 16)) payload("\"s\":\"$session\"", cols, rows, null, account, review, grant) else null
+
+    private fun payload(
+        what: String,
+        cols: Int,
+        rows: Int,
+        line: String?,
+        account: String?,
+        review: Boolean,
+        grant: String?,
+    ): ByteArray? {
+        if (cols !in this.cols || rows !in this.rows) return null
+        val s = StringBuilder("{\"v\":1,$what,\"c\":$cols,\"r\":$rows")
         if (line != null) {
             if (!lineOK(line)) return null
             s.append(",\"l\":").append(quoted(line))
@@ -282,6 +308,16 @@ object LaunchAsk {
         grant: String? = null,
     ): ByteArray? =
         payload(id, digest, cols, rows, line, account, review, grant)?.let { Frame.make(Frame.launch, it) }
+
+    /** 续接以前的一个会话的那一帧（Swift 的 frame(session:)） */
+    fun resumeFrame(
+        session: String,
+        cols: Int,
+        rows: Int,
+        account: String? = null,
+        review: Boolean = false,
+        grant: String? = null,
+    ): ByteArray? = resumePayload(session, cols, rows, account, review, grant)?.let { Frame.make(Frame.launch, it) }
 
     /** JSON 的字符串：引号、反斜杠转义，控制字符写成 4 位小写十六进制的那种（开场白里本来就不许有），别的原样（MANAGE 的别名也用它） */
     fun quoted(s: String): String {
@@ -354,7 +390,10 @@ sealed class LaunchResult {
     /** 命中启动前高危风控冲突（非烧毁出口硬阻断）：需要先在手机上确认选项，再带上对应的 grant 重发一次 LAUNCH */
     data class RiskConfirm(val prompt: LaunchRiskPrompt) : LaunchResult()
 
-    /** 启动器说不起：原因码（denied、changed、need_account、risk_blocked……，App 的说法照它说）、那台电脑写的原因（清理过，可能是空的） */
+    /**
+     * 启动器说不起：原因码（denied、changed、need_account、risk_blocked……，续接会话的另有 no_record、running，App 的说法照它说）、那台电脑写的
+     * 原因（清理过，可能是空的）
+     */
     data class Refused(val code: String, val text: String) : LaunchResult()
 
     /**

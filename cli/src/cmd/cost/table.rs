@@ -13,6 +13,7 @@ use super::sessions::{sessions_view, SessOrder, SESS_PUBLISH};
 use super::{cache_hit, cost_kick, cost_on};
 use crate::cmd::arity;
 use crate::cmd::gui::gui_snapshot;
+use crate::cmd::past::Desk;
 use crate::cmd::review::{logs, Links};
 use crate::cmd::settings::home_tilde;
 use crate::cmd::usage::{ago, cols_of};
@@ -118,7 +119,8 @@ pub fn cmd_cost_sessions(args: &[String]) -> R<()> {
     let Some(order) = SessOrder::parse(&args[3]) else { return die(format!("不认识的排序: {}（time 或 usd）", args[3])) };
     let snap = gui_snapshot(false)?;
     let now = time();
-    let rows = sessions_view(&[t().name], SESS_PUBLISH, now, order, &Links::new(&logs()));
+    let logged = logs();
+    let rows = sessions_view(&[t().name], SESS_PUBLISH, now, order, &Links::new(&logged), &Desk::now(&logged)?);
     sessions_show(&snap, &rows, now, &args[0], &args[1], &args[2], order, &args[4..])?;
     cost_kick();
     Ok(())

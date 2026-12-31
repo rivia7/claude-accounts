@@ -1,8 +1,8 @@
 // 「会话与评审」页的「评审导图」（iPhone 的 Views/ReviewMap.swift，照 Mac App 的 ReviewMapContent；各台电脑放上来的 reviews，:kit 的 Review.kt）：提示卡片
 // 下面是「并行评审怎么用」，再下面是各台电脑现在请谁评审、用什么模型（三种工具的会话各一句；让这台手机远程管理的能就地换），下面一个会话一棵（Claude Code、
 // Codex、Antigravity 的会话都有）：会话在上面，请过的评审缩进在下面、用线连着（手机窄，Mac 上是左右两栏）。圆点是最后几次的结果；手机上没有鼠标指着看，
-// 点评审的卡片展开，写着各是什么时候、有几条。并行评审的菜单（ReviewerMenu）也在这里：「⋯」里的「并行评审」（ManageViews.kt 的 MachineMenu）和导图
-// 顶上的「更换」用同一份
+// 点评审的卡片展开，写着各是什么时候、有几条。那台电脑让这台手机续接的，会话的卡片上有「续接」（CostSessions.kt 的 ResumeMenu）。并行评审的菜单
+// （ReviewerMenu）也在这里：「⋯」里的「并行评审」（ManageViews.kt 的 MachineMenu）和导图顶上的「更换」用同一份
 package com.cca.remote.ui
 
 import androidx.compose.animation.animateContentSize
@@ -68,6 +68,7 @@ import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
 import com.cca.remote.model.Guide
 import com.cca.remote.model.Pages
+import com.cca.remote.model.PastSession
 import com.cca.remote.model.ReviewedItem
 import com.cca.remote.model.Tip
 import com.cca.remote.model.reviewerOn
@@ -150,7 +151,7 @@ fun LazyListScope.reviewMapItems(
     }
     pageItem("review-legend", top = 22.dp) { ReviewLegend() }
     for (x in if (all) found.items else found.items.take(ReviewMap.initial)) {
-        pageItem("review " + x.id, top = 12.dp) { ReviewTree(x, if (machines) x.peer.name else null, now, open, toggle) }
+        pageItem("review " + x.id, top = 12.dp) { ReviewTree(model, state, x, if (machines) x.peer.name else null, now, open, toggle) }
     }
     if (found.items.size > ReviewMap.initial) {
         pageItem("reviews-all", top = 12.dp) {
@@ -483,14 +484,22 @@ private fun Modifier.branch(last: Boolean, color: Color, trunk: Color): Modifier
 
 /** 一个会话和请过的评审（Mac App 的 ReviewTree）：会话的卡片下面，一个评审一行，从会话往下分出来的线是那个评审账号的颜色 */
 @Composable
-private fun ReviewTree(item: ReviewedItem, machine: String?, now: Double, open: List<String>, toggle: (String) -> Unit) {
+private fun ReviewTree(
+    model: AppModel,
+    state: AppState,
+    item: ReviewedItem,
+    machine: String?,
+    now: Double,
+    open: List<String>,
+    toggle: (String) -> Unit,
+) {
     val r = item.review
     val accounts = item.host.accounts
     val latest = ReviewMap.latest(r)
     // iOS 的 systemGray3
     val trunk = if (palette.dark) hexColor(0x48484A) else hexColor(0xC7C7CC)
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.tile).padding(12.dp)) {
-        ReviewSessionCard(item, machine, now)
+        ReviewSessionCard(model, state, item, machine, now)
         r.by.forEachIndexed { i, t ->
             val id = ReviewMap.talkID(item, i)
             val by = ReviewMap.account(accounts, t.tool, t.account)
@@ -514,27 +523,43 @@ private fun Modifier.reviewCard(): Modifier {
 private fun ReviewAvatar(account: AccountStatus?) =
     if (account != null) AccountAvatar(account, Branch.avatar, dot = false) else QuestionAvatar(size = Branch.avatar)
 
+/** 被评审的会话：谁的、在做什么、最后一次评审的时候；能续接的右边是「续接」（一个菜单：用原来的账号、换一个、带并行评审） */
 @Composable
-private fun ReviewSessionCard(item: ReviewedItem, machine: String?, now: Double) {
+private fun ReviewSessionCard(model: AppModel, state: AppState, item: ReviewedItem, machine: String?, now: Double) {
     val p = palette
     val r = item.review
     val title = r.topic ?: Texts.sessionUntitled
     val line = ReviewMap.sessionLine(item, machine)
     val time = "最后评审 " + Texts.costSessionTime(r.atEpoch, now)
     Row(
-        Modifier.reviewCard()
-            .clearAndSetSemantics { contentDescription = Texts.reviewerFor(r.tool) + "：" + listOf(title, line, time).joinToString("，") }
-            .padding(horizontal = Branch.inset, vertical = Branch.top),
+        Modifier.reviewCard().padding(horizontal = Branch.inset, vertical = Branch.top),
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        ReviewAvatar(ReviewMap.account(item.host.accounts, r.tool, r.account))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                title, style = Type.callout, fontWeight = FontWeight.Medium, color = if (r.topic == null) p.secondary else p.primary,
-                maxLines = 2, overflow = TextOverflow.Ellipsis,
+        Row(
+            Modifier.weight(1f)
+                .clearAndSetSemantics { contentDescription = Texts.reviewerFor(r.tool) + "：" + listOf(title, line, time).joinToString("，") },
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ReviewAvatar(ReviewMap.account(item.host.accounts, r.tool, r.account))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    title, style = Type.callout, fontWeight = FontWeight.Medium, color = if (r.topic == null) p.secondary else p.primary,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                Text(line, style = Type.caption, color = p.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(time, style = Type.caption.copy(fontFeatureSettings = Type.digits), color = p.secondary, maxLines = 1)
+            }
+        }
+        r.resume?.let { again ->
+            val past = PastSession(item.peer, r.tool, again, r.topic, r.dir)
+            val mine = state.resumeAccount(past)
+            ResumeMenu(
+                model, state, past, mine,
+                busy = state.resuming[item.peer.pid] == again.id,
+                blocked = if (state.resumeReady(past)) null else SessionResume.note(state, past, mine) ?: Texts.resuming,
+                hint = "续接「" + title + "」",
             )
-            Text(line, style = Type.caption, color = p.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(time, style = Type.caption.copy(fontFeatureSettings = Type.digits), color = p.secondary, maxLines = 1)
         }
     }
 }

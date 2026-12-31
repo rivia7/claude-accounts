@@ -216,8 +216,8 @@ public struct HostReviewTalk: Sendable, Equatable {
     }
 }
 
-/// 那台电脑上评审过的一个会话（宿主的 reviews_doc 给的一项：`[账号编号, 名字, 内容简介, 目录, 最后评审的时间, [评审…], 工具]`，取自
-/// `_gui state` 的 reviews，PROTOCOL 2.2；工具只有 Codex、Antigravity 的会话写，新版的 cca 才写）：「评审导图」里的一棵。不带会话的编号（同 HostSession）
+/// 那台电脑上评审过的一个会话（宿主的 reviews_doc 给的一项：`[账号编号, 名字, 内容简介, 目录, 最后评审的时间, [评审…], 工具, 续接]`，取自
+/// `_gui state` 的 reviews，PROTOCOL 2.2；工具只有 Codex、Antigravity 的会话写，新版的 cca 才写）：「评审导图」里的一棵。会话的 id 不放上来（同 HostSession）
 public struct HostReview: Sendable, Equatable, Identifiable {
     /// 被评审的会话是哪种工具的：claude、codex、agy（宿主给的第 7 样；没写的是 claude：旧版的宿主只评 Claude Code 的会话）
     public let tool: String
@@ -232,6 +232,8 @@ public struct HostReview: Sendable, Equatable, Identifiable {
     public let atEpoch: Double
     /// 请过的评审，先请的在前；太多时只有最后的几个
     public let by: [HostReviewTalk]
+    /// 怎么续接这个会话（同 HostSession.resume）
+    public let resume: HostResume?
     /// 在那台电脑给的列表里第几个（最后评审的在前）
     public let index: Int
 
@@ -242,7 +244,7 @@ public struct HostReview: Sendable, Equatable, Identifiable {
     static let talksMax = 12
 
     public init(account: String?, name: String? = nil, topic: String?, dir: String?, atEpoch: Double, by: [HostReviewTalk], index: Int,
-                tool: String = "claude") {
+                tool: String = "claude", resume: HostResume? = nil) {
         self.tool = tool
         self.account = account
         self.name = name
@@ -250,6 +252,7 @@ public struct HostReview: Sendable, Equatable, Identifiable {
         self.dir = dir
         self.atEpoch = atEpoch
         self.by = by
+        self.resume = resume
         self.index = index
     }
 
@@ -261,7 +264,7 @@ public struct HostReview: Sendable, Equatable, Identifiable {
         let tool = l.count > 6 ? Texts0.nonEmpty(clean(l[6], 16)) : nil
         self.init(account: (l[0] as? String).flatMap { lowerHex($0, 16) ? $0 : nil }, name: Texts0.nonEmpty(clean(l[1], 64)),
                   topic: Texts0.nonEmpty(clean(l[2], HostSession.topicMax)), dir: Texts0.nonEmpty(clean(l[3], 256)), atEpoch: at, by: by, index: index,
-                  tool: tool ?? "claude")
+                  tool: tool ?? "claude", resume: l.count > 7 ? HostResume(json: l[7]) : nil)
     }
 
     /// 宿主给的那一串；不是数组的是空的

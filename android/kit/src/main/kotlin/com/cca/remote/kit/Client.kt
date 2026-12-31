@@ -779,6 +779,26 @@ class RemoteClient(
     }
 
     /**
+     * 请那台机器上的启动器接着以前的一个会话再起一次（LauncherInfo.canResume；同 launch，说的是会话）：session 是它的编号（HostResume.id），文件夹、
+     * 参数是那台机器照记录定的；account：换成哪个账号（AccountStatus.id；null：用它原来的）
+     */
+    fun resume(
+        peer: Peer,
+        launcher: String,
+        session: String,
+        cols: Int,
+        rows: Int,
+        account: String? = null,
+        review: Boolean = false,
+        grant: String? = null,
+    ): LaunchResult {
+        val ask = LaunchAsk.resumeFrame(session, cols, rows, account, review, grant) ?: return LaunchResult.Failed(RemoteFailure("bad_ask"))
+        return awaitLaunch { events ->
+            link(peer, launcher, cols, rows, readOnly = false, queue = SerialQueue("cca.remote.launch"), events = events, first = ask)
+        }
+    }
+
+    /**
      * 请那台机器做一样（远程管理，Manage.kt）：进它的启动器（launcher：启动器的编号；票据、开场白、握手都和接入会话一样），
      * 头一帧说做哪一样（MANAGE），等它回话（MANAGED），从要票据算起最多 30 秒（那台机器等命令最多 15 秒，再久先回 pending；
      * 代理中转的测速、测延迟是 90 秒：ManageWait）

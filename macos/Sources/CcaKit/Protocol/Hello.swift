@@ -51,6 +51,9 @@ struct HelloDoc: CcaDocument, Equatable {
     /// `cca remote allow <配对的 id> manage on|off`，`remote list --json` 的 `peers[].manage`，PROTOCOL 9.2）。旧版 cca 没有这个字段：
     /// App 不给「允许远程管理」
     var remoteManage: Int?
+    /// 能续接以前的会话（`cca resume <会话的 id> [@账号] [--review]`，`cost_sessions[]`、`reviews[]` 的 `resume`，手机上续接的开关 `peers[].resume`，
+    /// PROTOCOL 2.1、6、9.2）。旧版 cca 没有这个字段：App 不给「续接」和「允许续接会话」（旧版会把 `resume` 当成启动账号的参数）
+    var resume: Int?
     /// 全屏显示的终端能叫会话照它排（3.9.3 起：`cca remote attach` 认 App 写进终端的 `ESC _ cca;fill=1 ESC \`，PROTOCOL 9.3）。
     /// 旧版 cca 没有这个字段：App 不写（旧的接入端会把这一句当成按键送给会话），全屏时会话照旧取各处都画得下的大小
     var remoteFill: Int?
@@ -114,7 +117,7 @@ struct HelloDoc: CcaDocument, Equatable {
     var gui: HelloGUI?
 
     enum CodingKeys: String, CodingKey {
-        case version, kind, api, prompt, reorder, forms, dock, cost, mail, remote, team
+        case version, kind, api, prompt, reorder, forms, dock, cost, mail, remote, team, resume
         case installCLI = "install_cli"
         case costLine = "cost_line"
         case mailCode = "mail_code"
@@ -168,6 +171,7 @@ struct HelloDoc: CcaDocument, Equatable {
         remoteLaunch = c.int(.remoteLaunch)
         remoteLaunchMachines = c.int(.remoteLaunchMachines)
         remoteManage = c.int(.remoteManage)
+        resume = c.int(.resume)
         remoteFill = c.int(.remoteFill)
         remoteRename = c.int(.remoteRename)
         remoteImage = c.int(.remoteImage)
