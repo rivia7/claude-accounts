@@ -61,6 +61,7 @@
 | 经 Swipt 在远程 iOS 设备上登录（`cca [codex\|agy] ios`、`login --ios`，Apple 邮箱用 Safari、其余用 Chrome，自动回传授权码并锁屏；登录时看得到手机的实时画面；脚本没走完时可以请一个 Gemini 账号看着屏幕接着做；哪台手机、怎么连可以由 Team 写好，`cca team ios`、`cca ios import`，按邮箱、三种账号共用：ios-login.md） | ✓（回调网址 / `code#state` 转交本机回调） | ✓（同左，经 app-server 的本机回调，支持 Team 登录密码） | ✓（从手机 Chrome 取回授权码写给 `agy` 的 stdin，支持 Team 登录密码） |
 | 远程会话（会话宿主、接入、手机） | ✓ | ✓ | ✓ |
 | 普通屏幕（不进全屏，输出留在终端的回滚里、手机上拖着看不卡：远程启动的总是，终端里启动的照 `cca remote inline`，4.0.2 起：remote.md「普通屏幕」） | ✓（`--settings` 里 `"tui": "default"`） | ✓（`--no-alt-screen`：帮助里有它的版本；旧的照旧全屏） | ✓（本来就不进；共享的设置里 `altScreenMode` 是 `always` 时改回 `default`） |
+| 屏幕上自己滚的一块，在手机、Mac App 的远程会话里直接拖着翻（2026-12-31：ios.md「滚动」的「屏幕上自己滚的一块」） | ✓（/btw 的面板、评审的窗口） | ✓（翻着看的几屏：Ctrl+T 的记录、/diff、要你同意的改动。它的 /btw、/side 本来就写进终端的回滚里，照旧拖着看） | ✓（/btw，按 Tab 展开了的） |
 | 做完了 / 在等你推给接着它的地方 | ✓（cca 带的钩子） | ✓（notify；在等你只在宿主里） | ✓（状态栏的命令） |
 | 远程会话的内容简介（会话的标题，会话列表里写在名字下面、终端上面那一行写在文件夹后面：remote.md「会话的内容简介」） | ✓（终端标题） | ✓（notify：生成的标题、会话库里的名字） | ✓（状态栏命令：`conversation_title`，没有时查 `annotations` 和摘要库） |
 | 这台 Mac 上弹通知（`popup`） | ✓（cca 带的钩子；用户自己的钩子已经会弹的那一种不弹） | ✓ | ✓ |

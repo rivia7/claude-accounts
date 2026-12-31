@@ -236,6 +236,10 @@ cca 启动的 Claude Code 会话（2026-12-28 起：启动时打开了并行评�
   8. 每一轮的对话会发给评审的那一家，用那个账号的额度；中途看的也用
 - **评审的时候**：输入框上面淡淡的一行「评审中（ChatGPT · 工作）：cargo test …」（中途的写「中途评审中」，看打算怎么做的写「评审方案中」），冒号后面是它正在跑的命令、正在查的网页。没有要说的弹一句「没发现问题」（前面说的还没定、交了还没复核的是「没发现新的问题」）；没评成的钉在输入框下面（「评审没成」「中途评审没成」「评审方案没成」，`$.ui.status`，引擎在前面加 `⚠` 和 mod 的名字）。
 - **`/reviewer [要问的]`**：开一个窗口接着问评审，维护者要的是「在 /btw 窗口中继续 review session 的对话」。自带的 `/btw` 那个面板 mod 写不进去（API 里没有），这是自己的一个：宽的终端在右边，窄的在输入框上面，Esc 关上。里面是这个会话里它每次的意见、你问的、它答的（最多 80 行），答的时候一边写一边出来，在跑什么也写着。
+  - 只有对话那一截滚（`overflowY`），上面那一行、下面问它的那一格留在原处；对话长了，窗口里写着「↑ 45 more · ↓ 19 more」。↑ ↓ 翻一行（引擎自己只管 PageUp、PageDown 和滚轮，焦点在问它的那一格时 ↑ ↓ 没有用），PageUp、PageDown 翻一屏。
+    在手机、Mac App 的远程会话里直接拖着翻：App 照边框、开头的「↑↓ 翻看」（`ScreenPanel.ours`）、写着还有几行的那一行认出它，发的是带修饰的 ↑ ↓ F7 F8，一下翻几行写在修饰里（⇧ 1、⌥ 2、⌃ 4，F7 F8 另加 7），
+    mod 的 `ui.key` 先记下要多翻几行，紧接着的 `ui.scroll` 照着多翻（2026-12-31；为什么这样、别的做法为什么不行见 ios.md「滚动」的「屏幕上自己滚的一块」）。Claude Code 2.1.337 以前窗口里不能分哪一截滚：照旧的样子画
+    （没有「↑↓ 翻看」，整个窗口一起滚，App 也不当它是能拖的）。
   - 问的就是评审的那个对话：它看过的、跑过的都在。还没评过的先给它看会话的记录。正在评审时问的，评完再答。
   - 问的、答的不进 Claude 的对话：命令是 `immediate` 的，会话记录里不留，下一次请求里也没有（2026-12-21 对着假接口看过）。Claude 正在干活时也能开。
   - 窗口关着时答完了弹一句。`/clear`、换到别的对话以后从头来（副本下次要用时重新和项目对齐）。换了评审的工具以后头一次问它，告诉它在哪干活的那一句照新的写（agy 的要先 cd 过去；2026-12-21 以前用的是上一个的）。会话开着的时候不选由谁评审了的，说先去选一个账号。
@@ -331,6 +335,12 @@ Claude Code 的会话（Codex、agy 的会话见「Codex、agy 的会话」，�
   - 黑盒：`tests/review.rs` 的 `looks_while_the_turn_goes_on`、`looks_at_the_plan_and_comes_back_later`、`codex_turns_looked_at_midway`、`agy_turns_looked_at_midway`（`CCA_REVIEW_PACE=900`：一刻钟变成一秒），`tests/remote_host.rs` 的 `review_buttons`（评审有意见时宿主推给手机的那一条，一次评审一条）
   - 真的程序，离线（临时的 HOME，对着本机假的 API，等的时间改短）：Claude Code 2.1.358 的会话（真的 mod）请 Codex 评审、Codex 0.180.0 的会话请 Claude Code 评审、Antigravity 1.6.4 的会话（全局的插件，外面套着会话宿主）请 Codex 评审，各走了一遍：先评打算怎么做、说还早的不出声、中途的意见一轮还没做完就显示出来，按按钮、`cca remote review … pass`、写 `+评审` 交的都进了同一轮的下一次请求，整轮做完以后的那一次看得到前面交过的。开着评审、`/next` 一直挂着的 Claude Code 照样马上退得出去
   - 「多久才有评审看到」「评审多几次」是拿这台电脑上真的记录算的，没有真的请评审看过
+- **窗口里翻着看**（2026-12-31，离线：临时的 HOME、假的 Messages API、假的接收进程交八十多行的对话，伪终端里真的 Claude Code 2.1.358，打字、看画面）：
+  - 普通屏幕 60×40、44×24，全屏 60×40：带修饰的 1～14 行两个方向各自正好翻那么多行，不带修饰的 ↑ ↓ 翻一行，PageUp、PageDown 一屏，到头停住；问它的那一格里写着字时一样，字不动。对话一边长一边翻：在最下面的跟着往下走，翻上去了的不动
+  - 窗口关着、Claude Code 问授权（窗口换成了那几个选项）、Claude 正在回话时：这些键落到输入框、选项上什么都不做，写了一半的话、选中的「1. Yes」都不变。带修饰的 PageDown 在那儿会把选中的挪到「4. No」，所以没用它
+  - 一次写过去两下以上，mod 一下都收不到（引擎的说明里也这么写）：App 一次只发一下
+  - 2.1.356、2.1.357 一样；2.1.333 没有 `overflowY`：画的是旧的样子，不报错。`claude plugin validate` 这四版都过（mod 里写了它不认识的事件就不过。
+    `ui.key` 是 2.1.333 起有的，mod 原来就要这一版：`$.http.fetch` 的 `timeoutMs`；再新的事件不能用）
 - Linux：`tests/linux.sh` 也跑 suite 的 `review`（只要 sh，`--docker` 的各个发行版里都跑）。
 - 三种工具互相评审（2026-12-21）在真的程序上：离线的实验（假的 API）里核对过 Codex 0.179.0 的 `UserPromptSubmit`、`Stop` 收到的字段（`transcript_path`、`prompt`、`model`）和 `systemMessage`、`additionalContext` 的样子，agy 1.6.1 的全局插件（不问就加载，钩子带着 agy 的环境，`systemMessage` 进模型、`errorMessage` 显示成「⚠ …」不进模型），Claude Code 2.1.353 当评审：mod 经领话的 socket 领到话、说完了交回，命令写得了副本、写不了外面，不联网，读不了登录凭证（没经 cca 起，没看出 cca 记的信任不管用：下一条）。还没试过的：Codex、agy 的会话经 cca 一路起来的（只在 suite 里用假的程序测过），真账号，远程会话里的按钮在真机上（parity.md「还没补的」），Linux 上 Claude Code 当评审（它的沙箱要 bubblewrap、socat：起不来的机器上命令不进沙箱，`autoAllowBashIfSandboxed` 不管用，cca 也不加 `Bash` 的许可，照设置 `dontAsk` 下 Bash 应该一律不许，读、改副本照旧；是推断，没在 Linux 上试过）
 - **Claude Code 当评审，从头到尾**（2026-12-22，真的 Claude Code 2.1.355，一个第三方 API 账号指着本机的假 Messages API，临时的 HOME 和 `CCA_HOME`，网断开）：`reviewer claude` → `review-open` → 照 `tests/review.rs` 的 `Launcher` 那样起的钩子 → `review-serve` → 真的 bash `cca @账号 -- …` → 真的 Claude Code。不问信不信任，接连两轮都评成（同一个对话）；它跑的命令写得了副本、`$TMPDIR`，`git status`、`git log` 能用，副本的 `.git`、副本外面写不了，`~/.claude.json` 读不了；项目自己带的 `.claude/settings.json`（六种钩子、状态栏）、`.mcp.json` 一个都没跑；会话结束以后两份 `.claude.json` 里都没有副本那一条。换回修以前的辅助程序，头一轮就停在「Trust this folder?」上

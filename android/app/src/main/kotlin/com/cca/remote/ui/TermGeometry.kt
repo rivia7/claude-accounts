@@ -52,6 +52,14 @@ class TermGeometry(val viewW: Float, val viewH: Float, val contentW: Float, val 
         return if (c in 0 until cols && r in 0 until rows) c to r else null
     }
 
+    /** 离屏幕上的这一点最近的是第几列、第几行：拖到终端外面的滚轮也报在终端里 */
+    fun nearest(f: TermFrame, x: Float, y: Float, cols: Int, rows: Int): Pair<Int, Int>? {
+        if (cols <= 0 || rows <= 0 || contentW <= 0f || contentH <= 0f) return null
+        val c = floor((x - f.tx) / (contentW * f.zoom / cols)).toInt()
+        val r = floor((y - f.ty) / (contentH * f.zoom / rows)).toInt()
+        return c.coerceIn(0, cols - 1) to r.coerceIn(0, rows - 1)
+    }
+
     private fun axis(t: Float, view: Float, content: Float): Float = if (content <= view) 0f else t.coerceIn(view - content, 0f)
 
     companion object {

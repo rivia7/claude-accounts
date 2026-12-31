@@ -214,13 +214,14 @@ mac_main() {
 		say "截图在 android/build/shots/：$(cd "$ROOT/android/build/shots" && ls | tr '\n' ' ')"
 		;;
 	e2e)
-		# 端到端的测试还要读这几个（tests/android_kit.rs 的 same_logo、same_sounds、same_xterm、released）；交叉编好的程序放在 e2e-bin/（容器里是 /work/e2e-bin）
+		# 端到端的测试还要读这几个（tests/android_kit.rs 的 same_logo、same_sounds、same_panel、same_xterm、released）；交叉编好的程序放在 e2e-bin/（容器里是 /work/e2e-bin）
 		local stage rc=0
 		stage=$(mktemp -d "${TMPDIR:-/tmp}/cca-android-e2e.XXXXXX")
 		trap "rm -rf '$stage'" EXIT # 函数返回以后 stage 就没了：设的时候展开
 		musl "$stage/e2e-bin"
 		sources server/web/logo.svg server/web/xterm.js server/web/xterm.css server/web/xterm-LICENSE.txt macos/tools/make-icon/main.swift \
-			ios/Sounds/done.caf ios/Sounds/ask.caf docs/dev/android.md README.md README.en.md release.sh -C "$stage" e2e-bin |
+			ios/Sounds/done.caf ios/Sounds/ask.caf ios/CcaRemoteKit/Sources/CcaRemoteKit/Scroll.swift cli/src/cmd/review/plugin/hooks/register.tsx \
+			tests/tool/fake_client.rs docs/dev/android.md README.md README.en.md release.sh -C "$stage" e2e-bin |
 			box e2e >"$stage/back.tar" || rc=$?
 		# 结果在同一次连接里传回来，没过的也传（日志、截图要看）：另连一次去拿的话，等在后面的别的检出的 e2e 一开始就把它清掉了。
 		# 什么都没交回来（没连上、没等到锁）也清掉本机的：留着的不是上一次的

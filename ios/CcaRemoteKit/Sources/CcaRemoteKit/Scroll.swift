@@ -3,16 +3,229 @@ import Foundation
 // 手指拖动终端、会话里的程序自己翻页时（Claude Code 的全屏界面收滚轮，less、man 收方向键）怎么做得像手机上的列表一样跟手。
 // 手机这头只能发滚轮、方向键，翻了几行要等那头重画、画面传回来才知道（隔着网络，几十到几百毫秒）。iOS App 的
 // SizedTerminalView 照这里算，这几样不碰界面（ios/Tests/KitTests 测）：
+// - ScreenPanel：手指按着的是不是屏幕上自己滚的一块（普通屏幕上的 /btw、评审的窗口、Codex 翻着看的几屏，全屏界面里只占一块的窗口），
+//   拿什么滚它（方向键、滚轮）
 // - ScreenShift：两帧之间是不是有一块连着的行整块挪了几行（翻页），挪的是屏幕上的哪几行（顶上、底下不动的不算）
 // - WheelPacer：什么时候发几格。Claude Code 隔得近的滚轮会加速，所以每 50 毫秒最多发一次、一次最多 3 格；
 //   照手指的速度和来回提前多要（画面传回来时手指已经又走了一个多来回）；松手停在手指停下的那一行，多要了的退回来
 //   （一个来回里能发几次就发几次）；传回来的少了（被吞了一格）马上再要，晚到的照那头自己挪的算；那头没照着翻（到顶、到底了）
-//   就当它停在那儿
+//   就当它停在那儿。一下方向键翻几行的（Claude Code 的 /btw 是 3 行）照传回来的学着算
 // - ScrollTape：传回来的几帧拼成的一条（按行号记着每一截是哪几行），App 照它摆图
 // - ScrollFollow：盖在会挪的那几行上的那一层每一帧摆在哪：一直跟着手指走，还有几行在路上时先走过去（没到的几行露出终端的底色，
 //   到了补上）；拼出来的那一条到头了、那头翻不动了就像列表拉过头那样只再走一小段，用弹簧收回来；松手以后停在整行上
 // - FramePacer：盖着的那一层每秒走几帧：屏幕最高，主线程跟不上时降到稳定的 60；DragStats：上一次拖动的几个数（「显示拖动统计」）
 // 为什么这样做、Claude Code 实测的数见 docs/dev/ios.md「滚动」
+
+/// 屏幕上自己滚的一块，手指按在它上面拖的是它，按在别处的照旧。两种：
+/// - 普通屏幕（会话的输出都在终端的回滚里，拖着动的是回滚，不开鼠标上报）上的面板：Claude Code 的 /btw、有边框的窗口（评审的窗口），
+///   Antigravity 的 /btw，Codex 翻着看的几屏（记录、/diff）。要替手指发它认的键它才滚
+/// - Claude Code 全屏界面里只占一块的：滚轮照样按手指的位置发，只是先说好在挪的是哪一块——不到屏幕四成的、停靠在一边的，
+///   照整个屏幕看认不出挪了几行（ScreenWatch）
+/// 照屏幕上的字认，宁可认不出来（照旧拖回滚）也不认错：方向键会发到输入框里，翻出以前说过的话
+public struct ScreenPanel: Equatable, Sendable {
+    /// 拿什么滚它
+    public enum Means: Equatable, Sendable {
+        /// 方向键（Codex、Antigravity 只认不带修饰的），一下翻几行各是各的
+        case keys
+        /// 带 ⇧ 的方向键：Claude Code 的 /btw 照样翻。那一块刚好关了、落到输入框里的，不带修饰的会把写了一半的话换成上一句，带着的
+        /// 什么都不做
+        case shifted
+        /// 一下翻几行写在修饰里的键（stride），一次只一下：评审的窗口，cca 的 mod 照它翻
+        case strides
+        /// 滚轮，程序开着鼠标上报（全屏界面）：照程序要的写法
+        case mouse
+    }
+
+    /// 从屏幕第 0 行起连着往下 rows 行的一条竖线，在第 col 列：停靠在右边的窗口和左边那一半的界线
+    public struct Bar: Equatable, Sendable {
+        public let col: Int
+        public let rows: Int
+
+        public init(col: Int, rows: Int) {
+            self.col = col
+            self.rows = rows
+        }
+
+        /// 找那条竖线（没有是 nil）：最右边的那一条（窗口的第 0 行只有 ✕，左边的回答里也许有顶到第 0 行的表格）。cell：第几行第几列的那个字
+        public static func find(rows: Int, cols: Int, cell: (_ row: Int, _ col: Int) -> Character?) -> Bar? {
+            guard rows >= least, cols > 2 else { return nil }
+            for c in (1..<(cols - 1)).reversed() where cell(0, c) == "│" {
+                var n = 1
+                while n < rows, cell(n, c) == "│" { n += 1 }
+                if n >= least { return Bar(col: c, rows: n) }
+            }
+            return nil
+        }
+
+        /// 不到这么多行的不算
+        static let least = 8
+    }
+
+    public let means: Means
+    /// 会挪的都在这几行里（屏幕上的行；不挪的标题、提示不一定都去掉了，挪的到底是哪几行还是 ScreenWatch 认）
+    public let rows: Range<Int>
+    /// 只占一边的（停靠着的窗口、它左边的那一半）从哪一列到哪一列
+    public let cols: Range<Int>?
+    /// 它自己写着上面还有几行没露出来（评审的窗口「↑ 45 more」，Antigravity 的 /btw「(52-80 of 80)」）：两帧一减就是挪了几行，
+    /// 窗口再小、一下挪得再多也认得出（ScreenWatch.see）
+    public let above: Int?
+
+    public init(means: Means, rows: Range<Int>, cols: Range<Int>? = nil, above: Int? = nil) {
+        self.means = means
+        self.rows = rows
+        self.cols = cols
+        self.above = above
+    }
+
+    /// 还是那一块（翻到哪了不算）
+    public func same(as o: ScreenPanel?) -> Bool {
+        o.map { $0.means == means && $0.rows == rows && $0.cols == cols } ?? false
+    }
+
+    /// 停靠着的窗口才要找竖线：Claude Code 的全屏界面，第 0 行最右边是它的 ✕
+    public static func wantsBar(tool: String, mouse: Bool, first: String) -> Bool {
+        tool == "claude" && mouse && first.hasSuffix("✕")
+    }
+
+    /// 手指按在第 row 行、第 col 列时拖的是哪一块（nil：不是哪一块，照旧）。rows：屏幕上每一行的字（行尾的空白去掉，停在最新那一屏），
+    /// cols：几列，mouse：程序开着鼠标上报，bar：wantsBar 时找到的竖线
+    public static func find(tool: String, rows: [String], cols: Int, mouse: Bool, bar: Bar? = nil, row: Int, col: Int) -> ScreenPanel? {
+        guard rows.indices.contains(row) else { return nil }
+        switch tool {
+        case "claude":
+            if mouse, let bar, wantsBar(tool: tool, mouse: mouse, first: rows[0]), row < bar.rows, bar.col < cols {
+                if col < bar.col { return ScreenPanel(means: .mouse, rows: 0..<bar.rows, cols: 0..<bar.col) }
+                let more = rows[..<bar.rows].map { String($0[($0.lastIndex(of: "│") ?? $0.startIndex)...]) }.last(where: isMore)
+                return ScreenPanel(means: .mouse, rows: 0..<bar.rows, cols: (bar.col + 1)..<cols, above: more.flatMap(above))
+            }
+            return aside(rows, mouse: mouse, row: row) ?? framed(rows, mouse: mouse, row: row)
+        case "codex": return mouse ? nil : pager(rows)
+        case "agy": return mouse ? nil : barred(rows, row: row)
+        default: return nil
+        }
+    }
+
+    /// 三种工具说「能滚」的那句提示，都是这么开头
+    static let hint = "↑/↓ to scroll"
+
+    /// Claude Code 的 /btw：提示是屏幕上最后有字的一行（窄的折成两三行），下面没有输入框、状态栏；上面有「/btw 问的话」那一行。
+    /// 会话的回答里写着这句提示的，下面总还有输入框。全屏界面里它上面有一条 ▔▔▔，线上面的是对话
+    private static func aside(_ rows: [String], mouse: Bool, row: Int) -> ScreenPanel? {
+        guard let last = rows.lastIndex(where: { !$0.isEmpty }),
+              let at = (max(0, last - 2)...last).first(where: { bare(rows[$0]).hasPrefix(hint) }),
+              rows[at...last].map(bare).joined(separator: " ").contains("esc to ") else { return nil }
+        let title = rows[..<at].lastIndex { bare($0).hasPrefix("/btw") }
+        if mouse {
+            guard let title, title > 0, !rows[title - 1].isEmpty, rows[title - 1].allSatisfy({ $0 == "▔" }) else { return nil }
+            return ScreenPanel(means: .mouse, rows: row >= title - 1 ? (title + 1)..<at : 0..<(title - 1))
+        }
+        guard row >= title ?? 0 else { return nil }
+        return ScreenPanel(means: .shifted, rows: (title.map { $0 + 1 } ?? 0)..<at)
+    }
+
+    /// 评审的窗口头一行这么开头（cca 的 mod 写的，register.tsx 的 pane）：strides 只有它收，别的 mod 的窗口、旧版 cca 开的都不收
+    static let ours = "↑↓ 翻看"
+
+    /// Claude Code 里有边框的窗口（mod 的，评审的窗口就是）：头一行 ╭──✕─╮，中间每一行 │ 开头 │ 结尾，最后一行 ╰──╯。装不下、能滚的
+    /// 里面有一行写着「↑ 45 more · ↓ 19 more」：没有的、不是评审的在普通屏幕上照旧拖回滚
+    private static func framed(_ rows: [String], mouse: Bool, row: Int) -> ScreenPanel? {
+        guard let top = rows.lastIndex(where: { $0.hasPrefix("╭") && $0.hasSuffix("╮") && $0.contains("✕") }),
+              let bottom = rows[(top + 1)...].firstIndex(where: { !($0.hasPrefix("│") && $0.hasSuffix("│")) }),
+              rows[bottom].hasPrefix("╰"), rows[bottom].hasSuffix("╯") else { return nil }
+        let more = rows[(top + 1)..<bottom].lastIndex(where: isMore), up = more.flatMap { above(rows[$0]) }
+        if mouse {
+            if row > bottom { return nil }
+            return row < top ? ScreenPanel(means: .mouse, rows: 0..<top) : ScreenPanel(means: .mouse, rows: (top + 1)..<(more ?? bottom), above: up)
+        }
+        guard let more, row >= top, row <= bottom, bare(rows[top + 1].filter { $0 != "│" }).hasPrefix(ours) else { return nil }
+        return ScreenPanel(means: .strides, rows: (top + 1)..<more, above: up)
+    }
+
+    /// 「│ ↑ 45 more · ↓ 19 more │」：上面、下面还有几行没露出来
+    static func isMore(_ row: String) -> Bool {
+        let parts = bare(row.filter { $0 != "│" }).components(separatedBy: " · ")
+        return parts.count <= 2 && parts.allSatisfy { p in
+            let w = p.split(separator: " ")
+            return w.count == 3 && (w[0] == "↑" || w[0] == "↓") && w[1].contains(where: \.isNumber) && w[2] == "more"
+        }
+    }
+
+    /// isMore 的那一行里上面还有几行（只写了下面的是 0；数字认不出是 nil）
+    private static func above(_ row: String) -> Int? {
+        let w = row.split(separator: " ")
+        guard let i = w.firstIndex(where: { $0.hasSuffix("↑") }), i + 1 < w.count else { return 0 }
+        return Int(w[i + 1].filter { $0 != "," })
+    }
+
+    /// Codex 翻着看的几屏（记录、/diff、要你同意的改动）：第 0 行是隔开写的大写字母「/ T R A N S C R I P T / / /」
+    private static func pager(_ rows: [String]) -> ScreenPanel? {
+        let marks = rows[0].split(separator: " ")
+        guard rows.count >= 6, marks.count >= 6, marks.first == "/", marks.last == "/", marks.allSatisfy({ $0.count == 1 }),
+              marks.filter({ $0 >= "A" && $0 <= "Z" }).count >= 3 else { return nil }
+        return ScreenPanel(means: .keys, rows: 1..<rows.count)
+    }
+
+    /// Antigravity 的 /btw（展开了的）：左边一条粗线「 ┃ 」，最后一两行是提示「↑/↓ to scroll (1-29 of 80)」，紧接着就是输入框的那条横线
+    private static func barred(_ rows: [String], row: Int) -> ScreenPanel? {
+        func inside(_ r: String) -> Bool { r.hasPrefix(" ┃") }
+        guard let at = rows.lastIndex(where: { inside($0) && bare(String($0.dropFirst(2))).hasPrefix(hint + " (") }) else { return nil }
+        var top = at, end = at
+        while end + 1 < rows.count, inside(rows[end + 1]) { end += 1 }
+        while top > 0, inside(rows[top - 1]) { top -= 1 }
+        guard end - at <= 2, end + 1 < rows.count, rows[end + 1].count >= 10, rows[end + 1].allSatisfy({ $0 == "─" }),
+              row >= top, row <= end else { return nil }
+        // 「(52-80 of 80)」：露出来的头一行是第 52 行
+        let first = rows[at].components(separatedBy: hint + " (").last?.prefix { $0.isNumber }
+        return ScreenPanel(means: .keys, rows: top..<at, above: first.flatMap { Int($0) }.map { $0 - 1 })
+    }
+
+    private static func bare(_ s: String) -> String {
+        s.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// 屏幕上的一行在这里认的样子：没写过的格子（SwiftTerm 给的是 NUL）当空格，行尾的空白去掉
+    public static func plain(_ row: String) -> String {
+        var u = Array(row.utf8)
+        while let c = u.last, c == 0x20 || c == 0 { u.removeLast() }
+        for i in u.indices where u[i] == 0 { u[i] = 0x20 }
+        return String(decoding: u, as: UTF8.self)
+    }
+
+    /// 滚轮报在哪一格：手指拖出了这一块也还报在它里面（Claude Code 按位置认滚的是哪一块）
+    public func inside(row: Int, col: Int) -> (row: Int, col: Int) {
+        let c = cols ?? 0..<Int.max
+        return (min(max(row, rows.lowerBound), rows.upperBound - 1), min(max(col, c.lowerBound), c.upperBound - 1))
+    }
+
+    /// strides 一下最多几行
+    public static let stride = 14
+
+    /// n 下键（往上、往回看是正；strides 是一下翻 n 行）照 means 怎么写。app：程序要 ESC O A 那一种。滚轮不归这里
+    public static func bytes(_ n: Int, _ means: Means, app: Bool) -> [UInt8] {
+        let way = n > 0 ? "A" : "B", count = abs(n)
+        switch means {
+        case .keys: return Array(String(repeating: "\u{1b}\(app ? "O" : "[")\(way)", count: count).utf8)
+        case .shifted: return Array(String(repeating: "\u{1b}[1;2\(way)", count: count).utf8)
+        case .strides:
+            // 修饰（⇧ 1、⌥ 2、⌃ 4）加起来是几行，写的时候再加 1；多于 7 行的换成 F7（往上）、F8，各算 7 行。落到别处的（窗口刚好关了、
+            // 换成了授权的提问）什么都不做
+            guard n != 0 else { return [] }
+            let rows = min(count, stride)
+            return Array((rows > 7 ? "\u{1b}[\(n > 0 ? 18 : 19);\(rows - 6)~" : "\u{1b}[1;\(rows + 1)\(way)").utf8)
+        case .mouse: return []
+        }
+    }
+
+    /// 一次最多几格、没见到的最多几行（WheelPacer 的 burst、cap）：几下攒在一帧里到，挪过去留在这一块里的不到两三行就认不出来了；
+    /// 自己写着翻到哪了的认得出，挪得比这一块还多时拼出来的那一条也断开了（减掉的是标题那一两行）
+    public func burst(_ usual: Int) -> Int {
+        means == .strides ? min(usual, cap) : max(1, min(usual, rows.count / 2))
+    }
+
+    public var cap: Int {
+        max(1, rows.count - (above == nil ? 5 : 2))
+    }
+}
 
 /// 两帧之间一块连着的行整块往下挪了 k 行（k 是负的：往上挪），挪完在屏幕上是第 top..<bottom 行：往下挪的最上面 k 行、
 /// 往上挪的最下面 -k 行是新露出来的。顶上、底下不动的那几行（Claude Code 的输入框、往回翻时顶上那一行提问、
@@ -72,8 +285,15 @@ public struct ScreenShift: Equatable, Sendable {
     }
 }
 
+private extension Range where Bound == Int {
+    func moved(_ by: Int) -> Range<Int> {
+        (lowerBound + by)..<(upperBound + by)
+    }
+}
+
 /// 一帧一帧地看：和认过的上一帧比，是整块挪了（翻页）、没挪（原地改了几行也算），还是认不出来。认不出来的多半是画了一半的一帧
 /// （一帧分几次传过来，SwiftTerm 先画了前一半：上面挪了、下面还没动），不拿它当上一帧，等下一帧；接连几帧都认不出来是整屏换了
+/// （或者一下挪得太多），从这一帧起重新认。拖的是屏幕上的一块（ScreenPanel）时只看那一块的几行，也看着它还在不在（gone）
 public struct ScreenWatch: Sendable {
     public enum Seen: Equatable, Sendable {
         case moved(ScreenShift)
@@ -82,34 +302,115 @@ public struct ScreenWatch: Sendable {
         case lost
     }
 
-    /// 认过的上一帧
+    /// 认过的上一帧（只看一块的是那一块的几行）
     public private(set) var rows: [String]
-    /// 挪动的那一块（屏幕上的行）：认出来过一次才有
-    public private(set) var region: Range<Int>?
+    /// 只看屏幕上的这一块；nil 是整个屏幕
+    public let panel: ScreenPanel?
+    /// 挪动的那一块（rows 里的第几行）：认出来过一次才有
+    private var found: Range<Int>?
+    /// 刚看的这一帧有好几行（stir）变了，可认不出是整块挪了（WheelPacer.stirred）
+    public private(set) var stirred = false
+    /// 那一块从什么时候起不在了（也许只是画了一半）；已经换了地方的是负无穷
+    private var away: Double?
+    /// 上一帧它自己写着上面还有几行（ScreenPanel.above）
+    private var above: Int?
     private var misses = 0
+    /// 这么多行变了才算：转圈的、计时的、状态栏只有一两行
+    static let stir = 4
+    /// 看的几行不到这么多时，对得上的有字的两行就够（ScreenShift.find 的 least）：小窗口里挪一下留不下三行
+    static let small = 12
+    /// 那一块不见了这么久（秒）：关了，或者翻回滚里去了
+    static let patience = 0.2
 
-    public init(rows: [String], region: Range<Int>? = nil) {
-        self.rows = rows
-        self.region = region.flatMap { $0.upperBound <= rows.count && $0.count >= 4 ? $0 : nil }
+    /// rows：屏幕上每一行的字（只占一边的一块：只给它那几列的），region：上一次认出来的挪动的那一块（屏幕上的行）
+    public init(rows: [String], region: Range<Int>? = nil, panel: ScreenPanel? = nil) {
+        let own = Self.own(rows, panel)
+        self.rows = own
+        self.panel = panel
+        above = panel?.above
+        let top = panel?.rows.lowerBound ?? 0
+        found = region.flatMap { $0.lowerBound >= top && $0.upperBound - top <= own.count && $0.count >= 4 ? $0.moved(-top) : nil }
     }
 
-    public mutating func see(_ new: [String]) -> Seen {
+    /// 挪动的那一块（屏幕上的行）
+    public var region: Range<Int>? {
+        found?.moved(panel?.rows.lowerBound ?? 0)
+    }
+
+    /// 刚看的这一帧里那一块不在（画了一半、关了、换了地方）：先别往里发
+    public var missing: Bool {
+        away != nil
+    }
+
+    /// 那一块没了：这一次拖动到此为止（手指还按着的照新的画面重新认）
+    public func gone(now: Double) -> Bool {
+        away.map { now - $0 > Self.patience } ?? false
+    }
+
+    private static func own(_ rows: [String], _ p: ScreenPanel?) -> [String] {
+        p.map { Array(rows[$0.rows.clamped(to: 0..<rows.count)]) } ?? rows
+    }
+
+    /// 画好了一帧：all 是屏幕上每一行的字（同 init），now 是这一帧里照同一个地方认出来的那一块（看整个屏幕的不用给），at 是几点（秒）
+    public mutating func see(_ all: [String], panel now: ScreenPanel? = nil, at t: Double = 0) -> Seen {
+        stirred = false
+        if let panel {
+            guard panel.same(as: now) else {
+                away = now == nil ? away ?? t : -.infinity
+                return .unsure
+            }
+            away = nil
+        }
+        let seen = compare(Self.own(all, panel), above: now?.above)
+        guard case .moved(let s) = seen, let top = panel?.rows.lowerBound, top > 0 else { return seen }
+        return .moved(ScreenShift(k: s.k, top: s.top + top, bottom: s.bottom + top))
+    }
+
+    /// above：这一帧它自己写着上面还有几行（ScreenPanel.above；没写是 nil）
+    private mutating func compare(_ new: [String], above: Int?) -> Seen {
         guard new.count == rows.count else { return .lost }
-        if let s = ScreenShift.find(old: rows, new: new), fits(s.region) {
-            rows = new
-            region = s.region
-            misses = 0
+        // 那头自己写着翻到哪了：挪了几行照它的（和认出来的不一样：画了一半，等下一帧）
+        let told = self.above.flatMap { a in above.map { a - $0 } }
+        if let s = ScreenShift.find(old: rows, new: new, least: new.count < Self.small ? 2 : 3), fits(s.region), told == nil || told == s.k {
+            took(new, above, region: s.region)
             return .moved(s)
         }
-        let band = region ?? 0..<new.count
-        if band.filter({ rows[$0] == new[$0] }).count * 10 >= band.count * 6 {
-            if let r = region { region = Self.trimmed(r, old: rows, new: new) }
-            rows = new
-            misses = 0
+        if let told, told != 0, let r = found ?? changed(new), reads(new, in: r, by: told) {
+            took(new, above, region: r)
+            return .moved(ScreenShift(k: told, top: r.lowerBound, bottom: r.upperBound))
+        }
+        stirred = new.indices.filter { rows[$0] != new[$0] }.count >= Self.stir
+        let band = found ?? 0..<new.count
+        if told ?? 0 == 0, band.filter({ rows[$0] == new[$0] }).count * 10 >= band.count * 6 {
+            took(new, above, region: found.map { Self.trimmed($0, old: rows, new: new) })
             return .same
         }
         misses += 1
-        return misses >= 3 ? .lost : .unsure
+        guard misses >= 3 else { return .unsure }
+        took(new, above, region: found)
+        return .lost
+    }
+
+    private mutating func took(_ new: [String], _ above: Int?, region: Range<Int>?) {
+        rows = new
+        self.above = above
+        found = region
+        misses = 0
+    }
+
+    /// 有哪几行变了（头一行到最后一行）：还没认出过挪动的那一块时当它是
+    private func changed(_ new: [String]) -> Range<Int>? {
+        guard let a = new.indices.first(where: { rows[$0] != new[$0] }), let b = new.indices.last(where: { rows[$0] != new[$0] }), b - a >= 3 else { return nil }
+        return a..<(b + 1)
+    }
+
+    /// 它自己写着的数说往下挪了 k 行，画面是不是也这么变的（写着的数先到、别的还没画完的不算）：挪过去还在这几行里的有字的行，一多半
+    /// 对得上；全挪出去了的，有字的行一多半和原来那儿的不一样
+    private func reads(_ new: [String], in r: Range<Int>, by k: Int) -> Bool {
+        let stay = r.filter { !new[$0].isEmpty && r.contains($0 - k) }
+        if !stay.isEmpty { return stay.filter { new[$0] == rows[$0 - k] }.count * 2 > stay.count }
+        let all = r.filter { !new[$0].isEmpty }
+        return all.filter { new[$0] != rows[$0] }.count * 2 > all.count
     }
 
     /// 没挪的一帧里原地变了的只有这一块最上面、最下面的一两行：那是不跟着挪的（Claude Code 从最底下往回翻的头一下整块都挪，
@@ -127,7 +428,7 @@ public struct ScreenWatch: Sendable {
 
     /// 挪动的那一块像不像真的：头一次至少占屏幕的四成；以后和上次的那一块重合七成以上（画了一半的一帧只挪了上面一截）
     private func fits(_ r: Range<Int>) -> Bool {
-        guard let known = region else { return r.count >= 4 && r.count * 5 >= rows.count * 2 }
+        guard let known = found else { return r.count >= 4 && r.count * 5 >= rows.count * 2 }
         let both = max(0, min(r.upperBound, known.upperBound) - max(r.lowerBound, known.lowerBound))
         return both * 10 >= known.count * 7
     }
@@ -161,11 +462,29 @@ public struct WheelPacer: Sendable {
 
     /// 一次最多几格（Claude Code：同一次写进去的不超过 3 格不加速）
     public let burst: Int
-    /// 落后很多（手指甩得快）时一次最多几格：加速就加速，翻了几行照传回来的算（App 照挪动的那一块有几行定：一帧挪得太多就认不出来了）。
-    /// 那头头一次传回来以前不用（头一次挪得太多也认不出来）
-    public var rush: Int
+    /// 落后很多（手指甩得快）时一次最多几格：加速就加速，翻了几行照传回来的算。那头头一次传回来以前不用（头一次挪得太多也认不出来），
+    /// 以后照挪动的那一块有几行定（fit）
+    public private(set) var rush: Int
+    private let most: Int
     /// 提前多要最多几行（reach(rows:)）：那头翻得再远，手指那儿的几行在拼出来的那一条里也还留着
     public let reach: Int
+    /// 发了没见到的最多几行（ScreenPanel.cap：小窗口里几下攒成一帧、挪得比它还多就认不出来了）；nil 是不管
+    public var cap: Int?
+    /// 一格翻几行。滚轮、多数程序的方向键是 1；learns 时照传回来的改。asked、confirmed、goal 这些都是行，发几格另算
+    public private(set) var step: Int
+    /// 拖的是收方向键的一块（ScreenPanel 的 keys、shifted）：一格翻几行各是各的（Claude Code 2.1.358 的 /btw 是 3 行），照传回来的学
+    public let learns: Bool
+    /// 先只发一格看看，传回来挪了几行就是一格几行，再接着发：每次拖动的头一格（万一认错了、那一块刚好关了，也只多按了一下），
+    /// 没照着翻的以后（也许是到头了）
+    public private(set) var learning: Bool
+    /// 见过的、估的一格最多翻几行：一次发几格照它算（到了头只翻了一截的那一下学出来的少，照少的算一次就发得太多）
+    private var widest: Int
+    /// 有发了又不等了的：传回来的一帧里也许有它们，一格几行不照它往多里改
+    private var mixed = false
+    /// 一次只一下在路上（ScreenPanel 的 strides）：几下一起读到的 Claude Code 不交给 mod，一下都不翻
+    private let single: Bool
+    /// 一格翻得比这还多的不信（那头自己跳了一下）
+    static let stepMax = 8
     /// 提前多要（照手指的速度）：程序翻过一次以后才开（方向键也可能只是在挪光标，像 vim）
     public var leading = false
     public private(set) var asked = 0
@@ -176,6 +495,8 @@ public struct WheelPacer: Sendable {
     public private(set) var heading = 0
     /// 松手以后要停在哪一行（rest 定的，手指停下的那一行；那头自己挪了、翻不动了、再要了还不动照那头停下的地方改）
     public private(set) var goal: Int?
+    /// 手指停下的地方（goal 照它定；一格翻几行的，能停住的几行变了再照它定一次）
+    private var aim = 0.0
     private var lastSend = -Double.infinity
     private var lastHeard = -Double.infinity
     /// 发了还没见到的：什么时候发的、几格
@@ -191,14 +512,40 @@ public struct WheelPacer: Sendable {
     private var late: [(at: Double, n: Int)] = []
     /// 最近一次见到那头照着发的翻（松手以后还在往 goal 走：App 照它定还等不等）
     public private(set) var answeredAt = -Double.infinity
+    /// 发了以后画面动过、可认不出挪了几行（stirred）；等太久了也还没认出来（blind）
+    private var doubt = false
+    /// 这一次拖动里那头挪了几行看不出来（App 也就不盖了，露着底下的终端）：手指走几行就发几格，发了的当翻到了
+    public private(set) var blind = false
 
-    /// rtt、leading：上一次拖动时估出来的（同一个会话里差不多）
-    public init(burst: Int = 3, rush: Int = 8, rtt: Double = 0.15, leading: Bool = false, reach: Int = WheelPacer.reach(rows: 0)) {
+    /// rtt、leading、step：上一次拖动时估出来的（同一个会话里差不多）
+    public init(burst: Int = 3, rush: Int = 8, rtt: Double = 0.15, leading: Bool = false, reach: Int = WheelPacer.reach(rows: 0),
+                cap: Int? = nil, step: Int = 1, learns: Bool = false, single: Bool = false) {
         self.burst = burst
         self.rush = rush
+        most = rush
         self.rtt = min(1, max(0.03, rtt))
         self.leading = leading
         self.reach = reach
+        self.cap = cap
+        self.step = max(1, step)
+        self.learns = learns
+        self.single = single
+        learning = learns
+        widest = max(1, step)
+    }
+
+    /// 拖起来时用的：means 是拿什么滚（滚轮一次多于 3 格 Claude Code 就加速；方向键没有这回事，可以多发几下），panel 是拖的那一块
+    /// （nil 是整屏的），屏幕有 screen 行
+    public init(means: ScreenPanel.Means, panel: ScreenPanel?, screen: Int, rtt: Double, leading: Bool, step: Int = 1) {
+        let single = means == .strides, wheel = means == .mouse
+        let burst = single ? ScreenPanel.stride : wheel ? 3 : 6, rush = single ? ScreenPanel.stride : wheel ? 8 : 12
+        self.init(burst: panel?.burst(burst) ?? burst, rush: panel?.burst(rush) ?? rush, rtt: rtt, leading: leading,
+                  reach: Self.reach(rows: screen), cap: panel?.cap, step: step, learns: panel != nil && !single && !wheel, single: single)
+    }
+
+    /// 认出来挪动的那一块是这几行：落后很多时一次最多几格照它有几行定（一帧挪得太多就认不出来了）
+    public mutating func fit(_ region: Range<Int>) {
+        rush = max(burst, min(most, region.count / 4))
     }
 
     /// 屏幕有 rows 行时提前多要最多几行：拼出来的那一条两头各留的（ScrollTape.keep）的四分之三
@@ -214,7 +561,7 @@ public struct WheelPacer: Sendable {
     /// 现在该发几格（带正负，0 是不发）：手指要到 target、每秒走 velocity 行。hold：手指按着不动了一会儿，那头停到手指最近的
     /// 那一行（提前多要了的退回来：松手时画面不再往前滑）
     public mutating func due(target: Double, velocity: Double, now: Double, hold: Bool = false) -> Int {
-        if hold { return drive(to: Int(target.rounded()), now: now) }
+        if hold { return drive(to: near(target), now: now) }
         if velocity > Self.still { heading = 1 } else if velocity < -Self.still { heading = -1 }
         guard heading != 0, now - lastSend >= Self.gap else { return 0 }
         let ahead = lead(for: velocity)
@@ -222,13 +569,41 @@ public struct WheelPacer: Sendable {
         let short = want - asked
         // 发了没见到的不超过这么多（多要的那几行、一个半来回里手指走的，再加两次的量）：那头不照着翻（到顶了）时不越攒越多，
         // 回头时也差不出去多少
-        let room = Int((ahead + abs(velocity) * rtt * 1.5).rounded(.up)) + 2 * burst - abs(asked - confirmed)
+        let room = room(Int((ahead + abs(velocity) * rtt * 1.5).rounded(.up)) + 2 * burst, now: now)
         guard short * heading > 0, room > 0 else { return 0 }
-        let n = heading * min(abs(short), abs(short) > 3 * burst && lastHeard > -.infinity ? max(burst, rush) : burst, room)
-        asked += n
+        let most = min(abs(short) > 3 * burst && lastHeard > -.infinity ? max(burst, rush) : burst, room)
+        // 一格翻几行的：手指到了两格中间就要后面那一格（画面照手指摆在中间，没到的几行不空着）
+        return send(heading * min((abs(short) + step - 1) / step, keys(most)), now: now)
+    }
+
+    /// 发了没见到的最多 most 行（小窗口里再少些：cap）时现在还能要几行，0 是等一等：放不下一格的也等，什么都没在路上的总能发一格
+    private func room(_ most: Int, now: Double) -> Int {
+        // 一次只一下的：上一下还该传回来就等着
+        if single, let w = waiting.last, now - w.at <= Self.hopeRTT * rtt + Self.hopeBase { return 0 }
+        // 小窗口里回头时，往前发的还在路上的也算上：两头的混在一帧里挪得太多
+        let out = cap == nil ? abs(asked - confirmed) : waiting.reduce(0) { $0 + abs($1.n) }
+        let left = min(most, cap ?? .max) - out
+        return left >= widest ? left : out == 0 ? widest : 0
+    }
+
+    /// 最多 rows 行是几格（至少一格）；还不知道一格翻几行时一次一格，见到了再发
+    private func keys(_ rows: Int) -> Int {
+        learning ? (waiting.isEmpty ? 1 : 0) : max(1, rows / widest)
+    }
+
+    private mutating func send(_ n: Int, now: Double) -> Int {
+        guard n != 0 else { return 0 }
+        asked += n * step
         lastSend = now
-        waiting.append((now, n))
+        waiting.append((now, n * step))
         return n
+    }
+
+    /// 停得住的、离 target 最近的那一行：一格翻几行的，从要到了的地方（asked）起隔几行才有一个（一样近的不再走）
+    private func near(_ target: Double) -> Int {
+        guard step > 1 else { return Int(target.rounded()) }
+        let d = (target - Double(asked)) / Double(step)
+        return asked + step * Int(d > 0 ? (d - 0.5).rounded(.up) : (d + 0.5).rounded(.down))
     }
 
     /// 手指每秒走 velocity 行时提前多要几行（程序还没翻过时不多要）
@@ -240,11 +615,21 @@ public struct WheelPacer: Sendable {
     /// 看不出来）；那一头已经翻不动了（stuck）就停在那头停下的地方
     @discardableResult
     public mutating func rest(target: Double) -> Int {
-        var g = Int(target.rounded())
-        if stuck * (g - confirmed) > 0 { g = confirmed }
+        aim = target
+        var g = near(target)
+        if stuck * (g - confirmed) > 0 {
+            stop()
+            g = confirmed
+        }
         goal = g
         retried = false
         return g
+    }
+
+    /// 松手以后就停在那头停下的地方
+    private mutating func stop() {
+        goal = confirmed
+        aim = Double(confirmed)
     }
 
     /// 松手以后又拖起来了
@@ -261,20 +646,20 @@ public struct WheelPacer: Sendable {
         if !waiting.isEmpty, lastHeard > lastSend, now - lastHeard > max(Self.lull, rtt / 2) {
             late.append((lastSend, asked - confirmed))
             forget()
+            learning = learns
         }
-        return drive(to: goal, now: now)
+        // 一格翻几行的：到过头（那一下只翻了一截）、刚学出来一格几行以后，原来那一行停不住了，换成离手指最近的一行
+        if step > 1, waiting.isEmpty { self.goal = near(aim) }
+        return drive(to: self.goal ?? goal, now: now)
     }
 
     /// 要到 line（可以往回）：一次最多 burst 格、隔开 gap 秒（Claude Code 不加速），发了没见到的最多一个来回里能发的那几次（至少两次：
     /// 来回长、退得多时也退得快）；要往回时先等往前发的都见到（两头的混在一起，传回来的一帧分不清是哪一下的）
     private mutating func drive(to line: Int, now: Double) -> Int {
-        guard now - lastSend >= Self.gap, line != asked, abs(asked - confirmed) < max(2, Int((rtt / Self.gap).rounded(.up))) * burst,
-              (line - asked) * (asked - confirmed) >= 0 else { return 0 }
-        let n = max(-burst, min(burst, line - asked))
-        asked += n
-        lastSend = now
-        waiting.append((now, n))
-        return n
+        let room = room(max(2, Int((rtt / Self.gap).rounded(.up))) * burst, now: now)
+        guard now - lastSend >= Self.gap, line != asked, room > 0, (line - asked) * (asked - confirmed) >= 0 else { return 0 }
+        let most = keys(cap == nil ? burst : min(burst, room))
+        return send(max(-most, min(most, Int((Double(line - asked) / Double(step)).rounded()))), now: now)
     }
 
     /// 停稳了：松手了，那头停在了 goal，没有发了没见到的、不等了的也不在路上了（late），最近一次发的也该传回来了（quietRTT）
@@ -287,6 +672,7 @@ public struct WheelPacer: Sendable {
         guard k != 0 else { return }
         // 没有发了没见到的、最近也没发过：那头自己挪的（停在最下面时来了新的输出）
         let alone = waiting.isEmpty && now - lastSend > Self.quietRTT * rtt + Self.quietBase
+        learn(k)
         let short = asked - confirmed
         confirmed += k
         lastHeard = now
@@ -296,7 +682,7 @@ public struct WheelPacer: Sendable {
         var lateCame = false
         defer {
             // 松手以后那头自己挪过了要停的那一行：停在那头停下的地方（发过去的那几下翻过了头的由 toward 退回来；不等了的晚到了不算）
-            if alone, !lateCame, let g = goal, k > 0 ? confirmed > g : confirmed < g { goal = confirmed }
+            if alone, !lateCame, let g = goal, k > 0 ? confirmed > g : confirmed < g { stop() }
         }
         guard short != 0, (short > 0) == (k > 0) else {
             asked += k   // 那头自己挪的（停在最下面时来了新的输出）、不等了的晚到了：要了的还在后面
@@ -306,11 +692,13 @@ public struct WheelPacer: Sendable {
         leading = true
         answeredAt = now
         retried = false
+        doubt = false
+        blind = false
         // 还有不等了的没到时不估来回：传回来的这一帧也许是它的（配给了后来再要的那一下，估出来的就短了）
         if late.isEmpty, let first = waiting.first {
             rtt = min(1, max(0.03, rtt * 0.7 + (now - first.at) * 0.3))
         }
-        var left = abs(k)
+        var left = abs(k), cut = false
         while left > 0, let w = waiting.first {
             if abs(w.n) <= left {
                 left -= abs(w.n)
@@ -318,12 +706,51 @@ public struct WheelPacer: Sendable {
             } else {
                 waiting[0].n = w.n > 0 ? w.n - left : w.n + left
                 left = 0
+                cut = true
             }
         }
         if left > 0 { _ = came(k > 0 ? left : -left) }
-        if (confirmed - asked) * k > 0 || waiting.isEmpty {
+        // 说好翻几行的那一下只翻了一截：碰到头了，剩下的不等
+        if single, cut { stuck = k.signum() }
+        if (confirmed - asked) * k > 0 || waiting.isEmpty || single && cut {
             forget()   // 翻得比要的多（加速了、不等了的晚到了）：照那头的
         }
+    }
+
+    /// 一格翻几行（learns）：先看看时（learning）只有一格在路上，挪了几行就是几行；以后翻得比要的多的照多的改。学出来的比估的、见过的
+    /// 少时再看一格（也许是碰到了头，只翻了一截），两格都这么多才算数。在路上的都当到了
+    private mutating func learn(_ k: Int) {
+        let short = asked - confirmed, n = abs(k)
+        guard learns, short * k > 0, let first = waiting.first else { return }
+        let sent = max(1, abs(short) / step), each = (n + sent - 1) / sent
+        guard learning || n > abs(short), each <= (mixed ? widest : Self.stepMax) else { return }
+        let sure = each >= widest || each == step
+        widest = sure ? each : widest
+        learning = !sure
+        step = each
+        asked = confirmed + k
+        waiting = [(first.at, k)]
+    }
+
+    /// 这一帧画面动了好几行、可认不出是整块挪了几行（App 处理每一帧时说；ScreenWatch.stirred）。这一次拖动里还没认出来过的才算数：先记着，
+    /// 等太久了（expire）还没认出来就当看不出来的（blind），这以后动一下就算翻到了
+    public mutating func stirred() {
+        guard answeredAt == -.infinity, !waiting.isEmpty else { return }
+        doubt = true
+        if blind { assume() }
+    }
+
+    /// 接连几帧都认不出来（ScreenWatch 的 lost）：发了的当翻到了
+    public mutating func lost() {
+        if !waiting.isEmpty { assume() }
+    }
+
+    /// 看不出那头挪了几行：发了的都当翻到了。不然等太久了又当没翻、再要一遍，手指按着不动那头也一直滚下去
+    private mutating func assume() {
+        confirmed = asked
+        low = min(low, confirmed)
+        high = max(high, confirmed)
+        waiting.removeAll()
     }
 
     /// 最早发的那一下等太久了、这期间也没见到挪（每一帧问一下）：没见到的不要了，当那头停在 confirmed（到顶、到底了），往那边的
@@ -332,19 +759,27 @@ public struct WheelPacer: Sendable {
     public mutating func expire(now: Double) -> Bool {
         late.removeAll { now - max($0.at, lastHeard) > max(Self.patience, 4 * rtt) }
         guard let first = waiting.first, now - max(first.at, lastHeard) > max(Self.patience, 4 * rtt) else { return false }
+        if doubt {
+            blind = true
+            assume()
+            return true
+        }
+        // 没翻、只翻了一截：也许是到头了，也许一格没有这么多行，下一格再看
+        learning = learns
         forget()
         guard let g = goal, (low...high).contains(g) else {
             stuck = first.n > 0 ? 1 : -1
-            if goal != nil { goal = confirmed }
+            if goal != nil { stop() }
             return true
         }
-        if retried { goal = confirmed }
+        if retried { stop() }
         retried = true
         return true
     }
 
     /// 发了没见到的都不算了：照那头翻到的重新算
     private mutating func forget() {
+        if !waiting.isEmpty { mixed = true }
         asked = confirmed
         waiting.removeAll()
     }
@@ -396,6 +831,10 @@ public struct WheelPacer: Sendable {
         retried = false
         late.removeAll()
         answeredAt = -Double.infinity
+        doubt = false
+        blind = false
+        learning = learns
+        mixed = false
     }
 }
 

@@ -882,9 +882,11 @@ fun kitTests(input: File, output: File): Int {
 
     // 按键（KitTests2.kt）
     keyChecks()
-    // 一台电脑经几个 Team 配对时放上来几份（KitTests2.kt）、手指拖动终端时的平滑滚动（KitTests3.kt）、账号风控与防连坐墓碑（KitTests2.kt）
+    // 一台电脑经几个 Team 配对时放上来几份（KitTests2.kt）、手指拖动终端时的平滑滚动、屏幕上自己滚的一块（KitTests3.kt）、
+    // 账号风控与防连坐墓碑（KitTests2.kt）
     perMachineChecks()
     scrollChecks()
+    panelChecks()
     riskChecks(macc, macc2)
     // 入口（Route.kt）、请求和数据端口换地址
     entryChecks(v)

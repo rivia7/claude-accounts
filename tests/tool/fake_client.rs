@@ -35,8 +35,14 @@
 //!              回 <scrolled 翻了几行>
 //!   scroll N keys  同上，像 less 那样：不开鼠标上报、开 DECCKM（方向键是 ESC O A），↑ 往回翻一行、↓ 往新的翻一行。
 //!              N 写成 +M 是比一屏多 M 行（终端改了大小也是：最多往回翻 M 行）。终端改了大小照新的大小重画（不说 <size …>）
-//!   scroll N lag=毫秒  （可以带着 keys）每次重画晚这么久才写出去，像隔着网络传回来：收到的滚轮、方向键照样马上翻，画好的几屏按先后
-//!              排着、到点写出去，退出前排着的先写完
+//!   scroll N btw   像 Claude Code 在普通屏幕上的 /btw：不进备用屏幕、不开鼠标上报（终端里以前的输出还在回滚里）、开 DECCKM，第 0 行
+//!              一样，下面是「  /btw …」那一行、N 行里的一段（翻 0 行时是最后那几行）、提示「  ↑/↓ to scroll · … · esc to close」，底下
+//!              没有别的字；一下方向键翻 3 行（带修饰的也是），滚轮不理。收到 q：擦掉、终端换回来，回 <scrolled 翻了几行>
+//!   scroll N pane  像 Claude Code 在普通屏幕上开着评审的窗口：同上，画成 ╭──✕─╮ 的框，里面头一行「↑↓ 翻看 · …」，最后有一行「↑ 45
+//!              more · ↓ 19 more」；一下键翻几行写在修饰里（⇧ 1、⌥ 2、⌃ 4，F7、F8 的再加 7；不带修饰的方向键 1 行），一次读到
+//!              不止一下的一下都不算，滚轮不理
+//!   scroll N lag=毫秒  （可以带着 keys、btw、pane）每次重画晚这么久才写出去，像隔着网络传回来：收到的滚轮、方向键照样马上翻，画好的
+//!              几屏按先后排着、到点写出去，退出前排着的先写完
 //!   kitty      开 kitty 键盘协议（压一层「消除歧义」：CSI > 1 u，像 Claude Code 那样），再回 <kitty>
 //!   asks       回 <asks>；从这以后窗口大小变了，回 <size 行 列> 之前先问终端两件事（光标在哪 CSI 6n、键盘协议开着哪几项 CSI ? u：
 //!              Codex 每次改大小都问前一句，Antigravity 问后一句），和 <size …> 同一次写出去
@@ -302,8 +308,14 @@ fn command(line: &[u8], pipe: libc::c_int) {
         let n = words.first().copied().unwrap_or("200");
         let total = n.trim_start_matches('+').parse().unwrap_or(200);
         let lag = words.iter().find_map(|w| w.strip_prefix("lag=")?.parse().ok()).map_or(Duration::ZERO, Duration::from_millis);
-        let lines = Lines { n: total, beyond: n.starts_with('+'), label: words.join(" ") };
-        scroll(lines, words.contains(&"keys"), lag, pipe);
+        let look = match () {
+            () if words.contains(&"keys") => Look::Keys,
+            () if words.contains(&"btw") => Look::Btw,
+            () if words.contains(&"pane") => Look::Pane,
+            () => Look::Wheel,
+        };
+        let lines = Lines { n: total, beyond: n.starts_with('+'), label: words.join(" "), look };
+        scroll(lines, lag, pipe);
     } else if cmd == "kitty" {
         say("\x1b[>1u<kitty>\r\n");
     } else if cmd == "asks" {
@@ -345,15 +357,74 @@ fn command(line: &[u8], pipe: libc::c_int) {
     }
 }
 
-/// scroll 有几行：n 行，或者比一屏多 n 行（beyond）；label 是命令里 scroll 后面的那一句（写在第 0 行）
+/// scroll 有几行：n 行，或者比一屏多 n 行（beyond）；label 是命令里 scroll 后面的那一句（写在第 0 行）；look 是哪一种样子
 struct Lines {
     n: usize,
     beyond: bool,
     label: String,
+    look: Look,
 }
 
-/// scroll N [keys] [lag=毫秒]（见最上面）
-fn scroll(total: Lines, keys: bool, lag: Duration, pipe: libc::c_int) {
+/// scroll 的几种样子（见最上面）：全屏的收滚轮（不写）、收方向键（keys），普通屏幕上的 /btw（btw）、评审的窗口（pane）
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Wheel,
+    Keys,
+    Btw,
+    Pane,
+}
+
+impl Look {
+    /// 开始、退出时写的
+    fn enter(self) -> &'static str {
+        match self {
+            Look::Wheel => "\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?25l",
+            Look::Keys => "\x1b[?1049h\x1b[?1h\x1b=\x1b[?25l",
+            Look::Btw | Look::Pane => "\x1b[?1h\x1b=\x1b[?25l\x1b[2J",
+        }
+    }
+
+    fn leave(self) -> &'static str {
+        match self {
+            Look::Wheel => "\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l",
+            Look::Keys => "\x1b[?1l\x1b>\x1b[?25h\x1b[?1049l",
+            Look::Btw | Look::Pane => "\x1b[?1l\x1b>\x1b[?25h\x1b[2J\x1b[H",
+        }
+    }
+
+    /// 屏幕有 rows 行时，会翻的是从第几行起的几行（第 0 行起算）
+    fn region(self, rows: usize) -> (usize, usize) {
+        let (top, under) = match self {
+            Look::Wheel | Look::Keys => (1, 2),
+            Look::Btw => (4, 3),
+            Look::Pane => (4, 5),
+        };
+        (top, rows.saturating_sub(top + under).max(1))
+    }
+
+    /// 一下键往回翻几行（往新的是负的，不收的是 0）：ESC [ 后面的 body 和结尾的 end。修饰写的是加起来再加 1（xterm 的写法）
+    fn key(self, body: &str, end: u8) -> isize {
+        let mods = body.split(';').nth(1).and_then(|m| m.parse::<isize>().ok()).map_or(0, |m| m - 1);
+        let way = match (body.split(';').next(), end) {
+            (_, b'A') | (Some("18"), b'~') => 1,
+            (_, b'B') | (Some("19"), b'~') => -1,
+            _ => return 0,
+        };
+        let rows = match self {
+            Look::Pane if end == b'~' => 7 + mods,
+            Look::Pane => mods.max(1),
+            _ if end == b'~' => 0,
+            Look::Btw => 3,
+            // less、Codex、Antigravity 只认不带修饰的
+            Look::Wheel | Look::Keys => isize::from(mods == 0),
+        };
+        way * rows
+    }
+}
+
+/// scroll N [keys|btw|pane] [lag=毫秒]（见最上面）
+fn scroll(total: Lines, lag: Duration, pipe: libc::c_int) {
+    let look = total.look;
     // SAFETY: termios 清零后由 tcgetattr 填上；改过的那一份、原来的那一份由 tcsetattr 写回去
     let saved = unsafe {
         let mut t: libc::termios = std::mem::zeroed();
@@ -367,7 +438,7 @@ fn scroll(total: Lines, keys: bool, lag: Duration, pipe: libc::c_int) {
         libc::tcsetattr(0, libc::TCSANOW, &raw);
         t
     };
-    say(if keys { "\x1b[?1049h\x1b[?1h\x1b=\x1b[?25l" } else { "\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?25l" });
+    say(look.enter());
     let mut offset = 0usize;
     say(scroll_screen(&total, &mut offset));
     // 晚 lag 才写出去的那几屏（到点的时刻、画好的那一屏），按先后排着
@@ -375,6 +446,7 @@ fn scroll(total: Lines, keys: bool, lag: Duration, pipe: libc::c_int) {
     let mut pending: Vec<u8> = Vec::new();
     let mut buf = [0u8; 4096];
     let mut quit = false;
+    let wheel = matches!(look, Look::Wheel | Look::Keys);
     while !quit {
         let ready = readable(&[0, pipe], later.front().map(|(at, _)| at.saturating_duration_since(Instant::now())));
         while let Some((_, screen)) = later.pop_front_if(|(at, _)| *at <= Instant::now()) {
@@ -396,6 +468,7 @@ fn scroll(total: Lines, keys: bool, lag: Duration, pipe: libc::c_int) {
             break;
         }
         pending.extend_from_slice(&buf[..n as usize]);
+        let mut keys: Vec<isize> = Vec::new();
         let mut i = 0;
         while i < pending.len() {
             let rest = &pending[i..];
@@ -407,19 +480,16 @@ fn scroll(total: Lines, keys: bool, lag: Duration, pipe: libc::c_int) {
                 let Some(end) = rest[3..].iter().position(|c| *c == b'M' || *c == b'm') else { break };
                 let body = String::from_utf8_lossy(&rest[3..3 + end]).into_owned();
                 match body.split(';').next() {
-                    Some("64") => offset += 1,
-                    Some("65") => offset = offset.saturating_sub(1),
+                    Some("64") if wheel => offset += 1,
+                    Some("65") if wheel => offset = offset.saturating_sub(1),
                     _ => {}
                 }
                 i += 3 + end + 1;
-            } else if rest.len() >= 3 && (rest.starts_with(b"\x1b[") || rest.starts_with(b"\x1bO")) && b"AB".contains(&rest[2]) {
-                // 方向键：↑ 往回翻、↓ 往新的翻（ESC [ A 和 DECCKM 的 ESC O A 都认）
-                if rest[2] == b'A' {
-                    offset += 1;
-                } else {
-                    offset = offset.saturating_sub(1);
-                }
-                i += 3;
+            } else if rest.starts_with(b"\x1b[") || rest.starts_with(b"\x1bO") {
+                // 键：ESC [ A、DECCKM 的 ESC O A、带修饰的 ESC [ 1 ; 2 A、F7 的 ESC [ 18 ; 2 ~；没收全的留到下一次
+                let Some(end) = rest[2..].iter().position(|c| (b'@'..=b'~').contains(c)) else { break };
+                keys.push(look.key(&String::from_utf8_lossy(&rest[2..2 + end]), rest[2 + end]));
+                i += 2 + end + 1;
             } else if rest[0] == 0x1b && rest.len() < 3 {
                 break;
             } else {
@@ -427,12 +497,18 @@ fn scroll(total: Lines, keys: bool, lag: Duration, pipe: libc::c_int) {
             }
         }
         pending.drain(..i);
+        // 评审的窗口：一次读到不止一下的，Claude Code 不交给 mod
+        if look != Look::Pane || keys.len() == 1 {
+            for n in keys {
+                offset = offset.saturating_add_signed(n);
+            }
+        }
         show(scroll_screen(&total, &mut offset), lag, &mut later);
     }
     for (_, screen) in later {
         say(screen);
     }
-    say(if keys { "\x1b[?1l\x1b>\x1b[?25h\x1b[?1049l" } else { "\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l" });
+    say(look.leave());
     // SAFETY: 写回进来时的那一份
     unsafe { libc::tcsetattr(0, libc::TCSANOW, &saved) };
     say(format!("<scrolled {offset}>\r\n"));
@@ -453,18 +529,45 @@ fn scroll_screen(lines: &Lines, offset: &mut usize) -> String {
         ["alpha bravo", "charlie", "delta echo foxtrot", "golf", "hotel india juliet kilo", "lima mike", "november"];
     let (rows, cols) = size();
     let (rows, cols) = (usize::from(rows), usize::from(cols));
-    let region = rows.saturating_sub(3).max(1);
+    let (first, region) = lines.look.region(rows);
     let total = if lines.beyond { region + lines.n } else { lines.n };
     *offset = (*offset).min(total.saturating_sub(region));
     let top = total.saturating_sub(region + *offset);
-    let mut out = format!("\x1b[1;1H── scroll ready {} ──\x1b[K", lines.label);
+    let mut screen = vec![String::new(); rows.max(first + region)];
+    screen[0] = format!("── scroll ready {} ──", lines.label);
     for r in 0..region {
         let n = top + r;
-        out.push_str(&format!("\x1b[{};1H{n:04} {}\x1b[K", r + 2, WORDS[n % WORDS.len()]));
+        screen[first + r] = format!("{n:04} {}", WORDS[n % WORDS.len()]);
     }
-    out.push_str(&format!("\x1b[{};1H{}\x1b[K", rows - 1, "─".repeat(cols.min(40))));
-    out.push_str(&format!("\x1b[{rows};1Hoffset {}\x1b[K", *offset));
-    out
+    match lines.look {
+        Look::Wheel | Look::Keys => {
+            screen[rows - 2] = "─".repeat(cols.min(40));
+            screen[rows - 1] = format!("offset {}", *offset);
+        }
+        Look::Btw => {
+            screen[2] = "  /btw what is on the list".to_string();
+            for line in &mut screen[first..first + region] {
+                line.insert_str(0, "    ");
+            }
+            screen[rows - 2] = "  ↑/↓ to scroll · esc to close".to_string();
+        }
+        Look::Pane => {
+            // 上面、下面还有几行没露出来（没有的那一半不写）
+            let more = |n: usize, arrow: &str| (n > 0).then(|| format!("{arrow} {n} more"));
+            screen[3] = "↑↓ 翻看 · Esc 关上 · review".to_string();
+            screen[first + region] = [more(top, "↑"), more(*offset, "↓")].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            screen[first + region + 2] = "ask: ...".to_string();
+            let inner = cols.saturating_sub(4);
+            for line in &mut screen[3..rows - 2] {
+                // 汉字占两格
+                let pad = inner.saturating_sub(line.chars().map(|c| if c >= '\u{2e80}' { 2 } else { 1 }).sum());
+                *line = format!("│ {line}{} │", " ".repeat(pad));
+            }
+            screen[2] = format!("╭{}✕─╮", "─".repeat(inner));
+            screen[rows - 2] = format!("╰{}╯", "─".repeat(inner + 2));
+        }
+    }
+    screen.iter().enumerate().map(|(r, line)| format!("\x1b[{};1H{line}\x1b[K", r + 1)).collect()
 }
 
 fn run(args: &[String]) -> i32 {

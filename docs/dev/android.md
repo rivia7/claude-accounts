@@ -26,6 +26,7 @@ iPhone App（ios.md）在 Android 上的那一份：和它一样是服务器上�
 | A16 | 一直显示按键条（和 iPhone / iPad 同一次：「终端」的 `ui/KeyBar.kt`，ios.md「按键」） | 做完了（2026-12-07）：用户在展开的折叠屏上看 Antigravity 的 /btw（要按 ↑ ↓ 翻），A15 起打开会话不弹键盘，按键条又跟着键盘才出来，得先点终端把键盘弹出来。改成能打字、没关掉的会话按键条一直在终端下面（平板分栏里在几格下面；键盘弹出来时在键盘上面），没弹软键盘、没接实体键盘时中间那一截最前面多一个回车；终端菜单里的「一直显示按键条」打勾，默认开着（`AppState.keysPinned`，设置里的键 `keysPinned`），关掉以后和以前一样。什么时候有、带不带回车在 `TermInput.keyBar`。`bash android/box.sh test` 单元测试 197 个（`TermInputTest` 多了 `keyBarShown`、`AppModelTest` 多了 `keysPinnedIsKept`）、截图 100 张（多了 `api37-terminal-keys`、`tablet-deck-keys`：收起键盘以后按键条还在终端下面、几格下面，多一个回车；模拟器接着实体键盘，别的几张照旧没有回车）；`bash android/box.sh e2e` 的 `android_kit` 通过 21 个（`in_the_emulator` 按键那一步最后点按键条上的回车把那一行交出去；`term_page` 在测试机上照旧跳过）。iPhone / iPad 那一半：`bash ios/test.sh` 过了、截图看过（`terminal-keys`、`ipad-deck-keys`，关着的样子带 `-keysPinned NO` 看过），模拟器里端到端过了（`in_the_simulator`：接着键盘时没有回车、收起键盘以后点它把那一行交出去；`back_from_the_background`）；回归 1421 个都过。没接实体键盘的这一路（软键盘弹出来、收起来时按键条跟着让）没在模拟器里试（Android 的模拟器接着实体键盘），菜单里点那个开关没有自动的测试（记不记得住有 `keysPinnedIsKept`，出不出来的规矩有 `keyBarShown`），要在真的折叠屏、iPad 上看 |
 | A17 | 会话共享：看别人共享来的会话、把电脑上的会话共享给别人（和命令行、Mac App、iPhone 同一次：remote.md「会话共享」，ios.md「会话共享」） | 做完了（2026-12-30，随 4.2.5 发布）：单元测试 264 个；`e2e` 27 条都过（两边互相共享、真的 App 打开链接接进去看、对方停了以后说一声），截图看过。真手机没试过。`:kit`：新的 `Share.kt`（iPhone 的 `Share.swift`）、`PairInvite.share`、`Peer.share`、`RemoteClient.shares` / `sharing`、`SessionInfo.canShare` / `shared`；`ccaguest` 的 `share`，对照多了 23 项（`KIT_CHECKS` 626 → 649，两边一样）。App：「共享会话」那一页、「共享给你的」一组、打开共享链接（清单里多接 `cca-remote://share?…`），二维码用本来就有的 ZXing core 算，共享链接掺的 X25519 用本来就有的 BouncyCastle（`Crypto.kt` 的 `LinkKey`），没加依赖，也没多要权限 |
 | A18 | 续接以前的会话：在「会话与评审」里用原来的账号接着它，原来的账号用不了时先选一个（和命令行、Mac App、iPhone 同一次：ios.md、launch.md 的「在手机上续接会话」） | 做完了（2026-12-31，随 4.2.6 发布）：单元测试 270 个（`LaunchManageTest` 多了 5 个，`AccountPagesTest` 多了 1 个）；`e2e` 28 条都过（多了和 iPhone 共用的 `a_phone_resumes_a_session`）；演示模式里几种情形各走了一遍（用原来的账号、换一个、要先选一个的、还开着的、没记下文件夹的、换成 Team 不再分配的），「续接」「换个账号续接」也真的点过，截图 137 张看过。真手机没试过。`:kit`：会话用量、评审导图每一行的 `HostResume`，`HostStatus.canResume` / `resumeLaunch`、`LauncherInfo.canResume`、`RemoteClient.resume`；`ccaguest` 的 `resume`，对照多了 5 项（`KIT_CHECKS` 649 → 654，两边一样）。App：展开的会话下面的「续接」「换个账号续接」、评审导图卡片上的「续接」、设置里怎么让电脑允许的那一句。没加依赖，也没多要权限 |
+| A19 | 屏幕上自己滚的一块（/btw 的面板、评审的窗口、Codex 翻着看的几屏）直接拖着翻（和 iPhone、Mac App 同一次：ios.md「滚动」的「屏幕上自己滚的一块」，这边的做法在「终端」的「拖动」） | 做完了（2026-12-31，还没发布）：单元测试 278 个；`e2e` 的 `android_kit` 过了 29 个（`term_page` 照例跳过），真的 App 里 /btw 的面板、评审的窗口各拖 12 行带惯性，App 认出来的和程序翻的行数一样，截图看过（`e2e-swipe-btw`、`e2e-swipe-pane`）。真手机没试过。`:kit` 的 `Scroll.kt` 照 Swift 的加了 `ScreenPanel`（对照多了 65 项，`KIT_CHECKS` 654 → 719，两边一样），`TermRoll`、`TermView`、`ScrollVeil`、`term.js` 跟着改，新的 `PanelRollTest`，端到端多拖两种窗口。页面在真的 Chrome 里试过（`node tests/android_term.mjs`） |
 
 定下来的（维护者 2026-12-03，别重新讨论）：
 - 范围：做到和 iPhone App 一样（不只是远程会话），分阶段
@@ -64,7 +65,7 @@ Claude 提的、维护者没反对的：Kotlin + Jetpack Compose；minSdk 26（A
 - 终端（「终端」）：画面是 WebView 里的 xterm.js（iPhone 是 SwiftTerm），输入法、实体键盘的死键和 AltGr 由 App 自己接；没有能用的 WebView（80 以前）时终端那一块是一句说明。
   「选择文字」是一页能选的屏幕上的字和「全部复制」（手势都归 App，WebView 里选不了字）；菜单里多「粘贴」；长按弹的是系统的浮动工具条；「一直显示按键条」关着时按键条在软键盘出来、接着实体键盘时才有（iPhone 的贴在键盘上）；
   正在拼的字浮在终端上面；全屏时导航栏也收起来（从边上划一下暂时出来），返回键先退出全屏；按住 Ctrl+C 关掉一格以后，连发的不落进下一格（`downKey`；iPhone 是 `ctrlCCloses`，效果一样）；
-  平板分栏换布局的动画里拿掉的一格一下子没了（iPad 淡出）；拖动时盖着的那一层拼的是页面拷下来的 xterm.js 画好的行（iPhone 拼 SwiftTerm 画好的位图），按下以后头一帧晚一帧到（页面先重画一遍再拷，交来以前不发滚轮、方向键）；主屏上翻回滚也是拼着跟手（iPhone 是 UIScrollView 自己的回滚，这边照 Mac 的 `LocalFill`；页面过两三帧才交来，往手指走的方向多要手指 0.1 秒走的几行，头一帧盖上、赶上手指的那几帧也许露出一两行终端的底色）；
+  平板分栏换布局的动画里拿掉的一格一下子没了（iPad 淡出）；拖动时盖着的那一层拼的是页面拷下来的 xterm.js 画好的行（iPhone 拼 SwiftTerm 画好的位图），按下以后头一帧晚一帧到（页面先重画一遍再拷，交来以前不发滚轮、方向键；按着的是不是屏幕上自己滚的一块也照这一帧认，iPhone 按下时当场就认）；主屏上翻回滚也是拼着跟手（iPhone 是 UIScrollView 自己的回滚，这边照 Mac 的 `LocalFill`；页面过两三帧才交来，往手指走的方向多要手指 0.1 秒走的几行，头一帧盖上、赶上手指的那几帧也许露出一两行终端的底色）；
   滑着时按一下只是停住，不弹键盘、不开网址
 - 后台（「终端」）：离开不到 30 秒回来连接一直接着，待满 30 秒断开（iPhone 是系统挂起 App 时断；这边前台服务让进程一直活着，不断开的话看不见的终端一直收着输出）；
   被系统关掉以后接回的终端记在 `onSaveInstanceState`（iPhone 的 `@SceneStorage`），从「最近任务」里划掉时前台服务开着的话进程还在、终端还在；点通知带一个只有 App 知道的记号（`noteSecret`：`MainActivity` 对外开放）
@@ -404,6 +405,7 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
     DECSET 1007（备用屏上滚轮换方向键）照 SwiftTerm 默认开着
   - 手指（`TermGeometry.kt`：iPhone 的 `TerminalBox`）：照会话的大小排，宽了缩小到放得下，双指捏着放大（最大到原样）、双指拖着看；一个手指上下拖：会话开了鼠标上报时
     发滚轮（SGR 64 / 65，按手指下面那一格报位置；不算打字，会话不跟着手机改大小），备用屏没开鼠标上报时发方向键（DECCKM 开着时是 SS3），这两种跟着手指走（下面「拖动」）；
+    手指按着的是屏幕上自己滚的一块（普通屏幕上的 /btw、评审的窗口……）时替手指发它认的键（下面「拖动」）；
     只看的、没接着的、别的是 xterm.js 自己的回滚，也跟着手指走（下面「拖动」；页面还没量好一格多大时一行一行地翻，松手照惯性再滑一段，每毫秒剩 0.996）；点一下：点在网址上（http、https，折过来的行接起来找）开浏览器，
     不然弹键盘；长按弹出下面那一小条
   - 拖动（`ui/TermRoll.kt`、`ui/ScrollVeil.kt`、`ui/LocalFill.kt`，A12 ⑥、⑦、⑧；iPhone 3.9.15、3.9.21、3.9.22 的「拖动」，ios.md「滚动」，一句对一句，自己的回滚照 Mac；成对修改在 `.claude/rules/scroll.md`）：会话里的程序自己翻页时，
@@ -422,6 +424,10 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
     这两三帧里又来了的输出也翻到，往后的输出接着跟着走）；往整行上靠时按下也到此为止（点的网址照停的那一行找）；打了字、粘贴的不翻（页面自己滚到最下面）。
     行号从开始那一刻屏幕最上面那一行算：页面在回滚里放一个记号（`registerMarker`：开始时屏幕最上面那一行在回滚里就放在它上，在最下面时放在回滚的最后一行；
     清屏、擦行、滚动区域里插行删行只动屏幕上的那几行，碰不到它），缓冲区满了挤掉最早的几行时它跟着挪，跟着挤掉的行没了（清了回滚）就到此为止（`X`）。
+    屏幕上自己滚的一块（2026-12-31，和 iPhone、Mac 同一次；哪几种、怎么认、发什么在 ios.md「滚动」）：认它的是 `:kit` 的 `ScreenPanel`，要屏幕上的字，而屏幕在页面里。所以普通屏幕上一按下 App 先说「还没定」（`r 第几次 2`），
+    页面交来的头一帧（按下时的样子）带着字，App 照它定（`TermRoll.decide`）：是这样一块就说 `i`，往后和程序自己翻页的一样；不是的照自己的回滚来（`j`），往后的不带字。定下来以前什么都不发、页面也不翻。
+    停靠在右边的窗口：页面找那条从第 0 行起连着的竖线（`dock`，照格子数：汉字占两格），头一行的几个数里说在第几列、几行，每一行的字在它前面隔一个制表符；盖的那一层只盖它那几列（`g` 的 `c`）。
+    会话是哪个工具照 `SessionInfo.tool`，发不了键的（只看的、没接着的）不认。键由 `ScreenPanel.bytes` 编（方向键算打字，会话照手机排）
     帧率和 iPhone 一样跟着主线程（`:kit` 的 `FramePacer`，ios.md「滚动」的「帧率跟着主线程」；每一次拖动的几个数 `FramePacer.Drag` 在 `TermRoll` 的 `Roll` 里，平板分栏里两格同时拖时各数各的）：
     降下来时隔几帧走一帧（`TermRoll.vsync` 照 `FramePacer.stride`，不低于每秒 58 帧：120、144、165 Hz 隔一帧，180 Hz 三帧走一帧，不到 116 Hz 的不降；一帧多长照 Choreographer 最近几次实际叫的间隔，不照屏幕报的刷新率：省电、系统限了帧率时 120 Hz 的屏只给 60 次），
     「显示拖动统计」「拖动帧率」在终端的菜单里（`model/DragPace.kt`，`AppModel` 的 `dragStats`、`dragRate`，设置里的键同名）
@@ -648,7 +654,8 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
 - 这台 Mac，回归每次都跑：`cd cli && cargo test --profile kit -p cca-tests --test suite -- android_kit`。只读文件，不用 Java、不连测试机：版本钉死、依赖的校验和、没有钥匙和真实的地址、App 的清单、图标、终端用的 xterm.js 和网页端的是同一份、
   发布用的（`released`：R8 开着、不改名字，证书的摘要和这里写的一样，`ANDROID_APP` 是不比 `VERSION` 新的正式版、「更新了什么」最前面那一条就是它，下载的固定链接各处一样），
   `kit::phone` 里共用的用例 `tests/ios_kit.rs`、`tests/android_kit.rs` 都登记了（`shared_cases`）；终端那一页在真的浏览器里（`term_page`：无界面的 Chrome，
-  `tests/android_term.mjs` 照 `TermView` 的消息一下子交过去，回放的几段照各自的大小解析、之后说的大小排在它们后面；没有 Node 22 以上、没有 Chrome 时跳过，测试机上也是跳过的）
+  `tests/android_term.mjs` 照 `TermView` 的消息一下子交过去，回放的几段照各自的大小解析、之后说的大小排在它们后面；再照 `TermRoll` 拖动时的几种消息来：还没定的、定了是屏幕上自己滚的一块、是自己的回滚的各交来什么，
+  停靠着的窗口的竖线和两边的字，只盖几列的那一层和底下的对齐；没有 Node 22 以上、没有 Chrome 时跳过，测试机上也是跳过的）
 - 测试机：`bash android/box.sh test`，编、单元测试（JUnit：`:kit` 的，其中 `PairCancelTest` 对着本机的假服务器（HTTPS，证书是 keytool 现做的）在等电脑回话时中断配对：不存配对、发 `pair_close`；
   App 的 `StoreTest` 换一把普通的 AES 钥匙测封、开、对调、改过、换了钥匙，`TextsTest` 界面上的字，`QrTest` 照相机交来的样子拼一帧认二维码、自己画的那一张（共享的链接）扫得回来，
   `ShareTest` 会话共享（那一页的规矩：最多挑 8 台、设备没要到、晚到的回话不改掉后来的；几句说法；演示的电脑当成真的走一遍：共享给一台、让它操作先问、给外面的链接先问、停止，打开别人的链接先问、只能看、不登记推送、不再显示，没配对过电脑只有共享来的会话时有哪几页），
@@ -671,7 +678,9 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   `TermRollTest`（拖动：假的程序、假的页面一帧一帧地走：盖上、跟着手指、停在整行上，那头翻到的和认的一样，隔着网络的也是，手指带着走时画面不往回退，
   头一次盖上时那头翻过了手指就从那儿算起；第二次一按下就盖上，滑着时按下停住，
   方向键的一次几下，按下时的那一帧交来以前不发、滚轮报在手指那儿，整屏换了就撤掉、不再盖，程序不翻了、终端换了大小到此为止，上一次拖动拷的帧晚到了不认，
-  一帧里说给页面的攒成一条，拼的时候要拷的那几帧页面都还留着（还没盖上时 App 卡住、页面照样画了好多帧也是）；说给页面拼哪几截的格式；掉帧多了降到 60（100 Hz 的屏不跳帧）、平板分栏里两格同时拖各数各的、拖动统计）、`SyncFramesTest`（同步输出攒齐一帧：和 Mac 的 `SyncFramesTests` 一项对一项）、
+  一帧里说给页面的攒成一条，拼的时候要拷的那几帧页面都还留着（还没盖上时 App 卡住、页面照样画了好多帧也是）；说给页面拼哪几截的格式；掉帧多了降到 60（100 Hz 的屏不跳帧）、平板分栏里两格同时拖各数各的、拖动统计）、
+  `PanelRollTest`（屏幕上自己滚的一块：假的程序画着 /btw、评审的窗口、停靠在右边的窗口：发的是哪一种键、一次几下、隔多久，停在停得住的那一行，第二次一按下就盖上，按在窗口外面、翻上去了、发不了键的是回滚，
+  停靠着的只盖它那几列、滑出去了的滚轮报在它里面，拖着时那一块关了、打了字就不再发，也不改去翻回滚，拖到一半会话照手机改排的画好了接着拖那一块，页面还没交来头一帧手指就松开了的）、`SyncFramesTest`（同步输出攒齐一帧：和 Mac 的 `SyncFramesTests` 一项对一项）、
   `LocalFillTest`（翻 xterm.js 自己的回滚时让页面翻到哪一行画：前一半和 Mac 的 `TrackpadTests` 一项对一项，再加往前多要的几行）、`LocalRollTest`（翻 xterm.js 自己的回滚：
   假的页面照 `term.js` 和 xterm.js 的样子一帧一帧地走，页面过几帧才交来；拖着、甩、停在整行上，撤掉时页面正翻在那一行，拼进来的每一截都是该在那儿的那几行，一次只等一帧，
   手指带着走时画面不往回退、露出空着的行的不过几帧；来回拖、回滚是空的、到顶到底拉过头、甩到顶弹回来、翻着时来了新的输出（挤掉最早的、最新那一屏多了几行）、
@@ -728,8 +737,8 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   手指拖着、会话里的程序自己翻页（`swipes`，照 iPhone 的那一段：假客户端的 `scroll` 收滚轮的、画面晚 80 毫秒传回来的、像 less 那样收方向键的，TestDriver 的 `--ez swipe true`
   当成手指在当中拖、松手带着速度：App 认的翻了几行和那头翻到的一样，盖着的那一层用上了，隔着网络时跟得上手指、停在惯性停下的那一行，两次拖动手指带着走时画面都不往回退（`back` 不到 0.25 行），甩到顶停在那头翻到的地方；
   再让假客户端 `flood` 两万行，拖 xterm.js 自己的回滚（照 Mac `ScrollCheck` 的 native）：往回拖 30 行带惯性，屏幕最上面那一行正好往回翻了那么多行，要的那几行是让页面翻过去画的，
-  盖着的那一层用上了、画面不往回退，再甩回最下面、拉过头，停在最下面；
-  截图 `e2e-swipe-1`（松手的那一刻）、`-2`（停稳以后），自己的回滚的 `e2e-native-1`、`-2`，App 说的在 `e2e-swipe.txt`）；返回就断开：服务器数的接入里没了这台手机，会话在 box 上照常运行），
+  盖着的那一层用上了、画面不往回退，再甩回最下面、拉过头，停在最下面；这以前先拖普通屏幕上自己滚的两种窗口（`scroll 80 btw`、`scroll 80 pane lag=80`，和 iPhone 的一样查）；
+  截图 `e2e-swipe-1`（松手的那一刻）、`-2`（停稳以后），那两种窗口的 `e2e-swipe-btw`、`-pane`，自己的回滚的 `e2e-native-1`、`-2`，App 说的在 `e2e-swipe.txt`）；返回就断开：服务器数的接入里没了这台手机，会话在 box 上照常运行），
   直推（`direct_push`：装好先给上通知的权限；登记、连上、前台服务和常驻的那一条，回到桌面时 box 上的会话说的一条弹成系统的通知（`dumpsys notification` 里的字），
   拉下通知栏点它（uiautomator 找到那一条）接入说话的那个会话，接着这个会话时说的两条路来、只弹一次，拔了电、关了屏、进了深度待机（模拟器默认没开：先 `deviceidle enable deep`，
   再 `force-idle deep`，核对 `get deep` 是 IDLE）照样马上弹，

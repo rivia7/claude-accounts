@@ -63,7 +63,7 @@ pub fn cfg_key(reviewed: &Tool) -> &'static str {
 /// cca 会把整串当成账号
 const KNOBS_KEY: &str = "reviewer_knobs";
 
-/// 这个会话的 mod（plugin/）：挂的钩子和 register.tsx 里的一样
+/// 这个会话的 mod（plugin/）。hooks 是评审要用的那几样（窗口里翻着看的 ui.key、ui.scroll 不算在里面）
 const AREA: Area = Area {
     name: "review",
     files: &[

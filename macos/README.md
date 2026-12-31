@@ -34,9 +34,9 @@ bash macos/test.sh 目录           # 真实的 cca 输出（tests/regress.sh 10
 - `Tests/ContractTests/` 是不用测试框架的小程序（`main.swift` 是入口，其它文件按节分：Harness、Generic、FixtureAssertions、Doubles、
   ProtocolTests、UnitTests、ModelTests、OfficeTests、FeatureTests、TerminalTests、PollingTests、ClientUpdateTests、FlowTests、AccountListTests、DevicesTests、APIKeyTests、WeeklyUsageTests、UsageSyncTests、CostTests、TrackpadTests）：`check(名字, 条件)` 打印 PASS / FAIL，有失败就非 0 退出。只和 CcaKit 一起编（本机架构）。
 - `test.sh` 还检查 CcaKit 没有 `import SwiftUI / AppKit`。临时文件都在 `macos/build/tmp`。
-- 触控板上下滑的端到端只在调试版里（`ScrollCheck.swift`，docs/dev/remote.md「Mac 上用触控板滚动」）：先 `cd cli && cargo build --profile kit -p cca-tests`（假的客户端），再
+- 触控板上下滑的端到端只在调试版里（`ScrollCheck.swift`：终端自己的回滚、收滚轮的、收方向键的、普通屏幕上像 /btw 和评审窗口那样自己滚的一块，docs/dev/remote.md「Mac 上用触控板滚动」）：先 `cd cli && cargo build --profile kit -p cca-tests`（假的客户端），再
   `CCA_GUI_FIXTURES="$PWD/macos/Tests/Fixtures" CCA_GUI_SCROLL_CHECK=/tmp/scroll CCA_GUI_SCROLL_CLIENT="$PWD/cli/target/kit/cca-test" macos/build/cca.app/Contents/MacOS/cca`，
-  约 20 秒，结果在 `scroll.txt`（`ok` / `FAIL` 一项一行，都过了退出码 0），截图要屏幕醒着。和截图模式一样只读演示数据，自己的窗口放在别的窗口后面
+  约 30 秒，结果在 `scroll.txt`（`ok` / `FAIL` 一项一行，都过了退出码 0），截图要屏幕醒着。和截图模式一样只读演示数据，自己的窗口放在别的窗口后面
 - 通用不变量（两种模式都跑）：每个文件都能解码、`version`/`kind` 对、槽位的端口 = 7900 + 槽位、空槽位是 REJECT、每个工具的账号键不重复、
   第三方 API 账号的 `api` 对象不带 key、`usage` 只给登录着的官方账号、`usage_weeks` 自洽（按时间排好、还没过完的最多一周且是最后一项、统计的是过完的那几周）、折合金额 `cost` 自洽（周期按时间排好、首尾相接、最多 13 项、`current` 只有最后一项，`days` 正好 30 天，每台设备的 `weeks_usd` / `days_usd` 和周期一一对应，数字不是负的，同步状态和扫描状态的值认识或者能降级显示）、`summary` 和槽位一致、事件逐行解析、consent 的 grant 是 `item:scope`……；
   再把每个文件改一改（加不认识的字段、整数和浮点数互换、不认识的枚举值、类型不对的字段）确认照样解码、不丢元素。

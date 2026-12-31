@@ -14,6 +14,8 @@ import AppKit
 /// - `scroll +9 keys`（像 less 那样收方向键）：甩到顶停在第 9 行，甩回最下面
 /// - `flood` 以后的本地回滚：拖 30 行带惯性，屏幕最上面那一行正好往回翻了那么多行，要的那几行是 SwiftTerm 画的（draws），没另外画；截 native-1、-2；
 ///   再甩回最下面、拉过头，停在最下面
+/// - `scroll 80 btw`、`scroll 80 pane lag=80`（像 Claude Code 在普通屏幕上的 /btw、评审的窗口）：滑的是那一块，不是上面那两万行的回滚；停在哪、
+///   盖没盖和上面几项一样看，那头翻到的一样（btw 停在 3 的倍数上）；鼠标的滚轮在它上面连着来三下、各 3 行，那头翻 9 行
 /// - 鼠标的滚轮（不带手势的阶段）照旧交给 SwiftTerm
 /// 结果一项一行（`ok …` / `FAIL …`）写进 目录/scroll.txt，也打在标准输出上；都过了退出码 0，不然 1。正式版没有这些
 @MainActor
@@ -186,6 +188,33 @@ enum ScrollCheck {
             }
         } else {
             note(false, "native 没等到 <flooded>")
+        }
+
+        // 普通屏幕上自己滚的一块（像 Claude Code 的 /btw、评审的窗口）：滑的是它，回滚不动；鼠标的滚轮也翻它（评审的窗口几下一起读到的都不算，
+        // 隔开了发）
+        for (mode, tag, step) in [("80 btw", "btw", 3), ("80 pane lag=80", "pane", 1)] {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            send("scroll \(mode)\r")
+            guard await until(10, { v.testRows.first?.contains("scroll ready \(mode)") == true && v.scrollTarget() == .native }) else {
+                note(false, "\(tag) not-ready \(v.scrollTarget()) [\(v.testRows.first ?? "")]")
+                continue
+            }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            let before = v.testScroll
+            guard let r = await swipe(v, rows: 12, seconds: 0.5, fling: 30) else {
+                note(false, "\(tag) 没停下")
+                continue
+            }
+            let n = Int(num(r)), now = v.testScroll
+            note(n >= 12 && n % step == 0 && Int(num(r, "rest")) == n && num(r, "veil") > 0 && num(r, "rendered") == 0 && num(r, "back") <= 0.25
+                 && before.top == before.bottom && now.top == now.bottom && now.bottom == before.bottom, "\(tag) \(r) top \(now.top)/\(now.bottom)")
+            var took = true
+            for _ in 0..<3 { took = event(3, phase: 0, momentum: 0, continuous: false).map { v.trackpadScroll($0) } ?? false && took }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            let mark = out.count
+            send("q")
+            let agrees = await until(5, { out.text(since: mark).contains("<scrolled \(n + 9)>") })
+            note(took && agrees, "\(tag)-far <scrolled \(n)> 加滚轮的 9 行")
         }
 
         // 鼠标的滚轮照旧交给 SwiftTerm

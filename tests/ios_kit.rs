@@ -776,7 +776,7 @@ fn in_the_simulator(t: &mut Ctx) {
     // 手指拖着、会话里的程序自己翻页（-test-swipe，docs/dev/ios.md「滚动」）：假的客户端的 scroll 照收到的滚轮翻、每次整块重画
     // （像 Claude Code 的全屏界面）；App 照节奏发滚轮、拿传回来的几帧拼成一条跟着手指走，松手以后照惯性滑、停在整行上。
     // App 认出来的翻了几行和客户端那头翻到的一样，盖着的那一层用上了。截图：ios/build/shots/e2e-swipe-1.png（松手的那一刻）、-2（停稳以后），
-    // App 说的那几句在 e2e-swipe.txt
+    // 拖普通屏幕上的两种窗口的是 e2e-swipe-btw.png、-pane.png，App 说的那几句在 e2e-swipe.txt
     h.send(b"\nscroll 200\n");
     let num = |line: &str, word: &str| -> i64 {
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -823,11 +823,32 @@ fn in_the_simulator(t: &mut Ctx) {
     assert_eq!(num(&bottom, ""), -9, "{bottom}");
     h.send(b"q");
     h.expect_since("<scrolled 0>", back);
+    // 普通屏幕上自己滚的一块（不进备用屏幕、不开鼠标上报，会话以前的输出还在终端的回滚里）：拖的是它，不是回滚。像 Claude Code 的 /btw 那样
+    // 一下方向键翻 3 行的，像评审的窗口那样一下翻几行写在修饰里的（画面晚 80 毫秒）；App 又各先打一个空格，会话照手机排
+    let mut blocks = Vec::new();
+    for (look, step) in [("80 btw", 3), ("80 pane lag=80", 1)] {
+        let back = h.mark();
+        h.send(format!("scroll {look}\n"));
+        let line = said("swiped ");
+        let far = num(&line, "");
+        assert!(
+            far >= 12
+                && far % step == 0
+                && num(&line, "veil") > 0
+                && num(&line, "rendered") == 0
+                && back_of(&line) <= 0.25
+                && num(&line, "rest") == far,
+            "{look}: {line}"
+        );
+        h.send(b"q");
+        h.expect_since(&format!("<scrolled {far}>"), back);
+        blocks.push(line);
+    }
     let app_tmp = app_data(&udid).join("tmp");
-    for n in ["1", "2"] {
+    for n in ["1", "2", "btw", "pane"] {
         let _ = std::fs::copy(app_tmp.join(format!("swipe-{n}.png")), shots.join(format!("e2e-swipe-{n}.png")));
     }
-    fsx::write(shots.join("e2e-swipe.txt"), format!("{swiped}\n{lagged}\n{top}\n{bottom}\n"));
+    fsx::write(shots.join("e2e-swipe.txt"), format!("{swiped}\n{lagged}\n{top}\n{bottom}\n{}\n", blocks.join("\n")));
     // 同一条通知也推了一份（宿主不知道手机在不在前台）：推送服务收到的那一份放进 App 的临时目录，App 像通知扩展那样解开
     let pushed = gw.sandbox.wait_seen(1, secs(30)).remove(0);
     assert_eq!(pushed.token(), token);

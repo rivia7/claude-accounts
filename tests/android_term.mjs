@@ -1,7 +1,8 @@
 // Android App 终端那一页（android/app/src/main/assets/term/）在真的浏览器里（无界面的 Chrome）：照 ui/TermView.kt 的消息一条条交给页面，
 // 读回屏幕上的字，看回放的几段（P）是不是照各自的大小解析、之后说的大小（s）是不是排在那几段后面。xterm.js 的 write 排着队、过一会儿
-// 才解析：马上改大小的话几段都照最后的大小解析（docs/dev/android.md「终端」）。tests/android_kit.rs 的 term_page 跑它；
-// 也可以自己跑：node tests/android_term.mjs 页面目录（CCA_CHROME 换 Chrome 的路径）。结果是一段 JSON：ok、每个记号在它那一行的第几列（从 0 数）、页面报的错
+// 才解析：马上改大小的话几段都照最后的大小解析（docs/dev/android.md「终端」）。再照 ui/TermRoll.kt 拖动时的几种消息来，看页面拷下的每一帧
+// 交来什么、只盖几列的那一层摆得和底下对不对得齐。tests/android_kit.rs 的 term_page 跑它；也可以自己跑：node tests/android_term.mjs 页面目录
+// （CCA_CHROME 换 Chrome 的路径）。结果是一段 JSON：ok、每个记号在它那一行的第几列（从 0 数）、拖动那几项里对不上的（wrong）、页面报的错
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -122,6 +123,83 @@ for (const c of ['W', 'X', 'Y', 'Z']) {
   const line = lines.find((l) => l.includes(c));
   at[c] = line === undefined ? -1 : line.indexOf(c);
 }
+
+// ---- 拖动（TermRoll 说的 r、i、j、e、g、y、u，页面交来的 R）
+const wrong = [];
+function same(name, got, want) {
+  const [g, w] = [JSON.stringify(got), JSON.stringify(want)];
+  if (g !== w) wrong.push(name + '：' + g + '，该是 ' + w);
+}
+const tell = (...m) => page('(' + JSON.stringify(m) + ').forEach((s) => window.ch.port1.postMessage(s)); true');
+const out = (s) => 'o' + Buffer.from(s, 'utf8').toString('base64');
+// 第 epoch 次拖动里头一个合要求的一帧：头一行的几个数（去掉第几次、编号、毫秒：n，编号：id）、每一行的字
+async function frame(epoch, ok = () => true) {
+  for (let i = 0; i < 100; i++) {
+    for (const s of (await page('window.said')).filter((x) => x.startsWith('R' + epoch + ' '))) {
+      const nl = s.indexOf('\n');
+      const h = s.slice(1, nl).split(' ').map(Number);
+      const f = { n: h.slice(3), id: h[1], rows: nl + 1 < s.length ? s.slice(nl + 1).split('\n') : [] };
+      if (ok(f)) return f;
+    }
+    await sleep(50);
+  }
+  fail('没等到第 ' + epoch + ' 次拖动的那一帧');
+  return null;
+}
+// 普通屏幕，写了 30 行、露着 8 行。还没定拖的是什么（r 第几次 2）：翻到第几行、最新、最早、第几次，连同字
+await tell('s 40 8', out('\x1bc' + Array.from({ length: 30 }, (_, i) => 'line ' + i).join('\r\n')));
+await sleep(200);
+await tell('r 1 2');
+let f = await frame(1);
+same('还没定的一帧', [f.n, f.rows.length, f.rows[0], f.rows[7]], [[0, 0, 22, 0], 8, 'line 22', 'line 29']);
+// 定了是屏幕上自己滚的一块（i）：往后和程序自己翻页的一样；程序擦掉重画整个屏幕也照样交来
+await tell('i', out('\x1b[H\x1b[2Jagain'));
+f = await frame(1, (x) => x.n.length === 3 && x.rows[0] === 'again');
+same('屏幕上自己滚的一块', f.n, [1, 0, 0]);
+// 定了是自己的回滚（j）：翻过去，往后不带字；到此为止
+await tell('r0', out('\x1b[H' + Array.from({ length: 30 }, (_, i) => 'more ' + i).join('\r\n')));
+await sleep(200);
+await tell('r 2 2');
+const newest = (await frame(2)).n;
+await tell('j 3 1');
+f = await frame(2, (x) => x.n[3] === 1);
+same('翻自己的回滚', [f.n, f.rows], [[3, 0, newest[2], 1], []]);
+await tell('e', 'b');
+// 全屏界面里停靠在右边的窗口：竖线在第 40 列、10 行（左边的回答里有顶到第 0 行的表格，窗口里也有几行短的竖线，都不是），每一行在竖线前面隔
+// 一个制表符；列照格子数（汉字占两格）
+const docked = Array.from({ length: 10 }, (_, r) => '\x1b[' + (r + 1) + ';1H│ t │ 对话 ' + r +
+  '\x1b[' + (r + 1) + ';41H│' + (r === 0 ? '\x1b[1;60H✕' : 'finding ' + r) + (r < 3 ? '\x1b[' + (r + 1) + ';53H│' : '')).join('');
+await tell('s 60 12', out('\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[2J' + docked));
+await sleep(200);
+await tell('r 3');
+f = await frame(3, (x) => x.n[1] > 0);
+same('停靠着的窗口', [f.n, f.rows[0], f.rows[5], f.rows[11]],
+  [[1, 40, 10], '│ t │ 对话 0' + ' '.repeat(28) + '\t│' + ' '.repeat(11) + '│' + ' '.repeat(6) + '✕',
+    '│ t │ 对话 5' + ' '.repeat(28) + '\t│finding 5', ' '.repeat(40) + '\t']);
+// 只盖窗口那几列（第 41 列起）的第 1..<9 行：框照那几列、那几行，里面拷的行和底下的对齐；挪两行就低两行；撤掉就没了
+const where = () => page(`(() => {
+  const at = (e) => { const b = e.getBoundingClientRect(); return [b.left, b.top].map((v) => Math.round(v * 8) / 8); };
+  const screen = document.querySelector('.xterm-screen');
+  const real = screen.querySelector('.xterm-rows').children;
+  const veil = screen.lastElementChild;
+  const strip = veil.querySelector('.xterm-rows');
+  if (!strip) return null;
+  const b = veil.getBoundingClientRect(), s = screen.getBoundingClientRect(), w = s.width / 60;
+  const copy = strip.firstElementChild.children;
+  return { cols: [(b.left - s.left) / w, (b.right - s.left) / w].map((v) => Math.round(v * 100) / 100),
+    top: at(veil)[1] === at(real[1])[1], tall: Math.round(b.height - (at(real[9])[1] - at(real[1])[1])), text: copy[3].textContent.trimEnd(),
+    row: [0, 1, 2].map((d) => JSON.stringify(at(copy[0])) === JSON.stringify(at(real[1 + d]))) };
+})()`);
+await tell('g{"r":[1,9],"c":[41,60],"d":[],"p":[[0,' + f.id + ',1,9,0]]}', 'y 0');
+await sleep(100);
+same('只盖几列的那一层', await where(), { cols: [41, 60], top: true, tall: 0, text: '│ t │ 对话 4' + ' '.repeat(28) + '│finding 4', row: [true, false, false] });
+await tell('y 2');
+await sleep(100);
+same('挪了两行', (await where()).row, [false, false, true]);
+await tell('u', 'r0');
+await sleep(100);
+same('撤掉了', await where(), null);
+
 const errors = (await page('window.said')).filter((s) => s.startsWith('e')).map((s) => s.slice(1));
-console.log(JSON.stringify({ ok: true, at, errors, lines }));
+console.log(JSON.stringify({ ok: true, at, wrong, errors, lines }));
 process.exit(0);

@@ -2,8 +2,10 @@ package com.cca.remote
 
 import com.cca.remote.kit.DragStats
 import com.cca.remote.kit.FramePacer
+import com.cca.remote.kit.ScreenPanel
 import com.cca.remote.kit.Span
 import com.cca.remote.model.DragPace
+import com.cca.remote.ui.ScreenText
 import com.cca.remote.ui.ScrollTarget
 import com.cca.remote.ui.ScrollVeil
 import com.cca.remote.ui.TermRoll
@@ -26,6 +28,7 @@ class TermRollTest {
      */
     private class Fake(var lag: Double, pace: DragPace = DragPace()) : TermRoll.Host {
         override var target = ScrollTarget.Wheel
+        override val tool = "claude"
         override var grid: Pair<Int, Int>? = 80 to ROWS
         override val cell = 17.0
 
@@ -48,7 +51,7 @@ class TermRollTest {
         val wheels = ArrayList<Int>()
         val arrows = ArrayList<Int>()
         var firstSent = Double.NaN
-        var point: Pair<Float, Float>? = null
+        var point: Pair<Int, Int>? = null
 
         /** 开始拖以后页面过多久交来那一帧（真的页面要等下一次画）、什么时候交的 */
         var firstDelay = DT
@@ -99,13 +102,17 @@ class TermRollTest {
             coming.add(now + lag to n)
         }
 
-        override fun wheel(n: Int, x: Float, y: Float) {
+        /** 一格 10 × 25 */
+        override fun cellAt(x: Float, y: Float): Pair<Int, Int> = (y / 25).toInt().coerceIn(0, ROWS - 1) to (x / 10).toInt().coerceIn(0, 79)
+
+        override fun wheel(n: Int, row: Int, col: Int) {
             wheels.add(n)
-            point = x to y
+            point = row to col
             sent(n)
         }
 
-        override fun arrows(n: Int) {
+        override fun keys(n: Int, means: ScreenPanel.Means) {
+            assertEquals("备用屏幕上是不带修饰的方向键", ScreenPanel.Means.Keys, means)
             arrows.add(n)
             sent(n)
         }
@@ -142,7 +149,7 @@ class TermRollTest {
                 held.add(frame)
                 held.removeAll { it <= frame - PAGE_KEEP && it != pinned }
             }
-            roll.drew(epoch, frame, rows(), 0.2)
+            roll.drew(epoch, frame, ScreenText(rows()), 0.2)
         }
 
         /**
@@ -243,7 +250,7 @@ class TermRollTest {
         // 画面不弹回手指那儿
         val f = Fake(0.03)
         f.boost = 2
-        assertTrue(f.roll.began(f.now))
+        assertTrue(f.roll.began(400f, 300f, f.now))
         repeat(90) {
             f.roll.dragged(0.05, 400f, 300f, f.now)
             f.step()
@@ -256,7 +263,7 @@ class TermRollTest {
     @Test
     fun aDragWithTheFingerAndAFling() {
         val f = Fake(0.05)
-        assertTrue(f.roll.began(f.now))
+        assertTrue(f.roll.began(400f, 300f, f.now))
         // 0.3 秒往下拖 9 行（往回看），松手时每秒还走 30 行
         repeat(36) {
             f.roll.dragged(0.25, 400f, 300f, f.now)
@@ -268,7 +275,7 @@ class TermRollTest {
         settled(f, rolled)
         // 再往上拖回去（往新的看），慢慢松手不滑：停在最近的一行
         val before = f.back
-        assertTrue(f.roll.began(f.now))
+        assertTrue(f.roll.began(400f, 300f, f.now))
         repeat(60) {
             f.roll.dragged(-0.1, 400f, 300f, f.now)
             f.step()
@@ -286,7 +293,7 @@ class TermRollTest {
     fun aTouchStopsTheGlide() {
         val f = Fake(0.03)
         assertFalse("没在拖：不算", f.roll.letGo(f.now))
-        assertTrue(f.roll.began(f.now))
+        assertTrue(f.roll.began(400f, 300f, f.now))
         repeat(12) {
             f.roll.dragged(0.5, 400f, 300f, f.now)
             f.step()
@@ -305,7 +312,7 @@ class TermRollTest {
     @Test
     fun theRollEndsWhenTheProgramStopsScrolling() {
         val f = Fake(0.03)
-        assertTrue(f.roll.began(f.now))
+        assertTrue(f.roll.began(400f, 300f, f.now))
         repeat(10) {
             f.roll.dragged(0.5, 400f, 300f, f.now)
             f.step()
@@ -316,18 +323,20 @@ class TermRollTest {
         assertNotNull(f.roll.rolled)
         assertEquals("r0", f.told.last())
         assertFalse(f.framesOn)
-        // 这以后拖的是 xterm.js 自己的回滚（LocalRollTest）：说 r 第几次 1；正拖着时再拖不起来新的一次
-        assertTrue(f.roll.began(f.now))
-        assertEquals("r2 1", f.told.last())
+        // 这以后拖的是 xterm.js 自己的回滚（LocalRollTest），或者屏幕上自己滚的一块（PanelRollTest）：要等页面交来字才知道，说 r 第几次 2；
+        // 正拖着时再拖不起来新的一次
+        assertTrue(f.roll.began(400f, 300f, f.now))
+        assertEquals("r2 2", f.told.last())
         var said: String? = null
         f.roll.testSwipe(3.0, 0.1, 0.0, 0f, 0f, f.now, {}, { said = it })
         assertEquals("no", said)
         f.roll.cancelled(f.now)
         f.run()
-        assertEquals("e0", f.told.last())
+        // 这个假的页面不交自己的回滚的帧：一直没定拖的是什么，等久了就算了，不翻
+        assertEquals("e", f.told.last())
         // 终端换了大小也到此为止
         f.target = ScrollTarget.Arrows
-        assertTrue(f.roll.began(f.now))
+        assertTrue(f.roll.began(400f, 300f, f.now))
         f.step()
         f.grid = 100 to ROWS
         f.step()
@@ -337,14 +346,14 @@ class TermRollTest {
     @Test
     fun framesOfAnEarlierRollAreIgnored() {
         val f = Fake(0.03)
-        assertTrue(f.roll.began(f.now))
+        assertTrue(f.roll.began(400f, 300f, f.now))
         f.roll.cancelled(f.now)
         val first = f.run()
         assertEquals(first, 1.0, num(first, "frames"), 0.0)
-        assertTrue(f.roll.began(f.now))
+        assertTrue(f.roll.began(400f, 300f, f.now))
         f.step()
         // 上一次拖动时拷的一帧晚到了：不认（不然拿它当上一帧）
-        f.roll.drew(1, 99, List(ROWS) { "stale $it" }, 0.0)
+        f.roll.drew(1, 99, ScreenText(List(ROWS) { "stale $it" }), 0.0)
         f.step()
         f.roll.cancelled(f.now)
         val second = f.run()
@@ -371,14 +380,14 @@ class TermRollTest {
         // 页面交来按下时的那一帧以前不发（那一帧里也许已经翻过了）；滚轮报在手指那儿
         val f = Fake(0.03)
         f.firstDelay = 0.1
-        assertTrue(f.roll.began(f.now))
+        assertTrue(f.roll.began(400f, 300f, f.now))
         repeat(30) {
             f.roll.dragged(0.5, 120f, 450f, f.now)
             f.step()
         }
         assertTrue("交来了：" + f.firstAt, !f.firstAt.isNaN())
         assertTrue("先等那一帧：" + f.firstSent + " " + f.firstAt, f.firstSent >= f.firstAt)
-        assertEquals(120f to 450f, f.point)
+        assertEquals(18 to 12, f.point)
         f.roll.lifted(0.0, false, f.now)
         settled(f, f.run())
     }
@@ -387,7 +396,7 @@ class TermRollTest {
     fun aReplacedScreenIsNotCovered() {
         // 拖着的时候整屏换了：撤掉盖着的，这一次拖动不再盖，松手照样到此为止
         val f = Fake(0.03)
-        assertTrue(f.roll.began(f.now))
+        assertTrue(f.roll.began(400f, 300f, f.now))
         var i = 0
         while (f.told.none { it.startsWith("g{") } && i++ < 120) {
             f.roll.dragged(0.3, 400f, 300f, f.now)
@@ -416,7 +425,7 @@ class TermRollTest {
     fun theFirstCoverCopiesAFrameThePageStillHas() {
         // 还没盖上时 App 卡住了：页面照样画了好多帧（只留最近几帧），头一次盖上要拷的那一帧（认过的上一帧）它还留着
         val f = Fake(0.03)
-        assertTrue(f.roll.began(f.now))
+        assertTrue(f.roll.began(400f, 300f, f.now))
         repeat(3) { f.step() }
         assertTrue("说了留着哪一帧：" + f.told, f.told.any { it.startsWith("f") })
         f.roll.dragged(2.0, 400f, 300f, f.now)

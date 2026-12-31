@@ -281,9 +281,10 @@
   // ---- 手指拖着、会话里的程序自己翻页（Claude Code 的全屏界面收滚轮，less、man 收方向键）时盖在会挪的那几行上的一层：iPhone 的
   // ScrollVeil.swift（docs/dev/ios.md「滚动」、android.md「终端」）。拼哪几行、摆在哪是 App 定的（ui/TermRoll.kt、ui/ScrollVeil.kt，
   // 照 :kit 的 Scroll.kt），这里只管拷、拼、挪。App 说开始（r 第几次拖动）以后，xterm.js 每画好一帧（DOM 的画法：屏幕上一行一个 div），
-  // 每一行拷一份留着（最近 KEEP 帧，和上一次拼进来的那一帧），连同每一行的字交给 App（R第几次 编号 毫秒\n第 0 行的字\n第 1 行…；毫秒是
-  // 拷这一帧花的；带着第几次，上一次拖动拷的晚到了 App 认得出来）；App 认出整块挪了几行，说哪一帧的哪几行拼进来（g；还没盖上时先说
-  // 留着哪一帧，f：头一次盖上从它拷），每一帧说摆在哪（y 行）；一帧里说的几句攒成一条（z），一起办完再画，不会先照旧的位置画一帧。拷的是 xterm.js 自己画好的行，字体、颜色、字距照它的
+  // 每一行拷一份留着（最近 KEEP 帧，和上一次拼进来的那一帧），连同每一行的字交给 App（R第几次 编号 毫秒 最新 竖线 几行\n第 0 行的字\n
+  // 第 1 行…；毫秒是拷这一帧花的，最新：停在最新那一屏是 1，竖线、几行见 dock；带着第几次，上一次拖动拷的晚到了 App 认得出来）；App 认出
+  // 整块挪了几行，说哪一帧的哪几行（只占一边的窗口：哪几列）拼进来（g；还没盖上时先说留着哪一帧，f：头一次盖上从它拷），每一帧说摆在哪
+  // （y 行）；一帧里说的几句攒成一条（z），一起办完再画，不会先照旧的位置画一帧。拷的是 xterm.js 自己画好的行，字体、颜色、字距照它的
   // 样式（拼出来的那一条也叫 xterm-rows，行容器上的内联样式照抄），停在整行上时和底下画的一个像素都不差：撤掉（u）时看不出换过。
   // r0：到此为止，不再拷。
   // 会话不收滚轮、方向键时翻的是 xterm.js 自己的回滚（r 第几次 1；Mac 的「本地的回滚」）：屏幕整个盖上，App 让翻到哪一行（j 第几行
@@ -291,7 +292,9 @@
   // 画到了 App 让翻的第几次（R第几次 编号 毫秒 P 最新 最早 第几次，不带字）。开始时在回滚里放一个记号（清屏、擦行、滚动区域里插行删行
   // 只动屏幕上的那几行，碰不到它）：缓冲区满了挤掉最早的几行时它跟着往上挪，开始时屏幕最上面那一行一直认得出来；它跟着挤掉的行没了
   // （清了回滚）就说 X第几次。到此为止（e 第几行）翻到那一行，等那一帧画好了再撤掉盖着的（同一帧里换过去，看不出换过；不带第几行的
-  // 不翻：打了字、粘贴，停在最新那一屏的跟着 b 滚到最下面）
+  // 不翻：打了字、粘贴，停在最新那一屏的跟着 b 滚到最下面）。
+  // 普通屏幕上手指按着的也许是会话里的程序自己滚的一块（/btw、评审的窗口、Codex 翻着看的几屏），照屏幕上的字才认得出：App 先说 r 第几次 2，
+  // 照自己的回滚开始，每一帧连同字一起交过去；App 说 j 就是翻自己的（往后不带字），说 i 就是它，往后和程序自己翻页的一样
   var screenBox = box.querySelector('.xterm-screen');
   var rowsBox = box.querySelector('.xterm-rows');
   // 拷下的只留最近 KEEP 帧和钉住的那一帧（还没盖上时是 App 认过的上一帧，盖上以后是上一次拼进来的那一帧）；TermRollTest 的假页面照它
@@ -313,7 +316,8 @@
   var ending = false;
   var endTimer = 0;
 
-  function startLocal() {
+  // asks：还没定翻的是不是自己的回滚（r 第几次 2）
+  function startLocal(asks) {
     var b = term.buffer.active;
     // 记号放在回滚里：开始时屏幕最上面那一行在回滚里就放在它上，在最下面时放在回滚的最后一行（屏幕上的行会被程序擦掉、插行时往后挪）；
     // 还没有回滚时放在第 0 行（没什么可翻的，它没了就到此为止）
@@ -324,7 +328,7 @@
     } catch (e) {
       mark = null;
     }
-    var l = { epoch: rolling, mark: mark, off: mark ? mark.line - b.viewportY : b.viewportY, filled: 0 };
+    var l = { epoch: rolling, mark: mark, off: mark ? mark.line - b.viewportY : b.viewportY, filled: 0, asks: asks };
     local = l;
     if (mark) {
       mark.onDispose(function () {
@@ -352,6 +356,38 @@
     uncover();
   }
 
+  // 停靠在右边的窗口和它左边那一半的界线（:kit 的 ScreenPanel.Bar.find）：最右边那条从第 0 行起连着往下 8 行以上的竖线，[第几列, 几行]，
+  // 没有是 [0, 0]。第 0 行最右边是窗口的 ✕ 才找（wantsBar）
+  function dock() {
+    var b = term.buffer.active;
+    function at(y, x) {
+      var line = b.getLine(b.viewportY + y);
+      var cell = line && line.getCell(x);
+      return cell ? cell.getChars() : '';
+    }
+    var first = b.getLine(b.viewportY);
+    if (!first || !/✕$/.test(first.translateToString(true))) return [0, 0];
+    for (var x = term.cols - 2; x > 0; x--) {
+      var n = 0;
+      while (n < term.rows && at(n, x) === '│') n++;
+      if (n >= 8) return [x, n];
+    }
+    return [0, 0];
+  }
+
+  // 屏幕上每一行的字（行尾的空白去掉）；bar 是那条竖线在第几列时，每一行在那一列前面隔一个制表符（屏幕上的字里没有它）
+  function texts(bar) {
+    var b = term.buffer.active;
+    var out = [];
+    for (var y = 0; y < term.rows; y++) {
+      var line = b.getLine(b.viewportY + y);
+      if (!line) out.push('');
+      else if (bar > 0) out.push(line.translateToString(false, 0, bar) + '\t' + line.translateToString(true, bar));
+      else out.push(line.translateToString(true));
+    }
+    return out.join('\n');
+  }
+
   function snapshot() {
     if (!rowsBox) return;
     var top = localTop();
@@ -364,17 +400,17 @@
     snaps[id] = copy;
     for (var k in snaps) if (+k <= id - KEEP && +k !== pinned) delete snaps[k];
     var b = term.buffer.active;
+    var at;
+    var rows = '';
     if (local) {
-      var at = [top - b.viewportY, top - b.baseY, top, local.filled].join(' ');
-      post('R' + rolling + ' ' + id + ' ' + (performance.now() - t0).toFixed(1) + ' ' + at + '\n');
-      return;
+      at = [top - b.viewportY, top - b.baseY, top, local.filled];
+      if (local.asks) rows = texts(0);
+    } else {
+      var bar = dock();
+      at = [b.viewportY === b.baseY ? 1 : 0].concat(bar);
+      rows = texts(bar[0]);
     }
-    var rows = [];
-    for (var y = 0; y < term.rows; y++) {
-      var line = b.getLine(b.viewportY + y);
-      rows.push(line ? line.translateToString(true) : '');
-    }
-    post('R' + rolling + ' ' + id + ' ' + (performance.now() - t0).toFixed(1) + '\n' + rows.join('\n'));
+    post('R' + rolling + ' ' + id + ' ' + (performance.now() - t0).toFixed(1) + ' ' + at.join(' ') + '\n' + rows);
   }
   term.onRender(function () {
     if (ending) finishEnd();
@@ -392,8 +428,9 @@
     return Math.abs(per - h) < 0.5 ? per : h;
   }
 
-  // 拼进来：o.r 屏幕上在挪的那几行（[头, 尾)），o.d 不要了的几截，o.p 新的几截 [编号, 哪一帧, 头一行, 尾, 那一帧那头翻到了第几行]：
-  // 那一帧屏幕上的第「头一行 + 翻到的」行起，摆在第「头一行」行上（行号照 ScrollTape：开始时屏幕上的第 r 行是 r）
+  // 拼进来：o.r 屏幕上在挪的那几行（[头, 尾)），o.c 只盖这几列（[头, 尾)，没有是整个宽），o.d 不要了的几截，o.p 新的几截 [编号, 哪一帧,
+  // 头一行, 尾, 那一帧那头翻到了第几行]：那一帧屏幕上的第「头一行 + 翻到的」行起，摆在第「头一行」行上（行号照 ScrollTape：开始时屏幕上的
+  // 第 r 行是 r）
   function land(o) {
     if (!screenBox || !rowsBox) return;
     if (!veil) {
@@ -409,6 +446,14 @@
     // xterm.js 给行容器的字距（字宽和量的 W 差的那一点）、行高是内联的：拷的行挪进来照样要
     strip.style.letterSpacing = rowsBox.style.letterSpacing;
     strip.style.lineHeight = rowsBox.style.lineHeight;
+    if (o.c) {
+      // 只盖几列：行是整行拷的，往左挪过去，露出来的只有那几列
+      var w = term._core._renderService.dimensions.css.cell.width;
+      veil.style.left = o.c[0] * w + 'px';
+      veil.style.right = 'auto';
+      veil.style.width = (o.c[1] - o.c[0]) * w + 'px';
+      strip.style.left = -o.c[0] * w + 'px';
+    }
     region = o.r;
     veil.style.top = rowsBox.offsetTop + region[0] * lineH + 'px';
     veil.style.height = (region[1] - region[0]) * lineH + 'px';
@@ -541,7 +586,7 @@
         pinned = 0;
         place = 0;
         dropLocal();
-        if (rolling && a[1] === 1) startLocal();
+        if (rolling && a[1] > 0) startLocal(a[1] === 2);
         // 开始：马上重画一遍，拿到现在屏幕上的这一帧
         if (rolling) term.refresh(0, term.rows - 1);
         else uncover();
@@ -552,8 +597,13 @@
           var top = localTop();
           if (top !== null) term.scrollToLine(top - a[0]);
           if (a[1] > local.filled) local.filled = a[1];
+          local.asks = false;
           term.refresh(0, term.rows - 1);
         }
+        break;
+      case 'i':
+        // 拖的是屏幕上自己滚的一块：不是自己的回滚了（记号不要了，程序重画屏幕时它会没了）
+        dropLocal();
         break;
       case 'e':
         // 自己的回滚到此为止：翻到第 P 行（不带的不翻），这一帧画好了再撤掉盖着的（页面不画的话过一会儿也撤）

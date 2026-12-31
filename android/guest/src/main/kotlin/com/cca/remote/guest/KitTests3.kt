@@ -1,9 +1,10 @@
 // 协议核心的对照测试：ios/Tests/KitTests/main.swift 最后那一段——手指拖动终端时的平滑滚动（Scroll.kt / Scroll.swift，
-// docs/dev/ios.md「滚动」），一项对一项。KitTests.kt 的 kitTests 最后调它
+// docs/dev/ios.md「滚动」），一项对一项。KitTests.kt 的 kitTests 最后调它们（scrollChecks、panelChecks）
 package com.cca.remote.guest
 
 import com.cca.remote.kit.DragStats
 import com.cca.remote.kit.FramePacer
+import com.cca.remote.kit.ScreenPanel
 import com.cca.remote.kit.ScreenShift
 import com.cca.remote.kit.ScreenWatch
 import com.cca.remote.kit.ScrollFollow
@@ -17,6 +18,7 @@ import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sign
 
 /**
  * 照 Claude Code 2.1.336 全屏界面的样子造的几帧（40 行：往回翻时第 0 行是那一问、第 34 行是「Jump to bottom」，35–39 行是输入框那一截）
@@ -655,7 +657,359 @@ internal fun scrollChecks() {
             check(ended && off <= (if (claude) 1 else 0), "隔着网络拖（${tag}）：松手以后那头停在手指停下的那一行（差 ${off}）、停稳了")
         }
     }
+    // 拖屏幕上自己滚的一块（ScreenPanel，照真的几屏的大小）：Claude Code 的 /btw 一下方向键翻 3 行（上一次记下了的、头一次要学的），
+    // Antigravity、Codex 的一下一行，评审的窗口一下几行写在键里（全屏界面里收滚轮）。照样跟着手指走、不往回退，松手停在停得住的、离手指
+    // 最近的那一行；到了头停在头上
+    val keys = ScreenPanel.Means.Keys
+    val shifted = ScreenPanel.Means.Shifted
+    val spans = ScreenPanel.Means.Strides
+    val blocks = listOf(
+        Block("/btw", ScreenPanel(shifted, Span(7, 38)), 3, 3),
+        Block("/btw 头一次", ScreenPanel(shifted, Span(7, 38)), 3, 1),
+        Block("/btw 手机上", ScreenPanel(shifted, Span(6, 21)), 3, 3),
+        Block("agy 的 /btw", ScreenPanel(keys, Span(3, 34), above = 60), 1, 1),
+        Block("Codex 的记录", ScreenPanel(keys, Span(1, 40)), 1, 1),
+        Block("评审", ScreenPanel(spans, Span(5, 26), above = 60), 1, 1),
+        Block("评审 手机上", ScreenPanel(spans, Span(4, 12), above = 60), 1, 1),
+        Block("评审 全屏", ScreenPanel(ScreenPanel.Means.Mouse, Span(22, 30), above = 60), 1, 1),
+    )
+    for (b in blocks) {
+        val wheel = b.panel.means == ScreenPanel.Means.Mouse
+        var bad = 0
+        var moving = 0
+        var off = 0
+        var back = 0.0
+        var far = 0.0
+        var ended = true
+        for ((_, plan, fling) in plans) {
+            for (seed in 1L..3L) {
+                val r = drag(wheel, plan, fling = fling, panel = b.panel, key = b.key, step = b.step, seed = seed)
+                bad += r.bad
+                moving += r.moving
+                off = max(off, abs(r.final - r.rest))
+                back = max(back, r.back)
+                ended = ended && r.ended
+                // 松手停在离手指最近的、停得住的那一行（一格 3 行的差不到一格半）：和一格一行时停的比
+                if (fling == 0.0 && !wheel) {
+                    val one = drag(false, plan, panel = b.panel, key = 1, step = 1, seed = seed)
+                    far = max(far, abs(r.rest - one.rest).toDouble())
+                }
+            }
+        }
+        check(
+            moving > 0 && bad * 20 <= moving && back <= 0.25,
+            "拖屏幕上的一块（${b.name}）：跟着手指走（没跟上的 ${bad} / ${moving} 帧）、不往回退（${back} 行）",
+        )
+        check(
+            ended && off <= (if (wheel) 1 else 0) && far <= 2,
+            "拖屏幕上的一块（${b.name}）：松手停在离手指最近的、停得住的那一行（差 ${off}，离手指 ${far} 行）",
+        )
+        val stops = HashSet<Int>()
+        var slow = 0.0
+        var miss = 0
+        val uneven = listOf(Stroke(0.6, 10.0), Stroke(0.5, 35.0), Stroke(0.4, 5.0), Stroke(0.6, 25.0))
+        for (seed in 1L..3L) {
+            stops.add(drag(wheel, listOf(Stroke(1.0, 30.0)), top = 10, panel = b.panel, key = b.key, step = b.step, seed = seed).final)
+            for ((rtt, spikes) in listOf(0.3 to 0.0, 0.08 to 0.1)) {
+                val r = drag(wheel, uneven, rtt = rtt, spikes = spikes, panel = b.panel, key = b.key, step = b.step, seed = seed)
+                slow = max(slow, r.back)
+                miss = max(miss, abs(r.final - r.rest))
+            }
+        }
+        check(stops == setOf(10), "拖屏幕上的一块（${b.name}）：到顶停在顶上：${stops.sorted()}")
+        check(
+            slow <= 0.25 && miss <= (if (wheel) 1 else 0),
+            "拖屏幕上的一块（${b.name}）：来回长、时不时晚到一阵：不往回退（${slow} 行），停准（差 ${miss}）",
+        )
+    }
 }
+
+/**
+ * 屏幕上自己滚的一块（ScreenPanel）：照真的几屏造（Claude Code 2.1.358、Codex 0.180.0、Antigravity CLI 1.6.6）。认错了方向键会发到输入框里，
+ * 像又不是的都要认不出来
+ */
+internal fun panelChecks() {
+    val keys = ScreenPanel.Means.Keys
+    val shifted = ScreenPanel.Means.Shifted
+    val strides = ScreenPanel.Means.Strides
+    val mouse = ScreenPanel.Means.Mouse
+    val rule = "─".repeat(44)
+    val prompt = listOf("", rule, "❯", rule, "  ⏵⏵ auto mode on · ← for agents", "                        ◐ medium · /effort", "")
+
+    fun find(
+        tool: String,
+        rows: List<String>,
+        row: Int,
+        col: Int = 5,
+        cols: Int = 44,
+        tracking: Boolean = false,
+        bar: ScreenPanel.Bar? = null,
+    ): ScreenPanel? = ScreenPanel.find(tool, rows, cols, tracking, bar, row, col)
+
+    // Claude Code 的 /btw（44×24，问的话长、提示折成两行）：从第 first 条露起
+    fun aside(first: Int): List<String> = listOf(
+        "",
+        "❯ /btw what is the list, and why is this",
+        "  question so long that it certainly has to",
+        "  wrap on a narrow phone screen?",
+        "",
+        "  /btw what is the list, and why is this qu…",
+        "",
+    ) + (0 until 13).map { "    - SIDE line ${first + it} of 80" } + listOf("", "  ↑/↓ to scroll · c to copy · f to fork ·", "  esc to close", "")
+    val btw = ScreenPanel(shifted, Span(6, 21))
+    check(
+        listOf(5, 6, 12, 20, 22, 23).all { find("claude", aside(1), it) == btw } && find("claude", aside(1), 3) == null &&
+            find("claude", aside(1), 0) == null,
+        "自己滚的一块：Claude Code 的 /btw 收带 ⇧ 的方向键，按在它上面那几行对话上的不是",
+    )
+    val short = aside(1).subList(4, 20) + listOf("  ↑/↓ to scroll · c to copy · f to fork · esc to close", "")
+    check(find("claude", short, 8) == ScreenPanel(shifted, Span(2, 16)), "自己滚的一块：提示只有一行的 /btw")
+    check(
+        find("claude", aside(1).dropLast(1) + prompt, 12) == null && find("claude", aside(1).map { it.replace("esc to ", "or ") }, 12) == null,
+        "自己滚的一块：对话里写着那句提示、下面还有输入框的不是；没说 esc 的不是",
+    )
+    val line = "▔".repeat(44)
+    val full = listOf("❯ hello", "", "⏺ ok, done.", "", line) + aside(1).drop(5)
+    check(
+        find("claude", full, 10, tracking = true) == ScreenPanel(mouse, Span(6, 21)) &&
+            find("claude", full, 2, tracking = true) == ScreenPanel(mouse, Span(0, 4)) &&
+            find("claude", full.map { if (it == line) "" else it }, 10, tracking = true) == null,
+        "自己滚的一块：全屏界面里的 /btw 收滚轮，线上面的是对话；没有那条线的照整个屏幕",
+    )
+    check(
+        find("codex", aside(1), 12) == null && find("", aside(1), 12) == null && find("claude", aside(1), 24) == null &&
+            find("claude", emptyList(), 0) == null,
+        "自己滚的一块：别的工具不照 Claude Code 的认；屏幕外面的不是",
+    )
+
+    // 评审的窗口（44×24）：上面还有 up 行，里面露着 6 行
+    fun framed(inner: List<String>, close: String): List<String> =
+        listOf("╭" + "─".repeat(40) + close + "─╮") + inner.map { "│ " + it.padEnd(40) + " │" } + listOf("╰" + "─".repeat(42) + "╯")
+
+    fun review(up: Int, all: Int = 60, close: String = "✕", title: String = "↑↓ 翻看 · Esc 关上 · gpt"): List<String> {
+        val down = all - up - 6
+        val more = listOf(if (up > 0) "↑ $up more" else "", if (down > 0) "↓ $down more" else "").filter { it.isNotEmpty() }.joinToString(" · ")
+        val inner = listOf(title, "") + (0 until 6).map { "- finding ${up + it}" } + listOf(more, "", "ask: ...")
+        return listOf("⏺ ok, done.", "", "") + framed(inner, close) + listOf("") + prompt
+    }
+
+    fun window(up: Int?): ScreenPanel = ScreenPanel(strides, Span(4, 12), above = up)
+    check(
+        listOf(3, 4, 8, 12, 14, 15).all { find("claude", review(20), it) == window(20) } &&
+            listOf(1, 2, 16, 18).all { find("claude", review(20), it) == null },
+        "自己滚的一块：评审的窗口收写着几行的键，按在框外面的不是",
+    )
+    check(
+        find("claude", review(0), 8) == window(0) && find("claude", review(54), 8) == window(54) &&
+            find("claude", review(20, all = 1300), 8) == window(20) &&
+            find("claude", review(1234, all = 2000).map { it.replace("↑ 1234", "↑ 1,234") }, 8) == window(1234),
+        "自己滚的一块：窗口里写着上面还有几行（到头的只写一半）",
+    )
+    val still = review(20).map { if (ScreenPanel.isMore(it)) "│" + " ".repeat(42) + "│" else it }
+    check(
+        find("claude", still, 8) == null && find("claude", review(20, close = "─"), 8) == null &&
+            find("claude", review(20, title = "Esc 关上 · gpt"), 8) == null &&
+            find("claude", still, 8, tracking = true) == ScreenPanel(mouse, Span(4, 15)),
+        "自己滚的一块：没写还有几行的（装得下）、不是窗口的框（没有 ✕）、标题不是「↑↓ 翻看」开头的（别的 mod 的窗口、旧版 cca 的）在普通屏幕上不是",
+    )
+    check(
+        find("claude", review(20), 8, tracking = true) == ScreenPanel(mouse, Span(4, 12), above = 20) &&
+            find("claude", review(20), 1, tracking = true) == ScreenPanel(mouse, Span(0, 3)) && find("claude", review(20), 18, tracking = true) == null,
+        "自己滚的一块：全屏界面里窗口上面的是对话，下面的照整个屏幕",
+    )
+    check(
+        ScreenPanel.isMore("│ ↑ 45 more · ↓ 19 more │") && ScreenPanel.isMore("↓ 1,204 more") && !ScreenPanel.isMore("│ and 45 more │") &&
+            !ScreenPanel.isMore("│ ↑ more │") && !ScreenPanel.isMore("↑ 1 more · ↓ 2 more · 3") && !ScreenPanel.isMore(""),
+        "自己滚的一块：哪一行写着还有几行",
+    )
+
+    // 停靠在右边的（100 列，竖线在第 60 列、一直到第 34 行）：左边是对话（里面有张顶到第 0 行的表格），底下是输入框
+    val docked = (0 until 40).map { r ->
+        val left = if (r < 12) "│ a $r" + " ".repeat(20 - "$r".length) + "│ b │" else "talk $r"
+        val right = when (r) {
+            0 -> " ".repeat(38) + "✕"
+            31 -> "↑ 54 more"
+            33 -> "ask: ..."
+            else -> "- finding $r"
+        }
+        when {
+            r < 35 -> left.padEnd(60) + "│" + right
+            r == 35 || r == 37 -> "─".repeat(100)
+            r == 36 -> "❯"
+            else -> ""
+        }
+    }
+    val bar = ScreenPanel.Bar.find(40, 100) { r, c -> docked[r].getOrNull(c) }
+    check(
+        bar == ScreenPanel.Bar(60, 35) && ScreenPanel.Bar.find(40, 100) { r, c -> if (r < 7 && c == 60) '│' else null } == null &&
+            ScreenPanel.wantsBar("claude", true, docked[0]) && !ScreenPanel.wantsBar("claude", false, docked[0]) &&
+            !ScreenPanel.wantsBar("codex", true, docked[0]) && !ScreenPanel.wantsBar("claude", true, docked[1]),
+        "自己滚的一块：停靠着的窗口的竖线是最右边那一条，不到 8 行的不算；没有 ✕ 的不找",
+    )
+    check(
+        find("claude", docked, 10, 80, 100, true, bar) == ScreenPanel(mouse, Span(0, 35), Span(61, 100), 54) &&
+            find("claude", docked, 10, 20, 100, true, bar) == ScreenPanel(mouse, Span(0, 35), Span(0, 60)) &&
+            find("claude", docked, 36, 20, 100, true, bar) == null && find("claude", docked, 10, 80, 100, true) == null,
+        "自己滚的一块：停靠着的窗口、它左边的对话各看各的几列",
+    )
+
+    // Antigravity 的 /btw（展开了的，44×24）
+    fun agy(first: Int, hint: String? = null): List<String> =
+        listOf("  /work", "", " ┃ /btw what is the list", " ┃") + (0 until 14).map { " ┃   • SIDE line ${first + it} of 80" } +
+            (hint?.let { listOf(it) } ?: listOf(" ┃ ↑/↓ to scroll ($first-${first + 13} of 80) — Tab to", " ┃ collapse · Enter/Esc to dismiss")) +
+            listOf(rule, ">", rule, "? for shortcuts")
+    check(
+        listOf(2, 3, 10, 18, 19).all { find("agy", agy(52), it) == ScreenPanel(keys, Span(2, 18), above = 51) } &&
+            listOf(0, 1, 20, 21).all { find("agy", agy(52), it) == null },
+        "自己滚的一块：Antigravity 展开了的 /btw 收方向键",
+    )
+    check(
+        find("agy", agy(1, " ┃ ... (truncated) — Tab to expand · Enter/Esc to dismiss"), 10) == null &&
+            find("agy", agy(52).map { if (it == rule) "" else it }, 10) == null && find("agy", agy(52), 10, tracking = true) == null &&
+            find("claude", agy(52), 10) == null,
+        "自己滚的一块：没展开的、下面不是输入框的、开着鼠标上报的不是",
+    )
+
+    // Codex 翻着看的几屏
+    val pager = listOf("/ T R A N S C R I P T / / / / / / / / / / / /", "› hello") + (0 until 19).map { "  • line $it" } +
+        listOf("⌃space select", " ↑/↓ to scroll · pgup/pgdn to page", " q close")
+    check(
+        find("codex", pager, 0) == ScreenPanel(keys, Span(1, 24)) &&
+            find("codex", listOf("/ D I F F / / / / /") + pager.drop(1), 23) == ScreenPanel(keys, Span(1, 24)) &&
+            find("codex", pager, 5, tracking = true) == null && find("claude", pager, 5) == null && find("codex", pager.drop(1), 5) == null &&
+            find("codex", listOf("/ d i f f / / / / /") + pager.drop(1), 5) == null &&
+            find("codex", listOf("/ A / B /") + pager.drop(1), 5) == null,
+        "自己滚的一块：Codex 的记录、/diff 收方向键，对话不是",
+    )
+
+    check(
+        ScreenPanel.plain("a\u0000b\u0000 \u0000") == "a b" && ScreenPanel.plain("\u0000\u0000") == "" && ScreenPanel.plain("  对话 ") == "  对话",
+        "自己滚的一块：没写过的格子当空格，行尾的空白去掉",
+    )
+    val side = ScreenPanel(mouse, Span(0, 35), Span(61, 100), 54)
+    check(
+        side.inside(40, 5) == 34 to 61 && side.inside(3, 120) == 3 to 99 && btw.inside(2, 200) == 6 to 200 && btw.inside(9, 3) == 9 to 3,
+        "自己滚的一块：手指拖出去了的滚轮也报在它里面",
+    )
+    fun bytes(n: Int, means: ScreenPanel.Means, app: Boolean = false): String = String(ScreenPanel.bytes(n, means, app), Charsets.UTF_8)
+    check(
+        bytes(2, keys) == "\u001b[A\u001b[A" && bytes(-1, keys, app = true) == "\u001bOB" && bytes(1, shifted, app = true) == "\u001b[1;2A" &&
+            bytes(-2, shifted) == "\u001b[1;2B\u001b[1;2B" && bytes(0, keys) == "" && bytes(3, mouse) == "",
+        "自己滚的一块：方向键怎么写",
+    )
+    check(
+        (1..7).all { bytes(it, strides) == "\u001b[1;${it + 1}A" && bytes(-it, strides) == "\u001b[1;${it + 1}B" } &&
+            (8..14).all { bytes(it, strides) == "\u001b[18;${it - 6}~" && bytes(-it, strides) == "\u001b[19;${it - 6}~" } &&
+            bytes(20, strides, app = true) == "\u001b[18;8~" && bytes(0, strides) == "",
+        "自己滚的一块：一下几行写在修饰里，1～7 行方向键、8～14 行 F7、F8",
+    )
+    check(
+        window(3).same(window(40)) && !window(3).same(btw) && !window(3).same(null) &&
+            btw.cap == 10 && window(3).cap == 6 && window(null).cap == 3 && btw.burst(6) == 6 && window(3).burst(14) == 6 &&
+            ScreenPanel(mouse, Span(4, 12), above = 3).burst(8) == 4,
+        "自己滚的一块：还是不是那一块、一次最多几格",
+    )
+
+    // 只看那一块的几行（ScreenWatch）：说的都是屏幕上的行
+    val up3 = ScreenWatch.Seen.Moved(ScreenShift(3, 7, 20))
+    val w = ScreenWatch(aside(40), panel = btw)
+    check(
+        w.rows.size == 15 && w.region == null && w.see(aside(37), btw, 1.0) == up3 && w.region == Span(7, 20) &&
+            ScreenWatch(aside(40), Span(7, 20), btw).region == Span(7, 20) && ScreenWatch(aside(40), Span(2, 20), btw).region == null,
+        "只看一块：/btw 往回翻 3 行，挪的是屏幕上的第 7..<20 行",
+    )
+    check(
+        w.see(aside(37), null, 2.0) == ScreenWatch.Seen.Unsure && w.missing && !w.gone(2.1) && w.see(aside(34), btw, 2.15) == up3 &&
+            !w.missing && !w.gone(9.0),
+        "只看一块：有一帧不在（画了一半）先不发，回来了接着认",
+    )
+    w.see(aside(34), null, 3.0)
+    w.see(aside(34), null, 3.1)
+    check(w.missing && !w.gone(3.19) && w.gone(3.21), "只看一块：不见了 0.2 秒：没了")
+    val moved = ScreenWatch(aside(40), panel = btw)
+    moved.see(aside(40), ScreenPanel(shifted, Span(4, 21)), 1.0)
+    check(moved.missing && moved.gone(1.0), "只看一块：换了地方（长高了）马上算没了")
+
+    // 窗口里只露 6 行：它自己写着上面还有几行，一下挪得再多也认得出；只写了数、别的还没画完的不算
+    fun seen(from: Int, next: List<String>, up: Int?): Pair<ScreenWatch.Seen, Boolean> {
+        val one = ScreenWatch(review(from), panel = window(if (up == null) null else from))
+        val s = one.see(next, window(up), 1.0)
+        return Pair(s, one.stirred)
+    }
+
+    fun shift(k: Int): ScreenWatch.Seen = ScreenWatch.Seen.Moved(ScreenShift(k, 6, 12))
+    check(
+        seen(40, review(39), 39).first == shift(1) && seen(40, review(35), 35).first == shift(5) && seen(20, review(29), 29).first == shift(-9),
+        "只看一块：照窗口自己写的数认：1 行、5 行（只剩一行对得上）、9 行（一行都不剩）",
+    )
+    val half = seen(40, review(40), 35)
+    val blind = seen(40, review(35), null)
+    check(
+        half == ScreenWatch.Seen.Unsure to false && blind == ScreenWatch.Seen.Unsure to true,
+        "只看一块：数变了、画面还没动的等下一帧；没写数的一下挪 5 行认不出来，只知道动了",
+    )
+
+    // 一格翻几行照传回来的学（WheelPacer）：先发一格看看，见到了再接着发；次数、没见到的几行都不超过这一块装得下的
+    fun pacer(means: ScreenPanel.Means, panel: ScreenPanel?): WheelPacer = WheelPacer(means, panel, screen = 24, rtt = 0.1, leading = true)
+    val k = pacer(shifted, btw)
+    val whole = pacer(keys, null)
+    val tall = pacer(strides, ScreenPanel(strides, Span(4, 25), above = 3))
+    val full24 = pacer(mouse, ScreenPanel(mouse, Span(4, 12), above = 3))
+    check(
+        k.burst == 6 && k.rush == 7 && k.cap == 10 && k.learns && k.step == 1 && whole.rush == 12 && !whole.learns &&
+            pacer(strides, window(3)).burst == 6 && tall.burst == 14 && tall.rush == 14 && !tall.learns &&
+            full24.burst == 3 && full24.rush == 4 && !full24.learns,
+        "一格几行：只有收方向键的一块要学；一次最多几格照那一块多高",
+    )
+    val one = k.due(10.0, 40.0, 1.0)
+    val none = k.due(12.0, 40.0, 1.06)
+    k.moved(3, 1.1)
+    val some = k.due(13.0, 40.0, 1.12)
+    check(
+        one == 1 && none == 0 && k.step == 3 && k.confirmed == 3 && some == 2 && k.asked == 9,
+        "一格几行：头一格一共翻了 3 行，接着一次发 2 格（不到 7 行）：$one $none $some",
+    )
+    k.moved(6, 1.2)
+    check(k.rest(16.4) == 15 && k.rest(16.6) == 18 && k.toward(1.3) == 2, "一格几行：松手停在停得住的、离手指最近的那一行")
+    k.moved(1, 1.4) // 到头了，两格只翻了一行
+    k.expire(2.2)
+    check(k.goal == 10 && k.confirmed == 10 && !k.pending && k.toward(2.3) == 0 && k.arrived(2.9), "一格几行：到了头停在那头停下的地方")
+
+    // 画面动了、可认不出挪了几行：手指走几行就发几格，不当没翻一遍一遍再要
+    val b = pacer(shifted, btw)
+    var sent = 0
+    for (i in 0 until 240) {
+        val t = 1 + i / 60.0
+        val f = min(20.0, i / 3.0)
+        val n = b.due(f, if (f < 20) 20.0 else 0.0, t, hold = f >= 20 && t > 2.2)
+        sent += n
+        if (n != 0 || i % 7 == 3) b.stirred()
+        b.expire(t)
+    }
+    check(b.blind && sent > 5 && sent <= 24, "认不出挪了几行：手指走 20 行一共发 $sent 格，按着不动不再发")
+
+    // 一下几行写在键里的（评审的窗口）：一次只一下在路上，传回来（或者该传回来的时候过了）才有下一下；只翻了一截的是碰到了头，剩下的不等
+    val s = pacer(strides, ScreenPanel(strides, Span(4, 25), above = 60))
+    val first = s.due(6.0, 30.0, 1.0)
+    val held = s.due(12.0, 30.0, 1.2)
+    s.moved(first, 1.21)
+    val next = s.due(14.0, 30.0, 1.22)
+    val lost = s.due(20.0, 30.0, 1.6)
+    check(
+        first in 7..14 && held == 0 && next > 0 && lost > 0 && s.confirmed == first && s.asked == first + next + lost,
+        "一次只一下在路上：$first $held $next $lost",
+    )
+    val e = pacer(strides, ScreenPanel(strides, Span(4, 25), above = 2))
+    val asked = e.due(6.0, 30.0, 1.0)
+    e.moved(2, 1.1)
+    check(
+        asked > 2 && !e.pending && e.expected(1.1) == null && e.rest(9.0) == 2 && e.due(1.0, -30.0, 1.12) < 0,
+        "只翻了一截：到头了，马上往回翻得动",
+    )
+}
+
+/** 拖屏幕上自己滚的一块（Swift 的元组）：叫什么、哪一块、一下方向键翻几行、上一次记下的是几行 */
+private class Block(val name: String, val panel: ScreenPanel, val key: Int, val step: Int)
 
 /** 隔着网络拖用的伪随机数（Swift 的 Lcg：64 位的线性同余，乘、加照 2 的 64 次方绕回，取高 53 位） */
 private class Lcg(var s: Long) {
@@ -684,7 +1038,7 @@ private data class BackPlan(
 
 /**
  * drag 的结果（Swift 的元组）：手指带着走的几帧里没跟上的、一共几帧，拉过头最多几行（还没拼上、空着的也算），松手停在哪一行，
- * 撤掉以后那头最后停在哪一行，撤掉时停稳了没有，手指按着、惯性带着时画面往回退得最多的几行
+ * 撤掉以后那头最后停在哪一行，撤掉时停稳了没有，手指按着、惯性带着时画面往回退得最多的几行，传回来的一帧里挪得最多的几行
  */
 private data class Dragged(
     val bad: Int,
@@ -694,11 +1048,15 @@ private data class Dragged(
     val final: Int,
     val ended: Boolean,
     val back: Double,
+    val jump: Int,
 )
 
 /**
  * 隔着网络拖一次（KitTests 的 drag，一句对一句）：手指照 plan 走（松手时每秒还走 fling 行就照惯性滑），那头 top 行到顶，来回 rtt 秒，
- * stall（从什么时候起卡多久）里该到的卡完了才到，spikes 是多少的一次晚到一阵；known：认出过会挪的那一块（一按下就盖上）
+ * stall（从什么时候起卡多久）里该到的卡完了才到，spikes 是多少的一次晚到一阵；known：认出过会挪的那一块（一按下就盖上）。
+ * panel：拖的是屏幕上的一块（ScreenPanel）；收方向键的一格翻 key 行（step：上一次记下的），分几帧翻完（实测 Claude Code 2.1.358 的 /btw：
+ * 一次收到 6 下，18 行分 13、4、1 三帧；3 下的 9 行分 6、3），到了头只翻得了一截；一下几行写在修饰里的（Strides）照写的翻，几下前后脚到、
+ * 一起读到的一下都不翻
  */
 private fun drag(
     claude: Boolean,
@@ -710,13 +1068,18 @@ private fun drag(
     spikes: Double = 0.0,
     known: Boolean = true,
     hz: Double = 120.0,
+    panel: ScreenPanel? = null,
+    key: Int = 1,
+    step: Int = 1,
     seed: Long,
 ): Dragged {
     val rng = Lcg(seed * 7919 + 17)
-    val region = Span(1, 34)
+    val region = if (panel != null) Span(1, panel.rows.count - 1) else Span(1, 34)
+    val arrows = panel?.means == ScreenPanel.Means.Keys || panel?.means == ScreenPanel.Means.Shifted
+    val strides = panel?.means == ScreenPanel.Means.Strides
     // 每一帧多长：App 照屏幕最高（120）走，主线程跟不上时降到 60（FramePacer）
     val dt = 1.0 / hz
-    val pacer = WheelPacer(rtt = 0.1, leading = true, reach = WheelPacer.reach(40))
+    val pacer = WheelPacer(panel?.means ?: ScreenPanel.Means.Mouse, panel, screen = 40, rtt = 0.1, leading = true, step = step)
     val follow = ScrollFollow()
     val tape = ScrollTape(ScrollTape.keep(40))
     val writes = ArrayList<Pair<Double, Int>>()
@@ -726,6 +1089,11 @@ private fun drag(
     var lastUp = 0.0
     var lastDown = 0.0
     var lastWrite = -10.0
+
+    // 收方向键的：收到了还没翻的几行、下一帧什么时候翻；传回来的一帧（几帧攒在一起的）里挪得最多的几行
+    var pending = 0
+    var turn = 0.0
+    var jump = 0
 
     // spikes：这么多的一次晚到 0.15–0.35 秒（Wi-Fi 时不时卡一下、那头画一帧慢）
     fun oneWay(): Double {
@@ -738,6 +1106,35 @@ private fun drag(
 
     // 到了的几下那头翻（像 Claude Code 的照它的样子多翻、少翻），画好的一帧（挪得多的分两帧）传回来
     fun deliver(until: Double) {
+        while (arrows) {
+            val w = writes.firstOrNull()
+            if (w != null && w.first <= until && (pending == 0 || w.first <= turn)) {
+                writes.removeAt(0)
+                if (pending == 0) turn = max(turn, w.first + 0.003)
+                pending += w.second * key
+            } else if (pending != 0 && turn <= until) {
+                val n = min(abs(pending), max(4, abs(pending) * 3 / 4)) * pending.sign
+                val before = remote
+                pending -= n
+                remote = max(0, min(top, remote + n))
+                lastDown = max(lastDown, late(turn + oneWay()))
+                turn += 0.016
+                if (remote != before) frames.add(lastDown to remote)
+            } else {
+                return
+            }
+        }
+        while (strides && writes.isNotEmpty() && writes[0].first <= until) {
+            val w = writes[0]
+            val same = writes.takeWhile { it.first - w.first < 0.002 }.size
+            repeat(same) { writes.removeAt(0) }
+            val to = max(0, min(top, remote + w.second))
+            if (same != 1 || to == remote) continue
+            jump = max(jump, abs(to - remote))
+            remote = to
+            lastDown = max(lastDown, late(w.first + 0.016 + oneWay()))
+            frames.add(lastDown to remote)
+        }
         while (writes.isNotEmpty() && writes[0].first <= until) {
             val w = writes.removeAt(0)
             var lines = abs(w.second)
@@ -822,6 +1219,8 @@ private fun drag(
         if (at != null && at != seen) {
             val before = pacer.confirmed
             pacer.moved(at - seen, now)
+            pacer.fit(region)
+            jump = max(jump, abs(at - seen))
             seen = at
             if (covered) {
                 tape.land(region, pacer.confirmed)
@@ -838,6 +1237,7 @@ private fun drag(
                 }
                 follow.hold(pacer.confirmed.toDouble())
                 peak = follow.position
+                heading = pacer.heading.toDouble()
             }
         }
         if (touching) {
@@ -900,5 +1300,6 @@ private fun drag(
     }
     // 撤掉以后还在路上的照样到：那头最后停在哪
     deliver(Double.POSITIVE_INFINITY)
-    return Dragged(bad, moving, blank, rest, remote, ended, back)
+    if (arrows) rest = pacer.goal ?: rest // 到了头、一格翻几行的停不住的那一行：照最后定下来的
+    return Dragged(bad, moving, blank, rest, remote, ended, back, jump)
 }

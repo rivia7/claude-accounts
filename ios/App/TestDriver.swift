@@ -30,7 +30,10 @@ import UIKit
 ///   veil 盖着的那一层摆了几次 …`（后面几项见 SizedTerminalView 的 Roll.metrics）。接着等第 0 行换成另一个（测试退出那个程序、再开一个
 ///   画面晚 80 毫秒传回来的），往下拖 24 行（0.8 秒）、松手时每秒还走 30 行 → `swiped …`。再等第 0 行换成只比一屏多 9 行、像 less 那样收方向键的，
 ///   手机上打一个空格（会话照手机排），往下拖 12 行、松手时每秒 60 行（甩到顶）→ `swiped …`，马上往上拖 20 行、每秒 60 行（甩回最下面）→
-///   `swiped …`（头一个不是滚轮是 `swiped fail not-wheel`，没等到是 `not-ready` / `not-lagged` / `not-again` / `not-sized`，后面是那时的样子）
+///   `swiped …`。最后等第 0 行换成画在普通屏幕上的一块：像 Claude Code 的 /btw 那样一下方向键翻 3 行的、像评审的窗口那样一下翻几行写在
+///   修饰里的（画面晚 80 毫秒），各先打一个空格、往下拖 12 行（0.5 秒）、松手时每秒 30 行，松手的那一刻各截一张（swipe-btw.png、swipe-pane.png）→
+///   `swiped …`（头一个不是滚轮是 `swiped fail not-wheel`，没等到是 `not-ready` / `not-lagged` / `not-again` / `not-sized` / `not-btw` /
+///   `not-pane`，后面是那时的样子）
 /// - `-test-sizes`：终端照多大排了 → `shown 列 行`；报给会话的这台手机的窗口大小 → `natural 列 行`
 /// - `-test-push-only`：「已关闭的会话也推送」关掉（只推 App 里开着的会话）
 /// - `-test-push-token <十六进制>`：不向 Apple 要推送令牌，用这个；当作允许发通知、不弹那一问。配好以后在服务器上登记 →
@@ -197,8 +200,11 @@ enum TestDriver {
     /// -test-swipe（见最上面）
     private static func swipe(_ t: TerminalSession) async -> Bool {
         let v = TerminalSurface.of(t).view
-        let ready = { v.testRows().first?.contains("scroll ready") == true && v.scrollTarget != .native }
-        guard await until(30, ready) else {
+        // native：画在普通屏幕上的（不开鼠标上报、不进备用屏幕）
+        func ready(_ native: Bool = false) -> Bool {
+            v.testRows().first?.contains("scroll ready") == true && (v.scrollTarget == .native) == native
+        }
+        guard await until(30, { ready() }) else {
             say("swiped fail not-ready")
             return false
         }
@@ -208,9 +214,9 @@ enum TestDriver {
             return false
         }
         // 测试那头退出、马上再开下一个（第 0 行写着，和这一个不一样）
-        func next(_ why: String) async -> Bool {
+        func next(_ why: String, native: Bool = false) async -> Bool {
             let first = v.testRows().first
-            guard await until(30, { ready() && v.testRows().first != first }) else {
+            guard await until(30, { ready(native) && v.testRows().first != first }) else {
                 say("swiped fail \(why) \(v.scrollTarget) [\(v.testRows().first ?? "")]")
                 return false
             }
@@ -223,25 +229,37 @@ enum TestDriver {
         guard await swiped(v, rows: 24, seconds: 0.8, fling: 30, shots: false) else { return false }
         // 再一个短的（中间那一下不一定看得到）
         guard await next("not-again") else { return false }
-        // 方向键算打字（会话照最后打字的那一处排：列数照手机的）：手机上先打一个空格（那个程序不理它），等会话照手机排好、照新的
-        // 大小画好再拖
+        // 方向键算打字（会话照最后打字的那一处排：列数照手机的，测试那头每开一个程序又照它的）：手机上先打一个空格（那个程序不理它），
+        // 等会话照手机排好、照新的大小画好（最后有字的那一行是 last）再拖
         let surface = TerminalSurface.of(t)
-        t.send([0x20])
-        guard await until(30, {
-            v.testSize().cols == surface.size.cols && ready() && v.testRows().last?.hasPrefix("offset") == true
-        }) else {
-            say("swiped fail not-sized \(v.testSize().cols)x\(v.testSize().rows) [\(v.testRows().last ?? "")]")
-            return false
+        func sized(_ last: String, native: Bool = false) async -> Bool {
+            t.send([0x20])
+            guard await until(30, {
+                v.testSize().cols == surface.size.cols && ready(native) && v.testRows().last(where: { !$0.isEmpty })?.contains(last) == true
+            }) else {
+                say("swiped fail not-sized \(v.testSize().cols)x\(v.testSize().rows) [\(v.testRows().last ?? "")]")
+                return false
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+            return true
         }
-        try? await Task.sleep(for: .milliseconds(300))
+        guard await sized("offset") else { return false }
         guard await swiped(v, rows: 12, seconds: 0.3, fling: 60, shots: false) else { return false }
-        return await swiped(v, rows: -20, seconds: 0.3, fling: -60, shots: false)
+        guard await swiped(v, rows: -20, seconds: 0.3, fling: -60, shots: false) else { return false }
+        // 普通屏幕上自己滚的一块：像 Claude Code 的 /btw（一下方向键 3 行），像评审的窗口（一下几行写在键的修饰里，画面晚 80 毫秒）
+        guard await next("not-btw", native: true), await sized("to scroll", native: true) else { return false }
+        guard await swiped(v, rows: 12, seconds: 0.5, fling: 30, shots: false, name: "swipe-btw") else { return false }
+        guard await next("not-pane", native: true), await sized("╰", native: true) else { return false }
+        return await swiped(v, rows: 12, seconds: 0.5, fling: 30, shots: false, name: "swipe-pane")
     }
 
     /// 拖一下（SizedTerminalView.testSwipe），停稳了说出来
-    private static func swiped(_ v: SizedTerminalView, rows: Double, seconds: Double, fling: Double, shots: Bool) async -> Bool {
+    private static func swiped(_ v: SizedTerminalView, rows: Double, seconds: Double, fling: Double, shots: Bool, name: String? = nil) async -> Bool {
         let got: String = await withCheckedContinuation { c in
-            v.testSwipe(rows: rows, seconds: seconds, fling: fling, halfway: { if shots { shot("swipe-1") } }, done: { c.resume(returning: $0) })
+            v.testSwipe(rows: rows, seconds: seconds, fling: fling, halfway: {
+                if shots { shot("swipe-1") }
+                if let name { shot(name) }
+            }, done: { c.resume(returning: $0) })
         }
         if shots { shot("swipe-2") }
         say(got.hasPrefix("no") ? "swiped fail " + got : "swiped " + got)

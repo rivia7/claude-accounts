@@ -1,6 +1,7 @@
 package com.cca.remote.ui
 
 import com.cca.remote.kit.FramePacer
+import com.cca.remote.kit.ScreenPanel
 import com.cca.remote.kit.ScreenWatch
 import com.cca.remote.kit.ScrollFollow
 import com.cca.remote.kit.ScrollTape
@@ -16,8 +17,23 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 
-/** 现在上下拖是什么（iPhone 的 SizedTerminalView.ScrollTarget）：xterm.js 自己的回滚、滚轮（会话开着鼠标上报）、方向键（备用屏幕上没开鼠标上报） */
+/**
+ * 现在上下拖是什么（iPhone 的 SizedTerminalView.ScrollTarget）：xterm.js 自己的回滚、滚轮（会话开着鼠标上报）、方向键（备用屏幕上没开鼠标
+ * 上报）。手指按着的是屏幕上自己滚的一块时另算（TermRoll.decide）
+ */
 internal enum class ScrollTarget { Native, Wheel, Arrows }
+
+/**
+ * 页面交来的一帧里屏幕上的字：raw 是每一行的，bar 是停靠着的窗口和它左边那一半的界线（有它时每一行在那一列前面隔着一个制表符）。行尾的
+ * 空白在这里去掉：没写过的格子 xterm.js 不给，程序自己写的空格它留着（ScreenPanel.plain：iPhone 的一样）
+ */
+internal class ScreenText(private val raw: List<String>, val bar: ScreenPanel.Bar? = null) {
+    val rows: List<String> = raw.map { ScreenPanel.plain(if (bar == null) it else it.replace("\t", "")) }
+
+    /** 只要界线左边、右边这几列的（ScreenPanel.cols） */
+    fun within(cols: Span): List<String> =
+        raw.map { ScreenPanel.plain(if (cols.lowerBound == 0) it.substringBefore('\t') else it.substringAfter('\t', "").drop(1)) }
+}
 
 /**
  * 手指拖着、会话里的程序自己翻页（iPhone 的 SizedTerminalView「拖动」，docs/dev/ios.md「滚动」、android.md「终端」）：手指拖到哪
@@ -25,12 +41,17 @@ internal enum class ScrollTarget { Native, Wheel, Arrows }
  * 那一帧里的那几行拼进 ScrollVeil（盖在会挪的那几行上），ScrollFollow 定那一层每一帧摆在哪（tick：每一帧一次，TermView 经 Choreographer
  * 叫 vsync）。松手后照惯性滑，停在手指（惯性）停下的那一行（那头翻过了的退回来），盖着的撤掉。xterm.js 自己的回滚（Native）也归这里：
  * Mac 的「本地的回滚」，页面在几个整行上画的几帧拼成一条跟着手指走（LocalFill 定让页面翻到哪一行画），停下时页面翻到停的那一行、
- * 画好了再撤掉盖着的。行数往下拖、往回看是正。不碰 android.*：手指、页面、每一帧经 Host，单元测试在 JVM 上直接调
+ * 画好了再撤掉盖着的。手指按着的是屏幕上自己滚的一块（ScreenPanel：普通屏幕上的 /btw、评审的窗口、Codex 翻着看的几屏，全屏界面里只占一块的
+ * 窗口）时拖的是它：屏幕上的字在页面那儿，页面交来按下时的那一帧才定（decide）。行数往下拖、往回看是正。不碰 android.*：手指、页面、每一帧
+ * 经 Host，单元测试在 JVM 上直接调
  */
 internal class TermRoll(private val host: Host, private val pace: DragPace = DragPace.shared) {
     interface Host {
         /** 现在上下拖是什么 */
         val target: ScrollTarget
+
+        /** 会话里是哪个工具（SessionInfo.tool）：认屏幕上自己滚的一块用；这时没有那种东西的（发不了键、备用屏幕上没开鼠标上报）是 null */
+        val tool: String?
 
         /** 终端照多大排了（列、行）；还没排好是 null */
         val grid: Pair<Int, Int>?
@@ -38,24 +59,33 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
         /** 一行多高（CSS 像素，终端原样大小时的：松手后的惯性照它算多快算停了） */
         val cell: Double
 
-        /** 说给页面（assets/term/term.js：r 第几次（本地的回滚带 1）、r0、f 留着第几帧、g、y、u、j 翻过去画、e 到此为止，一帧里的几句攒成一条 z） */
+        /** x、y（TermView 的坐标）在屏幕上的第几行、第几列（终端外面的算最近的那一格）；还没排好是 null */
+        fun cellAt(x: Float, y: Float): Pair<Int, Int>?
+
+        /**
+         * 说给页面（assets/term/term.js：r 第几次（本地的回滚带 1，还没定的带 2）、i 定了是屏幕上自己滚的一块、r0、f 留着第几帧、g、y、u、
+         * j 翻过去画、e 到此为止，一帧里的几句攒成一条 z）
+         */
         fun tell(s: String)
 
-        /** n 格滚轮（往回看是正：往上），在 x、y（TermView 的坐标）那一格；几格一次写出去 */
-        fun wheel(n: Int, x: Float, y: Float)
+        /** n 格滚轮（往回看是正：往上），在第 row 行、第 col 列；几格一次写出去 */
+        fun wheel(n: Int, row: Int, col: Int)
 
-        /** n 下方向键（往回看是正：上），照程序要的写法一次写出去 */
-        fun arrows(n: Int)
+        /** n 下键（往回看是正：上），照 means 写（ScreenPanel.bytes），一次写出去 */
+        fun keys(n: Int, means: ScreenPanel.Means)
 
         /** 每一帧叫一次 tick：开、关 */
         fun frames(on: Boolean)
     }
 
-    /** 页面拷下的一帧：编号、每一行的字、本地的回滚那时翻到了第几行（Swift 的元组） */
-    private class Drawn(val frame: Int, val rows: List<String>, val at: Int = 0, val ms: Double = 0.0)
+    /** 页面拷下的一帧：编号、屏幕上的字、停在最新那一屏没有、本地的回滚那时翻到了第几行（Swift 的元组） */
+    private class Drawn(val frame: Int, val text: ScreenText, val newest: Boolean, val at: Int = 0, val ms: Double = 0.0)
 
-    /** 认出来的会挪的那一块（屏幕上的行）、那时终端多大（Swift 的元组） */
-    private class Known(val region: Span, val cols: Int, val rows: Int)
+    /** 认出来的会挪的那几行（屏幕上的行）、那时终端多大、拖的是哪一块（null 是整个屏幕）、一格翻几行（Swift 的元组） */
+    private class Known(val region: Span, val cols: Int, val rows: Int, val panel: ScreenPanel?, val step: Int)
+
+    /** 手指按在哪一格、那时终端多大（Swift 的元组） */
+    private class Grab(val row: Int, val col: Int, val cols: Int, val rows: Int)
 
     /** testSwipe 当成的那一下手指（Swift 的元组）：moved 是已经拖了几行 */
     private class Swipe(val rows: Double, val seconds: Double, val fling: Double, val start: Double, val halfway: () -> Unit, val done: (String) -> Unit) {
@@ -69,12 +99,25 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
     private class Roll(
         val epoch: Int,
         val target: ScrollTarget,
-        val cols: Int,
-        val rows: Int,
+        val grab: Grab,
         val cell: Double,
-        val pacer: WheelPacer,
+        var pacer: WheelPacer,
         val drag: FramePacer.Drag,
     ) {
+        val cols: Int get() = grab.cols
+        val rows: Int get() = grab.rows
+
+        /** 页面还没交来按下时的那一帧：手指按着的是不是屏幕上自己滚的一块还不知道（decide） */
+        var asking = true
+
+        /** 拖的是屏幕上自己滚的哪一块（null 是整个屏幕、xterm.js 自己的回滚）；拿什么滚；上一次拖它时认出来的会挪的那几行：一按下就盖上 */
+        var panel: ScreenPanel? = null
+        var means = whole(target)
+        var known: Span? = null
+
+        /** 翻的是 xterm.js 自己的回滚（没定的先照它）；不是的是程序自己翻页 */
+        val own: Boolean get() = target == ScrollTarget.Native && panel == null
+
         val follow = ScrollFollow()
 
         /** 认过的上一帧（按下时那一帧交来以后才有） */
@@ -176,6 +219,15 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
     /** 上一次认出来的会挪的那一块：下一次一按下就能盖上，不用等认出来 */
     private var known: Known? = null
 
+    /** 手指按在哪一格：拖的是哪一块照它认（拖着的时候手指早就不在那儿了） */
+    private var grabbed: Grab? = null
+
+    /**
+     * 手指这一次拖的是普通屏幕上自己滚的一块：它中途停了（会话照手机改排了、那一块关了）的话，剩下的那一段只接着认那一块，不改去翻回滚（画面照
+     * 新的大小画好以前认不出来，翻上去了的更认不出来；iPhone 按下时就定了，也是这样）
+     */
+    private var onPanel = false
+
     /** 上一次估出来的来回要多久、程序是不是照着翻（同一个会话里差不多） */
     private var rttSeen = 0.15
     private var leadSeen = false
@@ -251,7 +303,7 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
     fun touchDown() {
         val r = roll ?: return
         if (r.released) {
-            if (r.target == ScrollTarget.Native) end()
+            if (r.own) end()
             return
         }
         if (!r.gliding) return
@@ -271,9 +323,14 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
         return true
     }
 
-    /** 上下拖起来了：这一次归这里（回 true）；终端还没排好、页面还没量好一格多大时不归（TermView 照旧一行一行地翻 xterm.js 的回滚） */
-    fun began(now: Double): Boolean {
-        val r = roll ?: start(now) ?: return false
+    /**
+     * 上下拖起来了（手指按在 x、y）：这一次归这里（回 true）；终端还没排好、页面还没量好一格多大时不归（TermView 照旧一行一行地翻 xterm.js
+     * 的回滚）
+     */
+    fun began(x: Float, y: Float, now: Double): Boolean {
+        grab(x, y)
+        if (roll == null) onPanel = false
+        val r = roll ?: start(x, y, now) ?: return false
         r.touching = true
         r.held = false
         r.gliding = false
@@ -284,8 +341,9 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
 
     /** 拖着：手指又走了 lines 行，在 x、y */
     fun dragged(lines: Double, x: Float, y: Float, now: Double) {
-        // 拖着的时候这一次拖动停了（会话改了大小：按方向键翻 less 算打字，会话改成照手机排；程序换了）：照新的画面接着拖
-        val r = roll ?: start(now) ?: return
+        // 拖着的时候这一次拖动停了（会话改了大小：按方向键翻 less 算打字，会话改成照手机排；程序换了、拖的那一块关了）：照新的画面接着拖
+        // （拖的是屏幕上自己滚的一块的，只接着拖它：onPanel）
+        val r = roll ?: start(x, y, now) ?: return
         r.finger += lines
         r.x = x
         r.y = y
@@ -310,24 +368,28 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
         settle(r, now)
     }
 
-    /** 页面刚拷下的一帧（第 epoch 次拖动里的第 frame 帧，每一行的字；拷它花了 ms 毫秒）：下一次 tick 里处理，没处理的只留最新的一帧 */
-    fun drew(epoch: Int, frame: Int, rows: List<String>, ms: Double) {
+    /**
+     * 页面刚拷下的一帧（第 epoch 次拖动里的第 frame 帧，屏幕上的字；newest：停在最新那一屏；拷它花了 ms 毫秒）：下一次 tick 里处理，没处理的
+     * 只留最新的一帧
+     */
+    fun drew(epoch: Int, frame: Int, text: ScreenText, ms: Double, newest: Boolean = true) {
         val r = roll ?: return
-        if (epoch != r.epoch || r.target == ScrollTarget.Native) return
+        if (epoch != r.epoch || r.own) return
         // 按下时的那一帧还没处理：留着它，认的从它算起（之后的不顶掉）
         if (r.watch == null && r.drawn != null) return
-        r.drawn = Drawn(frame, rows, ms = ms)
+        r.drawn = Drawn(frame, text, newest, ms = ms)
         r.drag.drew(ms)
     }
 
     /**
      * 本地的回滚：页面刚画好的一帧（第 epoch 次拖动里的第 frame 帧；那时翻到了 at、能翻到 lo..hi，让翻过去画的已经画到了第 filled 次；
-     * 拷它花了 ms 毫秒）：下一次 tick 里拼进去，没处理的只留最新的一帧（每一帧都是整屏、知道翻到了哪）
+     * 拷它花了 ms 毫秒）：下一次 tick 里拼进去，没处理的只留最新的一帧（每一帧都是整屏、知道翻到了哪）。text：还没定拖的是不是屏幕上自己滚的
+     * 一块（说了 r 第几次 2）时屏幕上的字也带来
      */
-    fun drewLocal(epoch: Int, frame: Int, ms: Double, at: Int, lo: Int, hi: Int, filled: Int) {
+    fun drewLocal(epoch: Int, frame: Int, ms: Double, at: Int, lo: Int, hi: Int, filled: Int, text: ScreenText = NO_TEXT) {
         val r = roll ?: return
         if (epoch != r.epoch || r.target != ScrollTarget.Native) return
-        r.drawn = Drawn(frame, emptyList(), at, ms)
+        r.drawn = Drawn(frame, text, at == lo, at, ms)
         r.local = lo to hi
         r.filled = max(r.filled, filled)
         r.drag.drew(ms)
@@ -336,49 +398,98 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
     /** 本地的回滚：页面认不出开始时的那一行了（清了回滚、挤掉的行多过了它）：到此为止，不再翻 */
     fun lost(epoch: Int) {
         val r = roll ?: return
-        if (epoch == r.epoch && r.target == ScrollTarget.Native) end(keep = true)
-    }
-
-    /** 这边打了字、粘贴了（页面滚到最下面）：本地的回滚到此为止，不再翻；程序自己翻页的照旧（iPhone 也是） */
-    fun typed() {
-        val r = roll ?: return
-        if (r.target == ScrollTarget.Native) end(keep = true)
+        if (epoch == r.epoch && r.own) end(keep = true)
     }
 
     /**
-     * 拖起来的那一刻：照现在屏幕上的这一帧算起（页面马上重画一遍、拷下来交过来：上一次认出过会挪的那一块的、本地的回滚，交来就盖上）
+     * 这边打了字、粘贴了：到此为止（iPhone 的 sentOut）。打的也许是关掉那一块的 Esc，接着发的方向键就进了输入框；本地的回滚不再翻
+     * （页面滚到最下面）
      */
-    private fun start(now: Double): Roll? {
+    fun typed() {
+        end(keep = true)
+    }
+
+    /** 记下手指按在哪一格（x、y 是 TermView 的坐标） */
+    private fun grab(x: Float, y: Float) {
+        val g = host.grid
+        val c = host.cellAt(x, y)
+        grabbed = if (g == null || c == null) null else Grab(c.first, c.second, g.first, g.second)
+    }
+
+    /**
+     * 拖起来的那一刻（手指在 x、y）：照现在屏幕上的这一帧算起（页面马上重画一遍、拷下来交过来：上一次认出过会挪的那一块的、本地的回滚，
+     * 交来就盖上）
+     */
+    private fun start(x: Float, y: Float, now: Double): Roll? {
         val target = host.target
         val g = host.grid ?: return null
         if (host.cell <= 0.0) return null
-        val wheel = target == ScrollTarget.Wheel
-        val pacer = WheelPacer(
-            burst = if (wheel) 3 else 6,
-            rush = if (wheel) 8 else 12,
-            rtt = rttSeen,
-            leading = leadSeen,
-            reach = WheelPacer.reach(g.second),
-        )
+        // 拖着的时候会话改了大小：原来按的那一格不作数了，照手指现在在哪
+        if (grabbed?.let { it.cols == g.first && it.rows == g.second } != true) grab(x, y)
+        val at = grabbed ?: return null
         rolls += 1
-        val r = Roll(rolls, target, g.first, g.second, host.cell, pacer, pace.begin(now))
+        val r = Roll(rolls, target, at, host.cell, pacer(whole(target), null, g.second, 1), pace.begin(now))
         roll = r
+        r.x = x
+        r.y = y
         r.last = now
         r.startedAt = now
-        say(if (target == ScrollTarget.Native) "r$rolls 1" else "r$rolls")
+        say(if (target != ScrollTarget.Native) "r$rolls" else if (host.tool == null) "r$rolls 1" else "r$rolls 2")
         flush()
         host.frames(true)
         return r
     }
 
-    /** 松手了（惯性也停了）：停在哪一行（程序自己翻页的由 WheelPacer 定，本地的回滚是手指最近的那一行），画面用弹簧过去 */
+    private fun pacer(means: ScreenPanel.Means, panel: ScreenPanel?, rows: Int, step: Int): WheelPacer =
+        WheelPacer(means, panel, screen = rows, rtt = rttSeen, leading = leadSeen, step = step)
+
+    /**
+     * 页面交来了按下时的那一帧：手指按着的是不是屏幕上自己滚的一块（iPhone 能读屏幕上的字，按下时当场就定；这里交来以前什么都没发）。是的
+     * 发它认的方向键、滚轮，页面不用再管回滚翻到了哪；不是的照 target
+     */
+    private fun decide(r: Roll, d: Drawn) {
+        // 页面太久没交来、已经照整个屏幕发过了（BASE_WAIT）：接着照整个屏幕的来
+        val p = if (r.pacer.asked == 0) panel(r, d) else null
+        if (r.target == ScrollTarget.Native) {
+            // 手指是从那一块上起头的，现在认不出它（会话刚改了大小、画面还没画好，或者它关了）：不翻回滚，手指再动时再认
+            if (p == null && onPanel) return end()
+            onPanel = p != null
+        }
+        r.asking = false
+        val before = known?.takeIf { it.cols == r.cols && it.rows == r.rows && (it.panel?.same(p) ?: (p == null)) }
+        r.known = before?.region
+        if (p == null) return
+        r.panel = p
+        r.means = p.means
+        r.pacer = pacer(p.means, p, r.rows, before?.step ?: 1)
+        if (r.target == ScrollTarget.Native) say("i")
+        if (r.released) rest(r)
+    }
+
+    /**
+     * 这一帧里手指按着的是屏幕上自己滚的哪一块（ScreenPanel；null：不是）。普通屏幕上停在最新那一屏时才认；备用屏幕上没开鼠标上报的本来就
+     * 发方向键
+     */
+    private fun panel(r: Roll, d: Drawn): ScreenPanel? {
+        val tool = host.tool ?: return null
+        val mouse = r.target == ScrollTarget.Wheel
+        if (!mouse && (r.target != ScrollTarget.Native || !d.newest)) return null
+        return ScreenPanel.find(tool, d.text.rows, r.cols, mouse, d.text.bar, r.grab.row, r.grab.col)
+    }
+
+    /** 松手了（惯性也停了）：停在哪一行，画面用弹簧过去 */
     private fun settle(r: Roll, now: Double) {
         if (r.released) return
         r.released = true
         r.gliding = false
         r.speed = 0.0
         r.stoppedAt = now
-        if (r.target == ScrollTarget.Native) {
+        rest(r)
+    }
+
+    /** 停在哪一行：程序自己翻页的由 WheelPacer 定，本地的回滚是手指最近的那一行 */
+    private fun rest(r: Roll) {
+        if (r.own) {
             val n = roundAway(r.finger).toInt()
             r.finger = (r.local?.let { (lo, hi) -> n.coerceIn(lo, hi) } ?: n).toDouble()
         } else {
@@ -399,20 +510,26 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
         pace.frame(r.drag, now, gap, interval)
         val dt = min(max(gap, 0.0), 0.05)
         r.last = now
-        // 程序不翻了（关了鼠标上报、离开了备用屏幕）、终端换了大小：到此为止，露出底下 xterm.js 画的
+        // 程序不翻了（关了鼠标上报、离开了备用屏幕）、发不了键了、终端换了大小：到此为止，露出底下 xterm.js 画的
         val g = host.grid
-        if (host.target != r.target || g == null || g.first != r.cols || g.second != r.rows) {
+        if (host.target != r.target || r.panel != null && host.tool == null || g == null || g.first != r.cols || g.second != r.rows) {
             end()
             return
         }
         absorb(r, now)
+        if (roll !== r) return
+        // 拖的那一块没了、换了地方（关了、里面来了新的字长高了）：到此为止，手指还按着的照新的画面重新认（只认那一块：onPanel）
+        if (r.watch?.gone(now) == true) {
+            end()
+            return
+        }
         swiping(r, now)
         if (r.gliding) {
             r.finger += r.speed * dt
             r.speed *= DECELERATION.pow(dt * 1000)
             // 本地的回滚滑过了头（往外走着）：很快停下，再弹回那一头（UIScrollView 滑到头那样）
             val b = r.local
-            if (r.target == ScrollTarget.Native && b != null && (r.finger > b.second && r.speed > 0 || r.finger < b.first && r.speed < 0)) {
+            if (r.own && b != null && (r.finger > b.second && r.speed > 0 || r.finger < b.first && r.speed < 0)) {
                 r.speed *= EDGE_DECELERATION.pow(dt * 1000)
             }
             if (abs(r.speed) * r.cell < GLIDE_END) settle(r, now)
@@ -424,7 +541,7 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
         }
         r.seen = r.finger
         if (!r.released) r.follow.follow(r.finger)
-        if (r.target == ScrollTarget.Native) {
+        if (r.own) {
             local(r, now, dt)
         } else {
             program(r, now, dt)
@@ -433,7 +550,9 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
         if (r.veil != null) r.shown += 1
         r.track(r.finger)
         if (r.released) {
-            val done = if (r.target == ScrollTarget.Native) r.follow.settled else r.pacer.arrived(now) && (r.veil == null || r.follow.settled)
+            // 还没定拖的是什么（按下时的那一帧还在路上）：等它，不然照回滚翻了
+            val still = if (r.own) r.follow.settled else r.pacer.arrived(now) && (r.veil == null || r.follow.settled)
+            val done = still && !r.asking
             val quiet = now - max(r.stoppedAt, r.pacer.answeredAt)
             if (done || quiet > max(SETTLE_MAX, 6 * r.pacer.rtt) || now - r.stoppedAt > SETTLE_CAP) end()
         }
@@ -445,6 +564,8 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
         val n = when {
             // 页面还没交来按下时的那一帧（iPhone 按下时当场画一张）：先不发，不然那一帧里也许已经翻过了、认的少算（最多等 BASE_WAIT）
             r.watch == null && now - r.startedAt < BASE_WAIT -> 0
+            // 拖的那一块这一帧里不在：先不发（方向键会发到输入框里）
+            r.watch?.missing == true -> 0
             r.released -> r.pacer.toward(now)
             else -> r.pacer.due(r.finger, r.speed, now, hold = r.touching && now - r.movedAt > HOLD_AFTER)
         }
@@ -503,7 +624,9 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
         val began = System.nanoTime()
         try {
             r.frames += 1
-            if (r.target == ScrollTarget.Native) {
+            if (r.asking) decide(r, d)
+            if (roll !== r) return
+            if (r.own) {
                 val v = r.veil
                 if (v != null) {
                     v.land(d.frame, Span(0, r.rows), d.at)
@@ -515,21 +638,26 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
                 }
                 return
             }
+            // 拖的那一块还在不在、它的几行字（只占一边的窗口：它那几列的）
+            val p = if (r.panel == null) null else panel(r, d)
+            val rows = p?.cols?.let { d.text.within(it) } ?: d.text.rows
             val w = r.watch
             if (w == null) {
-                val start = known?.takeIf { it.cols == r.cols && it.rows == r.rows }?.region
-                val first = ScreenWatch(d.rows, start)
+                val first = ScreenWatch(rows, r.known, r.panel)
                 r.watch = first
                 first.region?.let { cover(r, d.frame, it) }
                 based(r, d.frame)
                 return
             }
-            when (val seen = w.see(d.rows)) {
+            val seen = w.see(rows, p, now)
+            // 画面动了，可认不出挪了几行（还没盖上的时候）：WheelPacer 不当那头没照着翻
+            if (w.stirred && r.veil == null) r.pacer.stirred()
+            when (seen) {
                 is ScreenWatch.Seen.Moved -> {
                     val s = seen.shift
                     val before = r.pacer.confirmed
                     r.pacer.moved(s.k, now)
-                    r.pacer.rush = max(r.pacer.burst, min(if (r.target == ScrollTarget.Wheel) 8 else 12, s.region.count / 4))
+                    r.pacer.fit(s.region)
                     val v = r.veil
                     val base = r.base
                     if (v != null) {
@@ -557,9 +685,10 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
                 }
                 ScreenWatch.Seen.Unsure -> {}
                 ScreenWatch.Seen.Lost -> {
-                    // 整屏换了：不盖了，这一次拖动照旧发滚轮、方向键
+                    // 整屏换了：不盖了，这一次拖动照旧发滚轮、方向键（挪了几行看不出来：发了的都当翻到了）
                     r.lost = true
                     r.base = null
+                    r.pacer.lost()
                     uncover(r)
                 }
             }
@@ -578,12 +707,12 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
         if (r.veil == null && !r.lost) say("f$frame")
     }
 
-    /** 盖上：从这一帧（第 frame 帧）起拼 */
+    /** 盖上：从这一帧（第 frame 帧）起拼（只占一边的窗口只盖它那几列） */
     private fun cover(r: Roll, frame: Int, region: Span, at: Int = 0) {
-        val v = ScrollVeil(ScrollTape.keep(r.rows), ::say)
+        val v = ScrollVeil(ScrollTape.keep(r.rows), r.panel?.cols, ::say)
         v.land(frame, region, at)
         r.veil = v
-        if (r.target != ScrollTarget.Native) v.bounds?.let { (lo, hi) -> r.follow.bound(lo, hi) }
+        if (!r.own) v.bounds?.let { (lo, hi) -> r.follow.bound(lo, hi) }
         v.show(r.follow.position)
     }
 
@@ -594,18 +723,18 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
     }
 
     /**
-     * 这一次拖动到此为止（停稳了、程序不翻了、终端不在了、打了字）：撤掉盖着的，记下认出来的那一块、估出来的来回。本地的回滚让页面
-     * 先翻到看着的那一行（停稳了的就是停的那一行，和盖着的那一层一模一样），画好了那一帧再撤掉（e 第几行：看不出换过）；keep 的不翻
-     * （e：打了字，页面自己滚到最下面；认不出开始时的那一行了）
+     * 这一次拖动到此为止（停稳了、程序不翻了、拖的那一块没了、终端不在了、打了字）：撤掉盖着的，记下认出来的那一块、估出来的来回。本地的
+     * 回滚让页面先翻到看着的那一行（停稳了的就是停的那一行，和盖着的那一层一模一样），画好了那一帧再撤掉（e 第几行：看不出换过）；keep 的不翻
+     * （e：打了字，页面自己滚到最下面；认不出开始时的那一行了），还没定拖的是什么的也不翻
      */
     fun end(keep: Boolean = false) {
         val r = roll ?: return
         roll = null
         host.frames(false)
         var moved = r.pacer.confirmed
-        if (r.target == ScrollTarget.Native) {
+        if (r.own) {
             val b = r.local
-            if (keep) {
+            if (keep || r.asking) {
                 moved = b?.first ?: 0
                 say("e")
             } else {
@@ -625,12 +754,12 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
         } else {
             uncover(r)
             say("r0")
-            r.watch?.region?.let { known = Known(it, r.cols, r.rows) }
+            r.watch?.region?.let { known = Known(it, r.cols, r.rows, r.panel, r.pacer.step) }
             rttSeen = r.pacer.rtt
             leadSeen = r.pacer.leading
         }
         flush()
-        pace.end(r.drag, r.behind, if (r.target == ScrollTarget.Native) null else r.pacer.rtt * 1000)
+        pace.end(r.drag, r.behind, if (r.own) null else r.pacer.rtt * 1000)
         val got = "$moved frames ${r.frames} rendered 0 veil ${r.shown} draws ${r.draws} blank ${r.blank} " + r.metrics
         rolled = got
         swipe?.let {
@@ -639,9 +768,15 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
         }
     }
 
-    /** 发 n 格（往回看是正）：滚轮在手指那一格，方向键照程序要的写法；一次写出去 */
+    /**
+     * 发 n 格（往回看是正）：滚轮在手指那一格（拖的是一块、手指拖出了它的收回到它里面：Claude Code 按位置认滚的是哪一块），方向键照程序要的
+     * 写法；一次写出去
+     */
     private fun push(n: Int, r: Roll) {
-        if (r.target == ScrollTarget.Wheel) host.wheel(n, r.x, r.y) else host.arrows(n)
+        if (r.means != ScreenPanel.Means.Mouse) return host.keys(n, r.means)
+        val at = host.cellAt(r.x, r.y) ?: (0 to 0)
+        val (row, col) = r.panel?.inside(at.first, at.second) ?: at
+        host.wheel(n, row, col)
     }
 
     /**
@@ -650,9 +785,9 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
      */
     fun testSwipe(rows: Double, seconds: Double, fling: Double, x: Float, y: Float, now: Double, halfway: () -> Unit, done: (String) -> Unit) {
         if (roll != null) return done("no")
-        val r = start(now) ?: return done("no")
-        r.x = x
-        r.y = y
+        onPanel = false
+        grab(x, y)
+        start(x, y, now) ?: return done("no")
         swipe = Swipe(rows, max(seconds, 0.01), fling, now, halfway, done)
     }
 
@@ -676,6 +811,12 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
     }
 
     companion object {
+        private val NO_TEXT = ScreenText(emptyList())
+
+        /** 拖整个屏幕的拿什么滚 */
+        private fun whole(target: ScrollTarget): ScreenPanel.Means =
+            if (target == ScrollTarget.Wheel) ScreenPanel.Means.Mouse else ScreenPanel.Means.Keys
+
         /** 松手后的惯性每毫秒剩下多少：和 UIScrollView 的 .normal 一样（iPhone 的 deceleration） */
         const val DECELERATION = 0.998
 

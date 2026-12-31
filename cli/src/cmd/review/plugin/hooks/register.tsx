@@ -81,6 +81,8 @@ let isWarning = false
 let chat: Chat = { v: 0, from: 0, lines: [] }
 let isTalking = false
 let asked = 0
+// 带修饰的方向键还要多翻几行（往下是正）：ui.key 记下，紧接着的 ui.scroll 用掉
+let extra = 0
 // /clear、换到别的对话以后，还没告诉接收进程现在的记录在哪
 let needHello = false
 
@@ -458,6 +460,45 @@ async function ask($: any, text: string) {
   toEnd($)
 }
 
+// /reviewer 的窗口。对话自己滚（isSplit：overflowY），上面那一行、下面问它的那一格留在原处；不分的是整个窗口一起滚。远程会话里手指按着
+// 对话拖的就是它，照窗口的边框、开头的「↑↓ 翻看」（ScreenPanel.ours）、「↑ 45 more」那一行认的（docs/dev/ios.md「滚动」）
+function pane($: any, e: any, isSplit: boolean) {
+  const { Box, Text, Markdown, Input } = $.ui.resolve(e)
+  const said = chat.lines.map((l, i) => (
+    <Box key={'line-' + (chat.from + i)} flexDirection="column" marginTop={isSplit && i === 0 ? 0 : 1}>
+      {l.w === 'you' && <Text color="suggestion">{'› ' + l.t}</Text>}
+      {l.w === 'review' && <Text bold>评审的意见</Text>}
+      {(l.w === 'review' || l.w === 'it') && l.t !== '' && <Markdown text={l.t} />}
+      {l.w === 'note' && <Text dimColor>{l.t}</Text>}
+      {l.live === true && <Text dimColor>{(l.doing || '正在想') + '…'}</Text>}
+    </Box>
+  ))
+  return (
+    <Box flexDirection="column">
+      <Text dimColor wrap="truncate-end">
+        {(isSplit ? '↑↓ 翻看 · ' : '') + 'Esc 关上；你问的、它答的不带给 Claude · ' + (bar || '评审')}
+      </Text>
+      {isSplit ? (
+        <Box key="said" flexDirection="column" overflowY="scroll">
+          {said}
+        </Box>
+      ) : (
+        said
+      )}
+      <Box marginTop={1}>
+        <Input
+          key={'ask-' + asked}
+          label="问评审"
+          placeholder="它看得到项目，也能在副本里跑"
+          submitLabel="问"
+          autoFocus
+          onSubmit={(text: string) => ask($, text)}
+        />
+      </Box>
+    </Box>
+  )
+}
+
 // /reviewer。注册不了（用户自己有一个同名的）时照样评审，只是没有这个命令
 async function registerCommand($: any) {
   try {
@@ -643,33 +684,25 @@ export const register: Register = (on) => {
     return next({ ...e, props: { ...e.props, text: withBar(e.props) } })
   }).catch(($, e, next) => next(e))
 
-  on('ui.render', { component: 'Pane', requestId: PANE }, ($, e) => {
-    const { Box, Text, Markdown, Input } = $.ui.resolve(e)
-    return (
-      <Box flexDirection="column">
-        <Text dimColor>{(bar || '评审') + '（Esc 关上；你问的、它答的不带给 Claude）'}</Text>
-        {chat.lines.map((l, i) => (
-          <Box key={'line-' + (chat.from + i)} flexDirection="column" marginTop={1}>
-            {l.w === 'you' && <Text color="suggestion">{'› ' + l.t}</Text>}
-            {l.w === 'review' && <Text bold>评审的意见</Text>}
-            {(l.w === 'review' || l.w === 'it') && l.t !== '' && <Markdown text={l.t} />}
-            {l.w === 'note' && <Text dimColor>{l.t}</Text>}
-            {l.live === true && <Text dimColor>{(l.doing || '正在想') + '…'}</Text>}
-          </Box>
-        ))}
-        <Box marginTop={1}>
-          <Input
-            key={'ask-' + asked}
-            label="问评审"
-            placeholder="它看得到项目，也能在副本里跑"
-            submitLabel="问"
-            autoFocus
-            onSubmit={(text) => ask($, text)}
-          />
-        </Box>
-      </Box>
-    )
-  })
+  // 窗口里的 ↑、↓：翻一行（问它的那一格有焦点，引擎自己不翻）。远程会话里手指拖它的发的是带修饰的，一下翻几行写在修饰里：⇧ 1、⌥ 2、
+  // ⌃ 4，换成 F7（往上）、F8 的再加 7（ScreenPanel.bytes）。Claude Code 几下一起读到的不交给这里，所以那边一次只发一下
+  on('ui.key', { component: 'Pane', requestId: PANE, key: ['up', 'down', 'f7', 'f8'] }, ($, e, next) => {
+    const isUp = e.key === 'up' || e.key === 'f7'
+    const rows = (e.key.startsWith('f') ? 7 : 0) + (e.shift ? 1 : 0) + (e.meta ? 2 : 0) + (e.ctrl ? 4 : 0)
+    extra = Math.max(0, rows - 1) * (isUp ? -1 : 1)
+    return next({ ...e, action: isUp ? 'pane:scrollUp' : 'pane:scrollDown' })
+  }).catch(($, e, next) => next(e))
+
+  on('ui.scroll', { component: 'Pane', requestId: PANE }, ($, e, next) => {
+    const more = extra
+    extra = 0
+    // 只管上面那几个键（一行、不是滚轮）：翻页键、滚轮、窗口自己滚的照引擎的
+    if (more === 0 || e.origin.kind !== 'person' || e.pointer || Math.abs(e.by) !== 1) return next(e)
+    return next({ ...e, offset: Math.max(0, Math.min(e.contentRows - e.bodyRows, e.offset + more)) })
+  }).catch(($, e, next) => next(e))
+
+  // 旧版 Claude Code 不认 overflowY（那棵树整个不收）：照以前的画
+  on('ui.render', { component: 'Pane', requestId: PANE }, ($, e) => pane($, e, true)).catch(($, e) => pane($, e, false))
 
   on('ui.render', { plugin: 'cca-review', component: 'report' }, ($, e) => {
     const { Box, Text } = $.ui.resolve(e)

@@ -10,6 +10,7 @@
 //! - same_sounds：通知的两声（res/raw 的 WAV）和 iPhone 的 ios/Sounds 是同样的采样；通知渠道的编号带着采样的指纹
 //! - same_xterm：终端那一页用的 xterm.js、xterm.css 和许可证原文是网页端 server/web 里的那一份；页面目录里只有 TermView 给的那几个文件；
 //!   页面不挤全角标点（和网页端一样）
+//! - same_panel：评审的窗口（cca 的 mod 画的，手机、Mac 上直接拖着翻）开头的那个记号、一下最多翻几行，两份协议核心、mod、假的客户端写的一样
 //! - term_page：终端那一页在真的浏览器里（无界面的 Chrome，tests/android_term.mjs）：回放的几段照各自的大小解析，之后说的大小排在它们后面；
 //!   没有 Node 22 以上、没有 Chrome 时跳过
 //! - released：发布版压代码（R8）、不改名字；签名证书的摘要 box.sh 钉的和 docs/dev/android.md 写的一样；cca 的 ANDROID_APP 是正式版的号、
@@ -61,6 +62,7 @@ pub const MODULE: Module = Module {
         case!(same_logo),
         case!(same_sounds),
         case!(same_xterm),
+        case!(same_panel),
         case!(term_page),
         case!(released),
         case!(shared_cases),
@@ -557,6 +559,38 @@ fn same_sounds(_t: &mut Ctx) {
     }
 }
 
+/// 评审的窗口（`/reviewer`）：App 照它开头的「↑↓ 翻看」认出来，替手指发带修饰的键，mod 照着翻（docs/dev/ios.md「滚动」的「屏幕上自己滚的一块」，
+/// .claude/rules/scroll-panels.md）。记号、一下最多几行写在四处，各自的测试只看得到自己那一份，这里查它们一样
+fn same_panel(_t: &mut Ctx) {
+    let repo = harness::repo();
+    let swift = repo.join("ios/CcaRemoteKit/Sources/CcaRemoteKit/Scroll.swift");
+    let kotlin = android().join("kit/src/main/kotlin/com/cca/remote/kit/Scroll.kt");
+    let plugin = repo.join("cli/src/cmd/review/plugin/hooks/register.tsx");
+    let fake = repo.join("tests/tool/fake_client.rs");
+    let one = |p: &Path, pattern: &str| {
+        let text = fsx::read_text(p);
+        let found: Vec<String> = re(pattern).captures_iter(&text).map(|c| c[1].to_string()).collect();
+        assert_eq!(found.len(), 1, "{} 里要正好有一处 {pattern}", rel(p));
+        found[0].clone()
+    };
+    let mark = one(&swift, r#"static let ours = "([^"]+)""#);
+    assert_eq!(one(&kotlin, r#"const val OURS = "([^"]+)""#), mark, "Scroll.kt 和 Scroll.swift 认的记号不一样");
+    assert_eq!(
+        one(&plugin, r"isSplit \? '([^']+) · ' : ''"),
+        mark,
+        "register.tsx 画的窗口开头不是 App 认的记号：手机上就拖不动它了"
+    );
+    assert_eq!(one(&fake, r#""([^" ]+ [^" ]+) · Esc 关上 · review""#), mark, "假客户端的 scroll N pane 画的记号不一样");
+    // 一下翻几行：修饰最多 7 行，F7、F8 再加 7
+    let most = one(&swift, r"static let stride = (\d+)");
+    assert_eq!(one(&kotlin, r"const val stride = (\d+)"), most, "Scroll.kt 和 Scroll.swift 一下最多翻几行不一样");
+    assert_eq!(most, "14");
+    let text = fsx::read_text(&plugin);
+    for hook in ["on('ui.key', { component: 'Pane', requestId: PANE, key: ['up', 'down', 'f7', 'f8'] }", "on('ui.scroll', "] {
+        assert!(text.contains(hook), "register.tsx 里没有 {hook}：App 发的键没人照着翻");
+    }
+}
+
 /// 终端那一页（android/app/src/main/assets/term/）用的 xterm.js 和网页端的是同一份：换版本时一起换（.claude/rules/android-terminal.md）。
 /// 页面目录里只有 TermView.serve 给的那几个文件（FILES：别的一律 404）
 fn same_xterm(_t: &mut Ctx) {
@@ -588,7 +622,8 @@ fn same_xterm(_t: &mut Ctx) {
 
 /// 终端那一页（term.js）在真的浏览器里（无界面的 Chrome，tests/android_term.mjs）：照 TermView 的消息一下子交过去，回放以前就有的输出照
 /// 那时的大小解析，回放的几段（P）照各自的大小，攒着的交完以后说的大小（s）排在那几段后面。xterm.js 的 write 排着队、过一会儿才解析，
-/// 马上改大小的话几段都照最后的大小解析（docs/dev/android.md「终端」）。没有 Node 22 以上、没有 Chrome 时跳过（和 web_relay 的一样）
+/// 马上改大小的话几段都照最后的大小解析（docs/dev/android.md「终端」）。拖动时的几种消息（TermRoll 说的 r、i、j、g……，页面交来的 R）也在这儿试。
+/// 没有 Node 22 以上、没有 Chrome 时跳过（和 web_relay 的一样）
 fn term_page(t: &mut Ctx) {
     let chrome = crate::web_relay::chrome();
     let node = match crate::web_relay::node_bin() {
@@ -619,6 +654,8 @@ fn term_page(t: &mut Ctx) {
     assert_eq!(j["errors"], list![], "页面报了错：{out}");
     // 记号在第几列（从 0 数）是解析它时终端有几列减一：80（接入时），100、60（回放的两段），70（之后说的大小）
     assert_eq!(j["at"], obj! { "W" => 79, "X" => 99, "Y" => 59, "Z" => 69 }, "{out}");
+    // 拖动时页面交来的每一帧、只盖几列的那一层（对不上的写在里面）
+    assert_eq!(j["wrong"], list![], "{out}");
 }
 
 // ---- 和 iPhone 共用的用例（kit::phone） ----
@@ -1221,8 +1258,9 @@ fn a_shared_session_in_the_emulator(t: &mut Ctx) {
 
 /// 手指拖着、会话里的程序自己翻页（--ez swipe true，照 iPhone 的 in_the_simulator 那一段；docs/dev/android.md「终端」）：假的客户端的 scroll
 /// 照收到的滚轮翻、每次整块重画（像 Claude Code 的全屏界面）；App 照节奏发滚轮、拿页面拷下来的几帧拼成一条跟着手指走，松手以后照惯性滑、
-/// 停在整行上。App 认出来的翻了几行和客户端那头翻到的一样，盖着的那一层用上了。最后是 xterm.js 自己的回滚（照 Mac 的 ScrollCheck 的
-/// native）。截图：e2e-swipe-1.png（松手的那一刻）、-2（停稳以后），自己的回滚的 e2e-native-1、-2，App 说的那几句在 e2e-swipe.txt
+/// 停在整行上。App 认出来的翻了几行和客户端那头翻到的一样，盖着的那一层用上了。再是普通屏幕上自己滚的两种窗口，最后是 xterm.js 自己的回滚
+/// （照 Mac 的 ScrollCheck 的 native）。截图：e2e-swipe-1.png（松手的那一刻）、-2（停稳以后），那两种窗口的 e2e-swipe-btw、-pane，自己的
+/// 回滚的 e2e-native-1、-2，App 说的那几句在 e2e-swipe.txt
 fn swipes(h: &mut Term, app: &mut AppSays, shots: Option<&Path>) {
     h.send(b"\nscroll 200\n");
     let num = |line: &str, word: &str| -> i64 {
@@ -1276,6 +1314,27 @@ fn swipes(h: &mut Term, app: &mut AppSays, shots: Option<&Path>) {
     assert_eq!(num(&bottom, ""), -9, "{bottom}");
     h.send(b"q");
     h.expect_since("<scrolled 0>", back);
+    // 普通屏幕上自己滚的一块（不进备用屏幕、不开鼠标上报，会话以前的输出还在终端的回滚里）：拖的是它，不是回滚。像 Claude Code 的 /btw 那样
+    // 一下方向键翻 3 行的，像评审的窗口那样一下翻几行写在修饰里的（画面晚 80 毫秒）；App 又各先打一个空格，会话照手机排
+    let mut blocks = Vec::new();
+    for (look, step) in [("80 btw", 3), ("80 pane lag=80", 1)] {
+        let back = h.mark();
+        h.send(format!("scroll {look}\n"));
+        let line = app.wait("swiped ", 120);
+        let far = num(&line, "");
+        assert!(
+            far >= 12
+                && far % step == 0
+                && num(&line, "veil") > 0
+                && num(&line, "rendered") == 0
+                && back_of(&line) <= 0.25
+                && num(&line, "rest") == far,
+            "{look}: {line}"
+        );
+        h.send(b"q");
+        h.expect_since(&format!("<scrolled {far}>"), back);
+        blocks.push(line);
+    }
     // xterm.js 自己的回滚（会话不收滚轮、方向键：Claude Code 平常的样子）：flood 写两万行，往回拖 30 行带惯性，屏幕最上面那一行正好
     // 往回翻了那么多行，要的那几行是页面翻过去画的（draws），盖着的那一层用上了，手指带着走时画面不往回退；再甩回最下面、拉过头，
     // 停在最下面（屏幕最上面那一行又是拖以前的那一行）
@@ -1300,7 +1359,13 @@ fn swipes(h: &mut Term, app: &mut AppSays, shots: Option<&Path>) {
             app_file(&format!("swipe-{n}.png"), &dir.join(format!("e2e-swipe-{n}.png")));
             app_file(&format!("native-{n}.png"), &dir.join(format!("e2e-native-{n}.png")));
         }
-        fsx::write(dir.join("e2e-swipe.txt"), format!("{swiped}\n{lagged}\n{top}\n{bottom}\n{native}\n{home}\n"));
+        for n in ["btw", "pane"] {
+            app_file(&format!("swipe-{n}.png"), &dir.join(format!("e2e-swipe-{n}.png")));
+        }
+        fsx::write(
+            dir.join("e2e-swipe.txt"),
+            format!("{swiped}\n{lagged}\n{top}\n{bottom}\n{}\n{native}\n{home}\n", blocks.join("\n")),
+        );
     }
 }
 

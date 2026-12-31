@@ -1,5 +1,6 @@
 package com.cca.remote
 
+import com.cca.remote.kit.ScreenPanel
 import com.cca.remote.ui.ScrollTarget
 import com.cca.remote.ui.TermRoll
 import org.junit.Assert.assertEquals
@@ -24,6 +25,9 @@ class LocalRollTest {
      */
     private class Page(lines: Int) : TermRoll.Host {
         override var target = ScrollTarget.Native
+
+        /** 不认屏幕上自己滚的一块（只看的会话）：一开始就说是自己的回滚（认的在 PanelRollTest） */
+        override val tool: String? = null
         override var grid: Pair<Int, Int>? = 80 to ROWS
         override val cell = 17.0
         val roll = TermRoll(this)
@@ -130,11 +134,13 @@ class LocalRollTest {
             }
         }
 
-        override fun wheel(n: Int, x: Float, y: Float) {
+        override fun cellAt(x: Float, y: Float): Pair<Int, Int> = 0 to 0
+
+        override fun wheel(n: Int, row: Int, col: Int) {
             throw AssertionError("自己的回滚不发滚轮")
         }
 
-        override fun arrows(n: Int) {
+        override fun keys(n: Int, means: ScreenPanel.Means) {
             throw AssertionError("自己的回滚不发方向键")
         }
 
@@ -295,7 +301,7 @@ class LocalRollTest {
 
         /** 手指往下拖 lines 行（每一帧 perFrame 行），再松手（每秒还走 fling 行） */
         fun drag(lines: Double, perFrame: Double, fling: Double, between: (Int) -> Unit = {}) {
-            assertTrue(roll.began(now))
+            assertTrue(roll.began(400f, 300f, now))
             var moved = 0.0
             var i = 0
             while (moved < lines - 1e-9) {
@@ -369,7 +375,7 @@ class LocalRollTest {
         p.drag(14.0, 0.2, 0.0)
         val first = p.run()
         stopped(p, first)
-        assertTrue(p.roll.began(p.now))
+        assertTrue(p.roll.began(400f, 300f, p.now))
         // 上一次拖动的一帧晚到了：不认（不然拼进来的是别处的几行）
         p.roll.drewLocal(1, 999, 0.2, 7, -50, 50, 9)
         repeat(40) {
@@ -447,7 +453,7 @@ class LocalRollTest {
         stopped(p, rolled)
         // 在最下面拖着的时候来了新的输出：最新那一屏往下多了几行，拖回去能看到
         val q = Page(3000)
-        assertTrue(q.roll.began(q.now))
+        assertTrue(q.roll.began(400f, 300f, q.now))
         repeat(10) {
             q.roll.dragged(0.1, 400f, 300f, q.now)
             q.step()
@@ -468,7 +474,7 @@ class LocalRollTest {
     fun typingEndsTheRollWhereThePageGoes() {
         // 拖着的时候打了字（TermView 先告诉 TermRoll，再让页面滚到最下面）：到此为止、不翻，页面滚到最下面画好了再撤掉盖着的
         val p = Page(2000)
-        assertTrue(p.roll.began(p.now))
+        assertTrue(p.roll.began(400f, 300f, p.now))
         repeat(40) {
             p.roll.dragged(0.25, 400f, 300f, p.now)
             p.step()
@@ -489,7 +495,7 @@ class LocalRollTest {
     fun aLostMarkEndsTheRoll() {
         // 拖着的时候写了一大堆（开始时光标那一行也挤掉了：页面认不出开始时的那一行）：到此为止、不翻
         val p = Page(3000)
-        assertTrue(p.roll.began(p.now))
+        assertTrue(p.roll.began(400f, 300f, p.now))
         repeat(20) {
             p.roll.dragged(0.25, 400f, 300f, p.now)
             p.step()
@@ -557,7 +563,7 @@ class LocalRollTest {
         val p = Page(2000)
         p.drag(10.0, 0.25, 0.0)
         stopped(p, p.run())
-        assertTrue(p.roll.began(p.now))
+        assertTrue(p.roll.began(400f, 300f, p.now))
         repeat(50) {
             p.roll.dragged(-0.3, 400f, 300f, p.now)
             p.step()

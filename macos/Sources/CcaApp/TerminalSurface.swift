@@ -81,6 +81,7 @@ final class TerminalSurface {
         view.onImage = { [weak self] data in self?.pasted(image: data) }
         view.onCtrlC = { [weak self] in self?.ctrlC() ?? false }
         view.canSend = { [weak terminal] in terminal?.canPaste ?? false }
+        view.tool = terminal.session.tool?.rawValue ?? ""
         view.followMouseMode()
         terminal.sink = { [weak self] data in self?.received(data) }
     }
@@ -354,7 +355,8 @@ final class SizedTerminalView: TerminalView {
     // 定什么时候发几格（Claude Code 隔得近的滚轮会加速），SwiftTerm 每画好一帧 TapLayer 交过来，ScreenWatch 认出整块挪了几行，图拼进
     // ScrollVeil 盖在会挪的那几行上，ScrollFollow 定它每一帧摆在哪；别的时候是 SwiftTerm 自己的回滚：它只会一行一行地翻，就让它翻到要的
     // 那几行画出来拼进 ScrollVeil（LocalFill），停下时翻到停的那一行、撤掉盖着的。手指的几个阶段、什么时候算松手见 TrackpadSwipe。
-    // 鼠标的滚轮照 SwiftTerm 的（一格几行）
+    // 指针在屏幕上自己滚的一块上时（panel：普通屏幕上的 /btw、评审的窗口、Codex 翻着看的几屏）滑的是它，不是回滚：替手指发它认的方向键、
+    // 滚轮，别的和程序自己翻页的一样。鼠标的滚轮照 SwiftTerm 的（一格几行）；在那几块上也替它发（notch）
 
     enum ScrollTarget { case native, wheel, arrows }
 
@@ -368,10 +370,21 @@ final class SizedTerminalView: TerminalView {
 
     /// 能往会话里发滚轮、方向键（在运行、不是只看的：RemoteTerminal.canPaste）；不能的照本地的回滚翻
     var canSend: () -> Bool = { false }
+    /// 会话里是哪个工具（RemoteSession.tool）：认屏幕上自己滚的一块用
+    var tool = ""
+    /// 鼠标的滚轮在评审的窗口上攒着的几行（往回看是正），正隔开着发（payOwed）
+    private var owed = 0
+    private var paying = false
+    /// 鼠标的滚轮上一次替那几块发时终端多大、什么时候（notch）
+    private var notched: (cols: Int, rows: Int, at: CFTimeInterval)?
     /// 这一次滑动（开始拖到停稳，含惯性）
     private var roll: Roll?
-    /// 上一次认出来的会挪的那一块（屏幕上的行）、那时终端多大：下一次一开始就能盖上，不用等头一帧传回来
-    private var known: (region: Range<Int>, cols: Int, rows: Int)?
+    /// 手指这一次拖的是普通屏幕上自己滚的一块：它中途停了（会话照这边改排了、那一块关了）的话，剩下的那一段只接着认那一块，不改去翻回滚
+    /// （画面照新的大小画好以前认不出来，翻上去了的更认不出来）
+    private var onPanel = false
+    /// 上一次认出来的会挪的那一块（屏幕上的行）、那时终端多大、滑的是哪一块（nil 是整个屏幕）、一格翻几行：下一次一开始就能盖上，
+    /// 不用等头一帧传回来
+    private var known: (region: Range<Int>, cols: Int, rows: Int, panel: ScreenPanel?, step: Int)?
     /// 上一次估出来的来回要多久、程序是不是照着翻（同一个会话里差不多）
     private var rttSeen = 0.15
     private var leadSeen = false
@@ -424,10 +437,10 @@ final class SizedTerminalView: TerminalView {
     /// 一个滚动事件（本地的事件监听交过来的；调试版的 ScrollCheck 直接调）。true 是这边处理了，false 照常交给 SwiftTerm
     @discardableResult
     func trackpadScroll(_ event: NSEvent) -> Bool {
-        // 鼠标的滚轮（一格一格的，不带手势的阶段）：照 SwiftTerm 的；正跟着手指走的先停下
+        // 鼠标的滚轮（一格一格的，不带手势的阶段）：照 SwiftTerm 的，在屏幕上自己滚的一块上时替它发；正跟着手指走的先停下
         guard event.hasPreciseScrollingDeltas, !event.phase.isEmpty || !event.momentumPhase.isEmpty else {
             endRoll()
-            return false
+            return notch(event)
         }
         guard let step = Self.step(event) else { return true }
         let now = CACurrentMediaTime()
@@ -436,12 +449,13 @@ final class SizedTerminalView: TerminalView {
             // 开始拖、拖着时才起头。抬起、惯性、按住是上一次的（它停了：程序换了、终端改了大小、打了字）剩下的：不跟，也不交给 SwiftTerm
             // （不然一下子翻好几行、给程序发一串滚轮）；左右滑的不管（SwiftTerm 也不管）
             switch step {
-            case .begin, .move: break
+            case .begin: onPanel = false
+            case .move: break
             default: return true
             }
             guard abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) else { return true }
             current = startRoll(event)
-            if current == nil { return false }
+            if current == nil { return onPanel }
         }
         guard let r = current else { return true }
         r.mods = event.modifierFlags
@@ -453,6 +467,49 @@ final class SizedTerminalView: TerminalView {
         case .none: break
         }
         return true
+    }
+
+    /// 鼠标的滚轮在屏幕上自己滚的一块上（普通屏幕上的 /btw、评审的窗口）：替它发，翻几行和 SwiftTerm 翻回滚的一样多。false：不是那几块，
+    /// 照 SwiftTerm 的（会话开着鼠标上报的它自己发滚轮）
+    private func notch(_ e: NSEvent) -> Bool {
+        let point = topLeftPoint(e), up = e.scrollingDeltaY > 0, lines = max(1, Int(abs(e.scrollingDeltaY).rounded()))
+        guard e.scrollingDeltaY != 0 else { return false }
+        let t = getTerminal(), now = CACurrentMediaTime()
+        guard let p = nativePanel(at: point) else {
+            // 上一下让会话照这边改排了，照新的大小画好以前认不出来（最多等 1 秒）：先不改去翻回滚（触控板的是 onPanel）
+            return notched.map { ($0.cols != t.cols || $0.rows != t.rows) && now - $0.at < 1 } ?? false
+        }
+        notched = (t.cols, t.rows, now)
+        if p.means == .strides {
+            owed += up ? lines : -lines
+            if !paying { payOwed(at: point) }
+            return true
+        }
+        // 一下方向键翻几行：拖过它的照那时学出来的，没拖过的当 Claude Code 的 /btw 是 3 行，别的 1 行
+        let step = known.flatMap { p.same(as: $0.panel) ? $0.step : nil } ?? (p.means == .shifted ? 3 : 1)
+        let n = p.burst(max(1, lines / step))
+        push(up ? n : -n, p.means, in: p, at: point, mods: [])
+        return true
+    }
+
+    /// 普通屏幕上指针在这儿时，滚轮翻的是屏幕上自己滚的哪一块
+    private func nativePanel(at point: CGPoint) -> ScreenPanel? {
+        guard scrollTarget() == .native, let at = spot(point, in: nil) else { return nil }
+        return panel(screenRows(), target: .native, at: (at.row, at.col))
+    }
+
+    /// 评审的窗口（strides）：几下一起读到的一下都不算，滚轮攒着的几行（owed）隔 WheelPacer.gap 秒发一下，发完为止
+    private func payOwed(at point: CGPoint) {
+        paying = owed != 0
+        guard paying, let p = nativePanel(at: point), p.means == .strides else {
+            owed = 0
+            paying = false
+            return
+        }
+        let most = p.burst(ScreenPanel.stride), n = max(-most, min(most, owed))
+        owed -= n
+        push(n, p.means, in: p, at: point, mods: [])
+        DispatchQueue.main.asyncAfter(deadline: .now() + WheelPacer.gap) { [weak self] in self?.payOwed(at: point) }
     }
 
     /// 滚动事件的阶段换成 TrackpadSwipe 的一步（手指的、惯性的；手指搁着没动的不算）
@@ -490,18 +547,33 @@ final class SizedTerminalView: TerminalView {
         return .native
     }
 
+    /// 指针在这一格时滑的是屏幕上自己滚的哪一块（ScreenPanel；nil：不是，照 scrollTarget）。rows：屏幕上每一行的字。普通屏幕上停在
+    /// 最新那一屏、没选着字时才认；备用屏幕上没开鼠标上报的本来就发方向键
+    private func panel(_ rows: [String], target: ScrollTarget, at g: (row: Int, col: Int)) -> ScreenPanel? {
+        let t = getTerminal(), mouse = target == .wheel
+        guard canSend(), !rows.isEmpty,
+              mouse || target == .native && !t.isCurrentBufferAlternate && !selectionActive && (!canScroll || scrollPosition >= 1) else { return nil }
+        let bar = ScreenPanel.wantsBar(tool: tool, mouse: mouse, first: rows[0])
+            ? ScreenPanel.Bar.find(rows: t.rows, cols: t.cols) { t.getCharacter(col: $1, row: $0) } : nil
+        return ScreenPanel.find(tool: tool, rows: rows, cols: t.cols, mouse: mouse, bar: bar, row: g.row, col: g.col)
+    }
+
     /// 开始拖的那一刻：照现在屏幕上的这一帧算起
     private func startRoll(_ event: NSEvent) -> Roll? {
         let shift = event.modifierFlags.contains(.shift) && !getTerminal().mouseShiftCapture
         let target = scrollTarget(shift: shift)
         let t = getTerminal()
-        guard window != nil, let cell = exactCell() else { return nil }
-        let wheel = target == .wheel
-        let r = Roll(target: target, shift: shift, cols: t.cols, rows: t.rows, cell: cell,
-                     pacer: WheelPacer(burst: wheel ? 3 : 6, rush: wheel ? 8 : 12, rtt: rttSeen, leading: leadSeen,
-                                       reach: WheelPacer.reach(rows: t.rows)),
+        guard window != nil, let cell = exactCell(), let at = spot(topLeftPoint(event), in: nil) else { return nil }
+        let grab = (row: at.row, col: at.col, cols: t.cols, rows: t.rows)
+        let panel = panel(screenRows(), target: target, at: (at.row, at.col))
+        if onPanel, target == .native, panel == nil { return nil }
+        onPanel = target == .native && panel != nil
+        let means = panel?.means ?? (target == .wheel ? .mouse : .keys)
+        let before = known.flatMap { $0.cols == t.cols && $0.rows == t.rows && ($0.panel?.same(as: panel) ?? (panel == nil)) ? $0 : nil }
+        let r = Roll(target: target, shift: shift, panel: panel, means: means, grab: grab, known: before?.region, cell: cell,
+                     pacer: WheelPacer(means: means, panel: panel, screen: t.rows, rtt: rttSeen, leading: leadSeen, step: before?.step ?? 1),
                      drag: DragPace.shared.begin(now: CACurrentMediaTime()))
-        if target == .native { r.anchor = t.buffer.totalLinesTrimmed + t.buffer.yDisp }
+        if r.local { r.anchor = t.buffer.totalLinesTrimmed + t.buffer.yDisp }
         roll = r
         (layer as? TapLayer)?.onDraw = { [weak self] image in self?.drew(image) }
         // 现在屏幕上的这一帧：马上画一遍拿到图（本地的回滚、上一次认出过会挪的那一块的，这就盖上）
@@ -521,7 +593,7 @@ final class SizedTerminalView: TerminalView {
     private func settle(_ r: Roll, now: CFTimeInterval) {
         r.speed = 0
         r.stoppedAt = now
-        if r.target == .native {
+        if r.local {
             let b = localBounds(r)
             r.swipe.finger = Double(min(max(Int(r.swipe.finger.rounded()), b.lo), b.hi))
         } else {
@@ -552,6 +624,11 @@ final class SizedTerminalView: TerminalView {
         }
         if r.swipe.tick(now: now) == .settle { settle(r, now: now) }
         absorb(r, now: now)
+        // 滑的那一块没了、换了地方（关了、里面来了新的字长高了）：到此为止，手指还在拖的照新的画面重新认（只认那一块：onPanel）
+        if r.watch?.gone(now: now) == true {
+            endRoll()
+            return
+        }
         if !r.swipe.released, dt > 0 {
             // 手指（惯性）的速度：照这一帧走了多少平滑一下
             let inst = (r.swipe.finger - r.seen) / dt
@@ -560,7 +637,7 @@ final class SizedTerminalView: TerminalView {
         }
         r.seen = r.swipe.finger
         if !r.swipe.released { r.follow.follow(r.swipe.finger) }
-        if r.target == .native {
+        if r.local {
             let b = localBounds(r)
             r.follow.bound(lo: Double(b.lo), hi: Double(b.hi))
             r.follow.step(dt)
@@ -569,9 +646,10 @@ final class SizedTerminalView: TerminalView {
             r.stretch = max(r.stretch, r.follow.position - Double(b.hi), Double(b.lo) - r.follow.position)
             #endif
         } else {
-            let n = r.swipe.released ? r.pacer.toward(now: now)
+            // 滑的那一块这一帧里不在：先不发（方向键会发到输入框里）
+            let n = r.watch?.missing == true ? 0 : r.swipe.released ? r.pacer.toward(now: now)
                 : r.pacer.due(target: r.swipe.finger, velocity: r.speed, now: now, hold: r.swipe.touching && now - r.movedAt > Self.holdAfter)
-            if n != 0 { push(n, r) }
+            if n != 0 { push(n, r.means, in: r.panel, at: r.point, mods: r.mods) }
             _ = r.pacer.expire(now: now)
             // 松手以后 goal 改了（到顶翻不动了、那头自己挪了）：照 goal 停（多要了的、加速翻过了头的由 toward 退回手指停下的那一行）
             if r.swipe.released, let g = r.pacer.goal, Double(g) != r.swipe.finger {
@@ -592,7 +670,7 @@ final class SizedTerminalView: TerminalView {
         if r.veil != nil { r.shown += 1 }
         #endif
         guard r.swipe.released else { return }
-        let done = r.target == .native ? r.follow.settled : r.pacer.arrived(now: now) && (r.veil == nil || r.follow.settled)
+        let done = r.local ? r.follow.settled : r.pacer.arrived(now: now) && (r.veil == nil || r.follow.settled)
         let quiet = now - max(r.stoppedAt, r.pacer.answeredAt)
         if done || quiet > max(Self.settleMax, 6 * r.pacer.rtt) || now - r.stoppedAt > Self.settleCap { endRoll() }
     }
@@ -600,10 +678,15 @@ final class SizedTerminalView: TerminalView {
     /// 刚画好的一帧（TapLayer 交过来的；在 SwiftTerm 画的那一刻读每一行的字、本地的回滚翻到了哪，和图对得上）
     private func drew(_ image: CGImage?) {
         guard let r = roll else { return }
-        let native = r.target == .native
         let ms = (layer as? TapLayer)?.drawMs ?? 0
-        r.drawn = (image, image == nil || native ? [] : screenRows(), native ? localAt(r) : 0, ms)
+        r.drawn = (image, image == nil || r.local ? nil : looking(r), r.local ? localAt(r) : 0, ms)
         r.drag.drew(ms)
+    }
+
+    /// 屏幕现在的样子：每一行的字（滑的是只占一边的窗口：它那几列的）、滑的那一块还在不在
+    private func looking(_ r: Roll) -> (rows: [String], panel: ScreenPanel?) {
+        let all = screenRows(), p = r.panel == nil ? nil : panel(all, target: r.target, at: (r.grab.row, r.grab.col))
+        return (p?.cols.map { screenRows($0) } ?? all, p)
     }
 
     /// 处理刚画好的那一帧：本地的回滚照翻到的那一行拼进去；程序自己翻页的认出挪了几行再拼
@@ -613,11 +696,11 @@ final class SizedTerminalView: TerminalView {
         // 画它、处理它一共多久（FramePacer 看够不够快、统计里的「拼一帧最长」）
         let began = CACurrentMediaTime()
         defer { r.drag.event(draw: d.ms, absorb: (CACurrentMediaTime() - began) * 1000) }
-        var image = d.image, rows = d.rows
+        var image = d.image, look = d.look
         if image == nil {
             // 拿不到 SwiftTerm 画好的那一张（图层给的不是位图）：自己照现在的样子再画一张
             image = renderNow()
-            if r.target != .native { rows = screenRows() }
+            if !r.local { look = looking(r) }
             #if DEBUG
             r.rendered += 1
             #endif
@@ -627,7 +710,7 @@ final class SizedTerminalView: TerminalView {
         r.frames += 1
         #endif
         let scale = layer?.contentsScale ?? 2
-        if r.target == .native {
+        if r.local {
             if let v = r.veil {
                 v.land(image, scale: scale, region: 0..<r.rows, at: d.at)
             } else {
@@ -635,21 +718,23 @@ final class SizedTerminalView: TerminalView {
             }
             return
         }
+        guard let look else { return }
         guard var w = r.watch else {
-            let start = known.flatMap { $0.cols == r.cols && $0.rows == r.rows ? $0.region : nil }
-            let w = ScreenWatch(rows: rows, region: start)
+            let w = ScreenWatch(rows: look.rows, region: r.known, panel: r.panel)
             r.watch = w
             r.base = image
             if let region = w.region { cover(r, image, scale: scale, region: region) }
             return
         }
-        let seen = w.see(rows)
+        let seen = w.see(look.rows, panel: look.panel, at: now)
         r.watch = w
+        // 画面动了，可认不出挪了几行（还没盖上的时候）：WheelPacer 不当那头没照着翻
+        if w.stirred, r.veil == nil { r.pacer.stirred() }
         switch seen {
         case .moved(let s):
             let before = r.pacer.confirmed
             r.pacer.moved(s.k, now: now)
-            r.pacer.rush = max(r.pacer.burst, min(r.target == .wheel ? 8 : 12, s.region.count / 4))
+            r.pacer.fit(s.region)
             if let v = r.veil {
                 v.land(image, scale: scale, region: s.region, at: r.pacer.confirmed)
             } else if !r.lost, let base = r.base {
@@ -674,17 +759,20 @@ final class SizedTerminalView: TerminalView {
         case .unsure:
             break
         case .lost:
-            // 整屏换了：不盖了，这一次滑动照旧发滚轮、方向键
+            // 整屏换了：不盖了，这一次滑动照旧发滚轮、方向键（挪了几行看不出来：发了的都当翻到了）
             r.lost = true
             r.base = nil
+            r.pacer.lost()
             uncover(r)
         }
     }
 
-    /// 盖上：从这一帧起拼。ScrollVeil 照「第几行 × 行高」从上往下摆（和 iOS 一样）：放进一层翻转了坐标的图层里，叠在终端上
+    /// 盖上：从这一帧起拼（只占一边的窗口只盖它那几列）。ScrollVeil 照「第几行 × 行高」从上往下摆（和 iOS 一样）：放进一层翻转了坐标的
+    /// 图层里，叠在终端上
     private func cover(_ r: Roll, _ image: CGImage, scale: CGFloat, region: Range<Int>, at: Int = 0) {
         guard let host = layer else { return }
-        let v = ScrollVeil(cell: r.cell.height, keep: ScrollTape.keep(rows: r.rows), background: nativeBackgroundColor.cgColor)
+        let span = r.panel?.cols.map { CGFloat($0.lowerBound) * r.cell.width..<CGFloat($0.upperBound) * r.cell.width }
+        let v = ScrollVeil(cell: r.cell.height, keep: ScrollTape.keep(rows: r.rows), background: nativeBackgroundColor.cgColor, span: span)
         v.land(image, scale: scale, region: region, at: at)
         let holder = CALayer()
         holder.isGeometryFlipped = true
@@ -697,7 +785,7 @@ final class SizedTerminalView: TerminalView {
         CATransaction.commit()
         r.veil = v
         r.holder = holder
-        if r.target != .native, let b = v.bounds { r.follow.bound(lo: b.lo, hi: b.hi) }
+        if !r.local, let b = v.bounds { r.follow.bound(lo: b.lo, hi: b.hi) }
         v.show(r.follow.position, origin: .zero, width: CGFloat(r.cols) * r.cell.width)
     }
 
@@ -720,7 +808,7 @@ final class SizedTerminalView: TerminalView {
         r.link?.invalidate()   // displayLink 留着 self：停的时候一定放掉
         r.link = nil
         (layer as? TapLayer)?.onDraw = nil
-        if r.target == .native, !keep, window != nil {
+        if r.local, !keep, window != nil {
             let b = localBounds(r)
             let p = min(max(Int((r.swipe.released ? r.swipe.finger : r.follow.position).rounded()), b.lo), b.hi)
             let row = r.anchor - getTerminal().buffer.totalLinesTrimmed - p
@@ -728,14 +816,14 @@ final class SizedTerminalView: TerminalView {
             displayIfNeeded()
         }
         uncover(r)
-        if r.target != .native {
-            if let region = r.watch?.region { known = (region, r.cols, r.rows) }
+        if !r.local {
+            if let region = r.watch?.region { known = (region, r.cols, r.rows, r.panel, r.pacer.step) }
             rttSeen = r.pacer.rtt
             leadSeen = r.pacer.leading
         }
-        DragPace.shared.end(r.drag, behind: r.behind, rttMs: r.target == .native ? nil : r.pacer.rtt * 1000)
+        DragPace.shared.end(r.drag, behind: r.behind, rttMs: r.local ? nil : r.pacer.rtt * 1000)
         #if DEBUG
-        let moved = r.target == .native ? localAt(r) : r.pacer.confirmed
+        let moved = r.local ? localAt(r) : r.pacer.confirmed
         rolled = "\(moved) frames \(r.frames) rendered \(r.rendered) veil \(r.shown) draws \(r.drawsAsked) " + r.metrics
         #endif
     }
@@ -747,32 +835,38 @@ final class SizedTerminalView: TerminalView {
         endRoll(keep: true)
     }
 
-    /// 发 n 格（往回看是正）：滚轮在手指那一格（带着按着的 ⌥、⌃，和 SwiftTerm 的一样），方向键照程序要的写法；一次写出去
-    private func push(_ n: Int, _ r: Roll) {
+    /// 发 n 格（往回看是正）：滚轮在手指那一格（带着按着的 ⌥、⌃，和 SwiftTerm 的一样；滑出了那一块的还报在它里面），方向键照程序要的写法；
+    /// 一次写出去
+    private func push(_ n: Int, _ means: ScreenPanel.Means, in panel: ScreenPanel?, at point: CGPoint, mods: NSEvent.ModifierFlags) {
         pushing = true
         defer { pushing = false }
-        if r.target == .wheel {
-            sendWheel(n, at: r.point, mods: r.mods)
+        if means == .mouse {
+            sendWheel(n, at: point, in: panel, mods: mods)
         } else {
-            let t = getTerminal()
-            let key = n > 0 ? (t.applicationCursor ? EscapeSequences.moveUpApp : EscapeSequences.moveUpNormal)
-                : (t.applicationCursor ? EscapeSequences.moveDownApp : EscapeSequences.moveDownNormal)
-            send(data: Array(Array(repeating: key, count: abs(n)).joined())[...])
+            send(data: ScreenPanel.bytes(n, means, app: getTerminal().applicationCursor)[...])
         }
     }
 
-    /// n 格滚轮（往上是正）：手指在哪一格（程序可能按位置认滚的是哪一块）。point 从左上角算
-    private func sendWheel(_ n: Int, at point: CGPoint, mods: NSEvent.ModifierFlags) {
-        guard n != 0, let cell = exactCell() else { return }
+    /// 从左上角算的这一点在屏幕上的哪一格、离左上角多少点。panel：滑的是这一块，手指滑出了它的收回到它里面（Claude Code 按位置认滚的是哪一块）
+    private func spot(_ point: CGPoint, in panel: ScreenPanel?) -> (row: Int, col: Int, x: CGFloat, y: CGFloat)? {
+        guard let cell = exactCell() else { return nil }
         let t = getTerminal()
         let x = max(0, min(point.x, CGFloat(t.cols) * cell.width - 1))
         let y = max(0, min(point.y, CGFloat(t.rows) * cell.height - 1))
         let col = min(t.cols - 1, Int(x / cell.width)), row = min(t.rows - 1, Int(y / cell.height))
+        guard let c = panel?.inside(row: row, col: col), c.row != row || c.col != col else { return (row, col, x, y) }
+        return (c.row, c.col, (CGFloat(c.col) + 0.5) * cell.width, (CGFloat(c.row) + 0.5) * cell.height)
+    }
+
+    /// n 格滚轮（往上是正）：手指在哪一格。point 从左上角算
+    private func sendWheel(_ n: Int, at point: CGPoint, in panel: ScreenPanel?, mods: NSEvent.ModifierFlags) {
+        guard n != 0, let at = spot(point, in: panel) else { return }
+        let t = getTerminal()
         let flags = t.encodeButton(button: n > 0 ? 4 : 5, release: false, shift: mods.contains(.shift), meta: mods.contains(.option),
                                    control: mods.contains(.control))
         gathered = []
         for _ in 0..<abs(n) {
-            t.sendEvent(buttonFlags: flags, x: col, y: row, pixelX: Int(x), pixelY: Int(y))
+            t.sendEvent(buttonFlags: flags, x: at.col, y: at.row, pixelX: Int(at.x), pixelY: Int(at.y))
         }
         let bytes = gathered ?? []
         gathered = nil
@@ -849,10 +943,14 @@ final class SizedTerminalView: TerminalView {
         return CGSize(width: (f.width - reserved) / CGFloat(t.cols), height: f.height / CGFloat(t.rows))
     }
 
-    /// 屏幕上每一行的字（行尾的空白去掉）
-    private func screenRows() -> [String] {
+    /// 屏幕上每一行的字（行尾的空白去掉；cols：只要这几列的）
+    private func screenRows(_ cols: Range<Int>? = nil) -> [String] {
         let t = getTerminal()
-        return (0..<t.rows).map { t.getLine(row: $0)?.translateToString(trimRight: true, skipNullCellsFollowingWide: true) ?? "" }
+        return (0..<t.rows).map {
+            guard let line = t.getLine(row: $0) else { return "" }
+            return ScreenPanel.plain(line.translateToString(trimRight: true, startCol: cols?.lowerBound ?? 0, endCol: cols?.upperBound ?? -1,
+                                                            skipNullCellsFollowingWide: true))
+        }
     }
 
     /// 照现在的样子画一张（和 SwiftTerm 画进图层的一样：同样的缩放，最上面一行在图的最上面）
@@ -922,8 +1020,16 @@ private final class Roll {
     let target: SizedTerminalView.ScrollTarget
     /// 开始时按着 Shift、程序没要 Shift 的鼠标（不报给程序）
     let shift: Bool
-    let cols: Int
-    let rows: Int
+    /// 滑的是屏幕上自己滚的哪一块（nil 是整个屏幕）；拿什么滚；开始时指针在哪一格、那时终端多大
+    let panel: ScreenPanel?
+    let means: ScreenPanel.Means
+    let grab: (row: Int, col: Int, cols: Int, rows: Int)
+    /// 上一次滑它时认出来的会挪的那几行：一开始就盖上
+    let known: Range<Int>?
+    var cols: Int { grab.cols }
+    var rows: Int { grab.rows }
+    /// 本地的回滚（SwiftTerm 自己的）；不是的是程序自己翻页
+    var local: Bool { target == .native && panel == nil }
     /// 一格多大（点）
     let cell: CGSize
     var pacer: WheelPacer
@@ -948,8 +1054,9 @@ private final class Roll {
     var last: CFTimeInterval = 0
     /// 本地的回滚：开始时屏幕最上面那一行在缓冲区里是第几行（算上挤掉的）
     var anchor = 0
-    /// SwiftTerm 刚画好的一帧（下一次 tick 里处理）：图（拿不到是 nil）、每一行的字、本地的回滚翻到了哪、画它花了几毫秒
-    var drawn: (image: CGImage?, rows: [String], at: Int, ms: Double)?
+    /// SwiftTerm 刚画好的一帧（下一次 tick 里处理）：图（拿不到是 nil）、那时屏幕的样子（looking；本地的回滚不看）、本地的回滚翻到了哪、
+    /// 画它花了几毫秒
+    var drawn: (image: CGImage?, look: (rows: [String], panel: ScreenPanel?)?, at: Int, ms: Double)?
     var link: CADisplayLink?
     /// 这一次滑动走了几帧、卡了几次，SwiftTerm 画一帧、处理一帧最长各几毫秒（DragPace 照它换档，滑完交给 DragPace.end）
     var drag: FramePacer.Drag
@@ -968,11 +1075,14 @@ private final class Roll {
     var rested: Int?
     #endif
 
-    init(target: SizedTerminalView.ScrollTarget, shift: Bool, cols: Int, rows: Int, cell: CGSize, pacer: WheelPacer, drag: FramePacer.Drag) {
+    init(target: SizedTerminalView.ScrollTarget, shift: Bool, panel: ScreenPanel?, means: ScreenPanel.Means,
+         grab: (row: Int, col: Int, cols: Int, rows: Int), known: Range<Int>?, cell: CGSize, pacer: WheelPacer, drag: FramePacer.Drag) {
         self.target = target
         self.shift = shift
-        self.cols = cols
-        self.rows = rows
+        self.panel = panel
+        self.means = means
+        self.grab = grab
+        self.known = known
         self.cell = cell
         self.pacer = pacer
         self.drag = drag
