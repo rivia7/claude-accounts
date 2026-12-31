@@ -29,6 +29,7 @@ pub const MODULE: Module = Module {
     default: true,
     tests: &[
         case!(a_phone_launches_a_session),
+        case!(a_phone_picks_a_project),
         case!(what_the_launcher_refuses),
         case!(joining_too_often),
         case!(what_changed_on_the_host),
@@ -39,6 +40,7 @@ pub const MODULE: Module = Module {
         case!(a_session_opens_with_review),
         case!(a_phone_resumes_a_session),
         case!(a_machine_launches_a_session),
+        case!(a_machine_picks_a_project),
         case!(a_risky_launch_asks_first),
         case!(a_risky_resume_asks_first),
         case!(a_quick_yes_waits_for_the_launcher),
@@ -47,14 +49,20 @@ pub const MODULE: Module = Module {
     ],
 };
 
-/// a 显示配对码、phone 照文档输入，配好以后 a 的配对表里把这一行标成手机（真的手机经 remote pair --web 配上就是这样）
-fn phone<'a>(fx: &'a Base, a: &Device, b: &'a Device) -> SpecPeer<'a> {
+/// a 显示配对码、b 照文档输入：配上的一台电脑，那一头照文档说话
+fn computer<'a>(fx: &'a Base, a: &Device, b: &'a Device) -> SpecPeer<'a> {
     let mut peer = SpecPeer::new(fx, b);
     let mut p = Popen::spawn(&mut relay::helper_cmd(a, &["remote-pair-show"]));
     let line = p.out_line();
     peer.join(line.split_whitespace().nth(1).expect("配对码"));
     let (rc, out, said) = p.communicate(secs(60));
     assert_eq!((rc, out), (0, format!("peer {}\n", b.name)), "{said}");
+    peer
+}
+
+/// 同 [`computer`]，配好以后 a 的配对表里把这一行标成手机（真的手机经 remote pair --web 配上就是这样）
+fn phone<'a>(fx: &'a Base, a: &Device, b: &'a Device) -> SpecPeer<'a> {
+    let peer = computer(fx, a, b);
     let f = a.cca.join("remote").join("peers.json");
     let mut j = fsx::read_json(&f);
     let row = j.as_obj_mut().and_then(|o| o.get_mut("peers")).and_then(|p| p.as_obj_mut()).and_then(|p| p.get_mut(&peer.pid));
@@ -162,16 +170,18 @@ fn a_phone_launches_a_session(t: &mut Ctx) {
     let work = relay::work(&a);
     let (id, digest) = template(&a, "修 bug", work.to_str().expect("UTF-8"), &["--model", "opus"]);
 
-    // 还没有哪台手机能远程启动：启动器什么都不做就退出（退出码 0：launchd 不再起它）
+    // 只有一台只能看的手机：启动器没有要接着的，什么都不做就退出（退出码 0：launchd 不再起它）
+    a.ok(&["remote-allow", &pid, "view"]);
     assert_eq!(a.run(&["remote-launcher", "wanted"]).code, 1);
     assert_eq!(launcher(&a).wait(secs(15)), 0);
-    // 打开：只有能操作的（手机、电脑都行：电脑的见 a_machine_launches_a_session）
-    a.ok(&["remote-allow", &pid, "view"]);
+    // 打开：只有能操作的（手机、电脑都行：电脑的见 a_machine_launches_a_session）。能操作的手机没打开时启动器也接着它（续接以前的会话）
     let r = a.run(&["remote-allow", &pid, "launch", "on"]);
     assert!(r.code != 0 && r.err.contains("先让它能看和操作"), "{r:?}");
     a.ok(&["remote-allow", &pid, "control"]);
-    assert_eq!(a.ok(&["remote-allow", &pid, "launch", "on"]), "phone\n");
     assert_eq!(a.run(&["remote-launcher", "wanted"]).code, 0);
+    assert_eq!(a.run(&["remote-launcher", "wanted", "launch"]).code, 1);
+    assert_eq!(a.ok(&["remote-allow", &pid, "launch", "on"]), "phone\n");
+    assert_eq!(a.run(&["remote-launcher", "wanted", "launch"]).code, 0);
     // 几栏：配对编号、名字、是不是手机、能做什么、远程启动、在哪个 Team 的服务器上配的（bash 打开远程启动前照它数这台手机能用几个模板）、远程管理
     let show = a.ok(&["remote-allow", "--show", "phone"]);
     assert_eq!(first_cols(&show, 7), [pid.as_str(), "phone", "1", "control", "1", fx.team.id.as_str(), "0"]);
@@ -267,15 +277,18 @@ fn a_phone_launches_a_session(t: &mut Ctx) {
     assert_eq!(state["sids"].obj().values().map(|v| v.str().to_string()).collect::<Vec<_>>(), vec![lsid.clone()]);
     let mut l = launcher(&a);
     wait_for("重启以后的启动器", secs(30), || peer.launcher().filter(|(s, _)| *s == lsid));
-    // 关掉：启动器自己退出（没有手机要了），服务器上它的说明跟着没了
+    // 关掉：说明里没有模板了；还能操作的手机照样能续接以前的会话，启动器照旧接着它
     assert_eq!(a.ok(&["remote-allow", &pid, "launch", "off"]), "phone\n");
+    let (_, doc) = wait_for("说明里没有模板了", secs(30), || peer.launcher().filter(|(_, d)| d["t"].list().is_empty()));
+    assert_eq!(cols(&doc, &["launch", "rs"]), list![false, true], "{doc}");
+    // 改成只看也关掉远程启动（再改回能操作时不自己打开）；启动器自己退出（没有要它接着的了），服务器上它的说明跟着没了。只看的结束不了
+    // 远程启动的会话：说明里不说结束得了，硬发 END 宿主那头也不转（同一条连接上后面的 DETACH 宿主收到了，前面的 END 要转的话早到了；会话
+    // 一直在，下面又能操作时还看得到它）
+    a.ok(&["remote-allow", &pid, "launch", "on"]);
+    a.ok(&["remote-allow", &pid, "view"]);
     assert_eq!(l.wait(secs(20)), 0);
     wait_for("启动器的说明没了", secs(30), || peer.launcher().is_none());
     assert_eq!(a.run(&["remote-launcher", "wanted"]).code, 1);
-    // 改成只看也关掉远程启动（再改回能操作时不自己打开）。只看的结束不了远程启动的会话：说明里不说结束得了，硬发 END 宿主那头也不转
-    // （同一条连接上后面的 DETACH 宿主收到了，前面的 END 要转的话早到了；会话一直在，下面又能操作时还看得到它）
-    a.ok(&["remote-allow", &pid, "launch", "on"]);
-    a.ok(&["remote-allow", &pid, "view"]);
     let viewers = |sid: &str| {
         let doc = parsed(&a.ok(&["remote-list", "--local", "--json"]));
         doc["sessions"].list().iter().find(|s| s["id"].str() == sid).map(|s| s["viewers"].i64())
@@ -293,7 +306,7 @@ fn a_phone_launches_a_session(t: &mut Ctx) {
     wait_for("只看的断开了", secs(20), || viewers(&sid2) == Some(0));
     drop(r);
     a.ok(&["remote-allow", &pid, "control"]);
-    assert_eq!(a.run(&["remote-launcher", "wanted"]).code, 1);
+    assert_eq!(a.run(&["remote-launcher", "wanted", "launch"]).code, 1);
     // 能操作的手机结束它：里面的程序收到 SIGHUP（128 + 1），手机收到退出码，会话没了
     wait_for("说明里又结束得了", secs(30), || ends("control", true));
     let (s, ch) = peer.attach(&sid2);
@@ -303,6 +316,110 @@ fn a_phone_launches_a_session(t: &mut Ctx) {
     r.send(&frame(END, b""));
     assert!(has(r.until(|out| has(out, "<EXIT")), "<EXIT 129>"), "{:?}", String::from_utf8_lossy(&r.out));
     wait_for("会话从列表里没了", secs(30), || viewers(&sid2).is_none().then_some(()));
+}
+
+/// 没写文件夹的模板（docs/dev/launch.md「在哪个文件夹里启动」）：手机先问这台机器能选哪些项目，起的时候说选了哪个。能选的只有主人授权的目录和
+/// 它下面的：最近用过的在前，隐藏的、链接、装依赖的不列；说的在别处的（写成 `..`、经链接出去的、藏着的都算）、没有了的、没说的都不起。
+/// 一个授权目录都没有时说明里没有这样的模板；写了文件夹的模板不让另选
+fn a_phone_picks_a_project(t: &mut Ctx) {
+    let fx = Base::new(t);
+    let (a, b) = (fx.device("box"), fx.device("phone"));
+    fx.machines(&[&a, &b]);
+    let peer = phone(&fx, &a, &b);
+    let work = relay::work(&a);
+    for p in ["api/.git", "docs", "group/site/.git", "group/notes", ".secret", "node_modules/x"] {
+        std::fs::create_dir_all(work.join(p)).expect("建文件夹");
+    }
+    std::os::unix::fs::symlink("/usr", work.join("link")).expect("建链接");
+    let docs = work.join("docs");
+    let (id, digest) = template(&a, "修 bug", "", &["--model", "opus"]);
+    let (fid, fdigest) = template(&a, "写文档", docs.to_str().expect("UTF-8"), &[]);
+    let rows = || parsed(&a.ok(&["remote-template", "list", "--json"]))["templates"].clone();
+    assert_eq!(cols(&rows().list()[0], &["dir", "problem"]), list!["", "no_roots"]);
+    a.ok(&["remote-allow", &peer.pid, "launch", "on"]);
+    let mut l = launcher(&a);
+    let (lsid, doc) = wait_for("启动器的说明", secs(30), || peer.launcher());
+    let names = |doc: &Value| doc["t"].list().iter().map(|r| r["n"].str().to_string()).collect::<Vec<_>>();
+    assert_eq!(names(&doc), ["写文档"], "没有授权目录：起不了的不放进说明");
+    let projects = || {
+        relay::join_gap();
+        peer.launch(&lsid, &obj! { "v" => 1, "dirs" => true })
+    };
+    assert_eq!(refused(&projects()), ("no_roots".to_string(), true));
+
+    // 加上授权目录（主人在这台机器上加的）：说明里有它了，写着启动时要选
+    assert_eq!(a.ok(&["remote-dirs", "add", work.to_str().expect("UTF-8")]), "~/work\n");
+    assert_eq!(rows().list()[0]["problem"], Value::Null);
+    let (_, doc) = wait_for("说明里有它了", secs(30), || peer.launcher().filter(|(_, d)| d["t"].list().len() == 2));
+    assert_eq!(cols(&doc["t"].list()[0], &["i", "d", "p"]), list![id.as_str(), "启动时选项目", true], "{doc}");
+    assert_eq!(cols(&doc["t"].list()[1], &["i", "d"]), list![fid.as_str(), "~/work/docs"], "{doc}");
+    assert!(doc["t"].list()[1].get("p").is_none(), "写了文件夹的和以前一样：{doc}");
+    // 能选的：授权目录本身、它里面的文件夹、再往下的 git 仓库。上次的会话开在哪个文件夹里（cca 统计过的）的排在最前面，那里不是单独列着的也列上
+    let listed = |dirs: &[&str], recent: i64| {
+        obj! { "v" => 1, "ok" => true, "roots" => list!["~/work"], "dirs" => dirs.to_vec(), "recent" => recent, "more" => 0 }
+    };
+    let plain = ["~/work", "~/work/api", "~/work/docs", "~/work/group", "~/work/group/site"];
+    assert_eq!(projects(), listed(&plain, 0));
+    let old = |id: &'static str, dir: &'static str| (id, work.join(dir));
+    let used = [old("11111111-0000-4000-8000-000000000000", "group/notes"), old("22222222-0000-4000-8000-000000000000", "docs")];
+    let used = used.each_ref().map(|(id, dir)| Old { tool: "claude", id, who: "alice@example.com", dir, topic: "以前的" });
+    relay::past_sessions(&a, &used);
+    let after = ["~/work/group/notes", "~/work/docs", "~/work", "~/work/api", "~/work/group", "~/work/group/site"];
+    assert_eq!(projects(), listed(&after, 2));
+
+    // 起不了的：没说在哪、说的不是授权目录下面的、没有了的；写了文件夹的模板又说一个（看不懂的请求）；模板后来写上了文件夹（手机拿的是旧的摘要）
+    let start = |id: &str, digest: &str, dir: Option<&str>| {
+        relay::join_gap();
+        let mut v = ask(id, digest, None);
+        if let Some(d) = dir {
+            v.as_obj_mut().expect("对象").insert("d", d);
+        }
+        peer.launch(&lsid, &v)
+    };
+    for (dir, code) in [
+        (None, "need_dir"),
+        (Some("~"), "bad_dir"),
+        (Some("/usr"), "bad_dir"),
+        (Some("work"), "bad_dir"),
+        (Some("~/work/../work/api"), "bad_dir"),
+        (Some("~/work/link/bin"), "bad_dir"),
+        (Some("~/work/.secret"), "bad_dir"),
+        (Some("~/work/没有"), "no_dir"),
+        (Some(""), "bad"),
+    ] {
+        assert_eq!(refused(&start(&id, &digest, dir)), (code.to_string(), true), "{dir:?}");
+    }
+    assert_eq!(refused(&start(&fid, &fdigest, Some("~/work/api"))).0, "bad");
+    assert!(peer.sessions().is_empty(), "一个会话都没起");
+
+    // 选了一个：会话开在那里；日志里写着是哪个
+    let got = start(&id, &digest, Some("~/work/group/site"));
+    assert_eq!(got["ok"].as_bool(), Some(true), "{got}");
+    let sid = got["sid"].str().to_string();
+    let row = wait_for("新会话", secs(30), || peer.sessions().into_iter().find(|s| s["sid"].str() == sid));
+    assert_eq!(cols(&row, &["name", "cwd"]), list!["alice", "~/work/group/site"]);
+    let (s, ch) = peer.attach(&sid);
+    let mut r = Reader::new(s, ch.expect("握手：宿主的证明对得上"));
+    r.send(&frame(HELLO, &[1, 0, 0, 200, 0, 30]));
+    r.until(|out| has(out, format!("args=['@{}', '--', '--model', 'opus']>", Device::KEY)));
+    r.send(&frame(INPUT, b"run /bin/sh -c pwd>pwd.txt\n"));
+    r.until(|out| has(out, "<ran 0>"));
+    let site = work.join("group/site");
+    assert_eq!(fsx::read_text(site.join("pwd.txt")).trim_end(), site.to_str().expect("UTF-8"));
+    r.send(&frame(INPUT, b"exit 0\n"));
+    r.until(|out| has(out, "<EXIT"));
+    let log = log_of(&a);
+    assert!(log.contains("修 bug（~/work/group/site）  起了会话") && log.contains("修 bug  没起（need_dir）"), "{log}");
+
+    // 写了文件夹的改成启动时选：手机拿着的那一份说的不是它了。去掉授权目录：两个都起不了，说明里没有了；以前列过的也不起
+    a.ok(&["remote-template", "add", "写文档", "claude", "", "--replace", &fid, "--"]);
+    assert_eq!(refused(&start(&fid, &fdigest, None)).0, "changed");
+    assert_eq!(a.ok(&["remote-dirs", "rm", work.to_str().expect("UTF-8")]), "~/work\n");
+    wait_for("说明里没有模板了", secs(30), || peer.launcher().filter(|(_, d)| d["t"].list().is_empty()));
+    assert_eq!(refused(&start(&id, &digest, Some("~/work/api"))).0, "bad_dir");
+    assert_eq!(refused(&projects()).0, "no_roots");
+    l.signal(libc::SIGTERM);
+    assert_eq!(l.wait(secs(15)), 0);
 }
 
 fn what_the_launcher_refuses(t: &mut Ctx) {
@@ -396,6 +513,7 @@ fn joining_too_often(t: &mut Ctx) {
     assert_eq!((got["ok"].as_bool(), got.get("pending").is_none()), (Some(true), true), "{got}");
     assert_eq!(refused(&peer.manage(&lsid, &cost)).0, "rate");
     assert_eq!(refused(&peer.launch(&lsid, &ask(&id, &digest, None))), ("rate".to_string(), true));
+    assert_eq!(refused(&peer.launch(&lsid, &obj! { "v" => 1, "dirs" => true })).0, "rate", "问有哪些项目也一样");
     assert_eq!(ran(), 1, "只有第一次运行了");
     assert_eq!(a.ok(&["remote-list", "--local"]), "", "会话没起");
     std::thread::sleep(Duration::from_millis(3200));
@@ -412,7 +530,7 @@ fn joining_too_often(t: &mut Ctx) {
 
 /// 模板加好以后这台机器上变了的，和起会话时挑的账号：能挑的是会话走这台服务器的（另一个 Team 给的 bob 不在里面），归属另一个 Team 的
 /// 模板这两台手机看不到、照它也起不了，不说挑哪个（旧版的 App）而能挑的不止一个时不起；挑的账号后来走别的 Team 的服务器了、参数现在过不了检查、会话已经太多（旧的服务器给一台设备 8 个）；
-/// 参数里已经有一句话的模板不能带开场白；关掉一台手机的远程启动（另一台还开着、启动器接着跑）以后它接不进启动器
+/// 参数里已经有一句话的模板不能带开场白；关掉一台手机的远程启动，它就看不到模板了，再改成只看（另一台还开着、启动器接着跑），它接不进启动器
 fn what_changed_on_the_host(t: &mut Ctx) {
     let fx = Base::new(t);
     let (mut a, b, c) = (fx.device("box"), fx.device("phone"), fx.device("phone2"));
@@ -532,9 +650,11 @@ fn what_changed_on_the_host(t: &mut Ctx) {
         assert!(log.contains(&format!("没起（{code}）")), "{code}：{log}");
     }
     assert!(log.contains(&format!("起了会话 {}", &nsid[..8])), "{log}");
-    // 关掉一台手机的远程启动：它不再收到说明、要不来接入启动器的票据；另一台照旧（启动器接着跑）
+    // 关掉一台手机的远程启动：给它的说明里没有模板了。改成只看：不再收到说明、要不来接入启动器的票据；另一台照旧（启动器接着跑）
     a.ok(&["remote-allow", &peer.pid, "launch", "off"]);
-    wait_for("关掉的那台手机收不到说明了", secs(30), || peer.launcher().is_none().then_some(()));
+    wait_for("关掉的那台手机看不到模板了", secs(30), || peer.launcher().filter(|(_, d)| d["t"].list().is_empty()));
+    a.ok(&["remote-allow", &peer.pid, "view"]);
+    wait_for("只看的手机收不到说明了", secs(30), || peer.launcher().is_none().then_some(()));
     wait_for("另一台照旧收得到", secs(30), || peer2.launcher().filter(|(s, _)| *s == lsid));
     let (st, j) = fx.call(&b, "relay_attach", &obj! { "sid" => lsid.as_str(), "pid" => peer.pid.as_str() });
     assert_eq!((st, j["error"].str()), (404, "no_session"), "{j}");
@@ -853,16 +973,16 @@ fn past_of(st: &Value) -> BTreeMap<String, Vec<String>> {
     st["cost"]["sessions"].list().iter().map(row).collect()
 }
 
-/// 续接以前的会话（docs/dev/launch.md「在手机上续接会话」）：和远程启动、远程管理分开允许，只给能操作的手机。手机从账号的状态里拿到会话的
+/// 续接以前的会话（docs/dev/launch.md「在手机上续接会话」）：能操作的手机都能，没有另外的开关；只看的手机、电脑不能。手机从账号的状态里拿到会话的
 /// 编号和原来的账号，请启动器接着它：文件夹、参数是这台机器照记录定的（三种工具各有各的写法），换一个账号也行；原来的账号没有了的要先选一个。
-/// 续接不了的说为什么、一个会话都不起。关掉以后编号、说明都没了，硬要续接的不做；日志里不写是哪个会话
+/// 续接不了的说为什么、一个会话都不起。改成只看以后编号、说明都没了；日志里不写是哪个会话
 fn a_phone_resumes_a_session(t: &mut Ctx) {
     let fx = Base::new(t);
     let (a, b, c) = (fx.device("box"), fx.device("phone"), fx.device("mac"));
     fx.machines(&[&a, &b, &c]);
     let peer = phone(&fx, &a, &b);
     let pid = peer.pid.clone();
-    let mac = machine(&a, &c);
+    let mac = computer(&fx, &a, &c);
     // 这台机器上的账号：Claude 的 alice（Team 给的）和 dave，ChatGPT 的 bob，Gemini 的 carol；会话都走这台服务器
     fsx::write_json(a.cca.join("accounts.json"), &obj! { Device::KEY => "US-A", "dave(dave@example.com)" => "US-A" });
     fsx::write_json(a.cca.join("codex.json"), &obj! { "bob(bob@example.com)" => "US-A" });
@@ -888,31 +1008,28 @@ fn a_phone_resumes_a_session(t: &mut Ctx) {
         ],
     );
 
-    // 只给能操作的手机
-    let r = a.run(&["remote-allow", &mac, "resume", "on"]);
-    assert!(r.code != 0 && r.err.contains("不是手机"), "{r:?}");
+    // 只看的手机：知道这台电脑会这一样，会话都没有编号；启动器不接它，能操作的电脑也不因为这个接（以前的会话只列给手机看）
     a.ok(&["remote-allow", &pid, "view"]);
-    let r = a.run(&["remote-allow", &pid, "resume", "on"]);
-    assert!(r.code != 0 && r.err.contains("先让它能看和操作"), "{r:?}");
-    a.ok(&["remote-allow", &pid, "control"]);
-    // 还没允许：手机知道这台电脑会这一样（说怎么打开），会话都没有编号
+    assert_eq!(a.run(&["remote-launcher", "wanted"]).code, 1);
     relay::publish(&a);
     let st = wait_for("账号的状态", secs(30), || peer.status());
     assert_eq!((st["resume_launch"].i64(), st.get("resume").is_none()), (1, true), "{st}");
     let past = past_of(&st);
     assert!(past.len() == ids.len() && past.values().all(Vec::is_empty), "{st}");
-    // 允许：和远程启动、远程管理各是各的
-    assert_eq!(a.ok(&["remote-allow", &pid, "resume", "on"]), "phone\n");
+    // 能操作的就能（配好的手机默认就是），不用另外打开什么；远程启动、远程管理还关着
+    a.ok(&["remote-allow", &pid, "control"]);
     let team = fx.team.id.as_str();
-    let show = || a.ok(&["remote-allow", "--show", "phone"]);
-    assert_eq!(first_cols(&show(), 8), [pid.as_str(), "phone", "1", "control", "0", team, "0", "1"]);
-    for (what, code) in [("resume", 0), ("launch", 1), ("manage", 1)] {
-        assert_eq!(a.run(&["remote-launcher", "wanted", what]).code, code, "{what}");
+    let show = a.ok(&["remote-allow", "--show", "phone"]);
+    assert_eq!(first_cols(&show, 7), [pid.as_str(), "phone", "1", "control", "0", team, "0"]);
+    assert_eq!(a.run(&["remote-launcher", "wanted"]).code, 0);
+    for what in ["launch", "manage"] {
+        assert_eq!(a.run(&["remote-launcher", "wanted", what]).code, 1, "{what}");
     }
+    assert!(a.ok(&["remote-peers"]).contains("能续接以前的会话"));
 
     // 手机上：每个会话一个按配对算的编号，原来的账号还在的带着它的编号；会话 id、邮箱都不给
     relay::publish(&a);
-    let st = wait_for("允许以后的状态", secs(30), || peer.status().filter(|s| s["resume"].as_bool() == Some(true)));
+    let st = wait_for("能操作以后的状态", secs(30), || peer.status().filter(|s| s["resume"].as_bool() == Some(true)));
     let acct = |name: &str| {
         let found = st["accounts"].list().iter().find(|x| x["name"].str() == name).map(|x| x["id"].str().to_string());
         found.unwrap_or_else(|| panic!("没有 {name}：{st}"))
@@ -1021,9 +1138,10 @@ fn a_phone_resumes_a_session(t: &mut Ctx) {
     assert_eq!(no(&ask("修登录页", Some("0123456789abcdef"))).0, "no_account");
     assert_eq!(no(&ask("修登录页", Some(&acct("bob")))).0, "no_account");
     assert_eq!(no(&with("修登录页", &[("s", "0123456789abcdef".into())])).0, "no_record");
-    // 又说会话又说模板、带着开场白：看不懂
+    // 又说会话又说模板、带着开场白、说了在哪个文件夹（总是原来的那个）：看不懂
     assert_eq!(no(&with("修登录页", &[("t", "0123abcd".into()), ("h", "0123456789abcdef".into())])).0, "bad");
     assert_eq!(no(&with("修登录页", &[("l", "看看 README".into())])).0, "bad");
+    assert_eq!(no(&with("修登录页", &[("d", "~/work".into())])).0, "bad");
     // 这台机器上还没选由谁评审
     assert_eq!(no(&with("修登录页", &[("rv", true.into())])).0, "no_reviewer");
     // 没允许远程启动：照模板的不起
@@ -1053,20 +1171,18 @@ fn a_phone_resumes_a_session(t: &mut Ctx) {
     std::fs::remove_file(home.join(&mark)).expect("删登记");
     resumed(&lsid, &ask("修登录页", None), "alice", &by_alice);
 
-    // 换成只让远程启动：说明里不再说能续接，硬要续接的不做；手机那一份里也没有编号了
-    a.ok(&["remote-allow", &pid, "launch", "on"]);
-    a.ok(&["remote-allow", &pid, "resume", "off"]);
-    wait_for("说明里不能续接了", secs(30), || peer.launcher().filter(|(_, d)| d.get("rs").is_none()));
-    let (code, text) = no(&ask("修登录页", None));
-    assert!(code == "denied" && text.contains("续接"), "{code}：{text}");
-    relay::publish(&a);
-    let st = wait_for("关掉以后的状态", secs(30), || peer.status().filter(|s| s.get("resume").is_none()));
-    assert!(past_of(&st).values().all(Vec::is_empty), "{st}");
-    // 改成只看：允许过的跟着清掉，改回能操作时不自己打开；没有手机要了，启动器自己退出
-    a.ok(&["remote-allow", &pid, "resume", "on"]);
+    // 能远程启动的电脑：说明里不说能续接，硬要续接的不做
+    a.ok(&["remote-allow", &mac.pid, "launch", "on"]);
+    let (mac_lsid, doc) = wait_for("给电脑的说明", secs(30), || mac.launcher());
+    assert!(doc.get("rs").is_none(), "{doc}");
+    let got = mac.launch(&mac_lsid, &ask("修登录页", None));
+    assert!(refused(&got).0 == "denied" && got["text"].str().contains("续接"), "{got}");
+    a.ok(&["remote-allow", &mac.pid, "launch", "off"]);
+    // 手机改成只看：它那一份里没有编号了；没有要启动器接着的了，它自己退出
     a.ok(&["remote-allow", &pid, "view"]);
-    a.ok(&["remote-allow", &pid, "control"]);
-    assert_eq!(first_cols(&show(), 8), [pid.as_str(), "phone", "1", "control", "0", team, "0", "0"]);
+    relay::publish(&a);
+    let st = wait_for("只看以后的状态", secs(30), || peer.status().filter(|s| s.get("resume").is_none()));
+    assert!(past_of(&st).values().all(Vec::is_empty), "{st}");
     assert_eq!(l.wait(secs(20)), 0);
 
     // 日志：哪台手机、续接、起没起成；不写是哪个会话
@@ -1231,6 +1347,87 @@ fn a_machine_launches_a_session(t: &mut Ctx) {
     wait_for("mac 上没有 box 的启动器了", secs(30), || far_doc(&b, |d| d["peer_launchers"].list().is_empty()));
     let r = b.run(&["remote-launch", "box", "修 bug", "--json"]);
     assert!(r.code == 65 && r.err.contains("「box」现在没让这台机器远程启动会话"), "{r:?}");
+}
+
+/// 配对过的电脑照没写文件夹的模板起（docs/dev/launch.md「在哪个文件夹里启动」）：`remote-projects` 列出那台机器上能选的（`--json` 给 App），起的时候
+/// `--dir` 写路径或者名字；没写的在终端里问，给 App 的那种不问、说要加上。对不上的不起
+fn a_machine_picks_a_project(t: &mut Ctx) {
+    let fx = Base::new(t);
+    let (mut a, b) = (fx.device("box"), fx.device("mac"));
+    a.env.insert("CCA_HEADLESS_LINGER".into(), "0.1".into());
+    fx.machines(&[&a, &b]);
+    let pid = machine(&a, &b);
+    let work = relay::work(&a);
+    for p in ["api/.git", "docs", "group/api/.git"] {
+        std::fs::create_dir_all(work.join(p)).expect("建文件夹");
+    }
+    a.ok(&["remote-dirs", "add", work.to_str().expect("UTF-8")]);
+    let (id, _) = template(&a, "修 bug", "", &[]);
+    template(&a, "写文档", work.join("docs").to_str().expect("UTF-8"), &[]);
+    a.ok(&["remote-allow", &pid, "launch", "on"]);
+    let mut l = launcher(&a);
+    let doc = wait_for("mac 看得到 box 的模板", secs(30), || {
+        far_doc(&b, |d| d["peer_launchers"].list().iter().any(|l| l["templates"].list().len() == 2))
+    });
+    let rows = doc["peer_launchers"].list()[0]["templates"].list();
+    assert_eq!(cols(&rows[0], &["id", "dir", "pick"]), list![id.as_str(), "启动时选项目", true], "{doc}");
+    assert_eq!(cols(&rows[1], &["dir", "pick"]), list!["~/work/docs", false], "{doc}");
+    let r = b.run(&["remote-launch"]);
+    assert!(r.out.contains("修 bug  claude  alice  启动时选项目") && r.err.contains("cca remote projects"), "{r:?}");
+
+    // 有哪些项目：一行一个；给 App 的另说是哪台机器、授权目录是哪几个
+    let dirs = ["~/work", "~/work/api", "~/work/docs", "~/work/group", "~/work/group/api"];
+    let r = b.run(&["remote-projects"]);
+    assert_eq!((r.code, r.out.lines().collect::<Vec<_>>()), (0, dirs.to_vec()), "{}", r.err);
+    relay::join_gap();
+    let r = b.run(&["remote-projects", "box", "--json"]);
+    let want = obj! {
+        "version" => 1, "kind" => "remote_projects", "peer" => pid.as_str(), "machine" => "box", "roots" => list!["~/work"],
+        "dirs" => dirs.to_vec(), "recent" => 0, "more" => 0, "partial" => false
+    };
+    assert_eq!((r.code, parsed(&r.out)), (0, want), "{}", r.err);
+
+    // 不起的：没说选哪个、写了文件夹的又说一个、名字对上了几个、没有这个名字、不在授权目录里的（那台机器说的）
+    for (more, code, why) in [
+        (vec!["修 bug"], 64, "启动时要选项目"),
+        (vec!["写文档", "--dir", "~/work/api"], 64, "写好了在哪个文件夹启动"),
+        (vec!["修 bug", "--dir", "api"], 64, "有 2 个项目叫「api」"),
+        (vec!["修 bug", "--dir", "没有这个"], 65, "没有叫「没有这个」的项目"),
+        (vec!["修 bug", "--dir", "/usr"], 67, "没起成：选的文件夹不在那台机器的授权目录里"),
+    ] {
+        relay::join_gap();
+        let r = b.run(&[&["remote-launch", "box"], more.as_slice(), &["--json"]].concat());
+        assert!(r.code == code && r.err.contains(why) && r.out.is_empty(), "{more:?}：{r:?}");
+    }
+    assert_eq!(a.ok(&["remote-list", "--local"]), "", "一个都没起");
+    // 写名字：对得上一个的那一个
+    relay::join_gap();
+    let r = b.run(&["remote-launch", "box", "修 bug", "--json", "--dir", "group/api"]);
+    assert_eq!(r.code, 0, "{r:?}");
+    let got = parsed(&r.out);
+    assert_eq!(cols(&got["session"], &["name", "cwd"]), list!["alice", "~/work/group/api"], "{got}");
+
+    // 终端里没写：列出来问，输入名字的一部分（对得上几个就在这几个里接着问）或者编号；回车是不启动
+    relay::join_gap();
+    let mut v = relay::term(&b, &["remote-launch", "box", "修 bug"]);
+    v.expect("在「box」上的哪个项目里启动");
+    v.expect("5. ~/work/group/api");
+    v.send("api\n");
+    v.expect("2. ~/work/group/api");
+    v.send("1\n");
+    v.expect("正在「box」上用模板「修 bug」在 ~/work/api 里新建会话");
+    v.expect("<ready 24 80 ");
+    v.send("exit 0\n");
+    assert_eq!(v.wait(), 0);
+    relay::join_gap();
+    let mut v = relay::term(&b, &["remote-launch", "box", "修 bug"]);
+    v.expect("回车不启动");
+    v.send("\n");
+    v.expect("没有启动");
+    assert_eq!(v.wait(), 1);
+    end_sessions(&a);
+    l.signal(libc::SIGTERM);
+    assert_eq!(l.wait(secs(15)), 0);
 }
 
 /// [`share_an_exit`] 加的账号
@@ -1407,9 +1604,8 @@ fn a_risky_resume_asks_first(t: &mut Ctx) {
         names.filter(|n| n != id).collect()
     };
 
-    a.ok(&["remote-allow", &peer.pid, "resume", "on"]);
     relay::publish(&a);
-    let st = wait_for("允许以后的状态", secs(30), || peer.status().filter(|s| s["resume"].as_bool() == Some(true)));
+    let st = wait_for("账号的状态", secs(30), || peer.status().filter(|s| s["resume"].as_bool() == Some(true)));
     let bob = st["accounts"].list().iter().find(|x| x["name"].str() == "副号").expect("有「副号」")["id"].str();
     let req = obj! { "v" => 1, "s" => past_of(&st)["修登录页"][0].as_str(), "c" => 250, "r" => 30, "a" => bob };
     let mut l = launcher(&a);

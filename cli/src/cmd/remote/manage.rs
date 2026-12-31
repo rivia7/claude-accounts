@@ -417,7 +417,7 @@ fn list_doc(near: bool, distant: bool) -> R<Dict> {
         paired.push(dict! {
             "id" => p.pid.as_str(), "short" => &p.pid[..8], "name" => p.name.as_str(), "incoming" => p.incoming.word(),
             "shown" => p.shown, "paired_epoch" => p.at, "state" => state, "web" => p.web,
-            "team" => p.hub.team(), "launch" => p.launch, "manage" => p.manage, "resume" => p.resume
+            "team" => p.hub.team(), "launch" => p.launch, "manage" => p.manage, "resume" => p.resumes()
         });
     }
     // 用得了哪几台中转服务器（配对时要选在哪一台上）：各个 Team 的。一台都用不了时 message 是原因（不在哪个 Team 里，或者
@@ -512,7 +512,8 @@ fn launcher_entry(l: &far::FarLauncher, all: &[peers::Peer]) -> Dict {
         templates.push(dict! {
             "id" => t.id.as_str(), "digest" => t.digest.as_str(), "name" => t.name.as_str(), "tool" => t.tool.as_str(),
             "account" => t.account.as_str(), "host_account" => t.host_account.as_str(), "dir" => t.dir.as_str(),
-            "args" => t.args.as_str(), "line" => t.line,
+            // pick：在哪个文件夹启动要挑（4.2.8 起：cca remote projects 问有哪些，起的时候 --dir 说一个），dir 只是给人看的一句话
+            "pick" => t.pick, "args" => t.args.as_str(), "line" => t.line,
             // 那台机器上另外设的模型、思考强度、快速模式（3.9.5 起）：没设的、旧版的 cca 写的是 null
             "model" => Some(&*t.model).filter(|m| !m.is_empty()).map_or(V::None, V::from),
             "effort" => Some(&*t.effort).filter(|e| !e.is_empty()).map_or(V::None, V::from),

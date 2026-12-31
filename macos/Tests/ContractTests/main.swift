@@ -73,7 +73,7 @@ if fullMode {
     resumeProtocolTests()
     await resumeModelTests()
     await resumeDroppedTests()
-    await resumeSwitchTests()
+    await resumeOldCcaTests()
     remoteShareProtocolTests()
     await remoteShareModelTests()
     remoteOrderTests()

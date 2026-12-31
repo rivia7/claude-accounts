@@ -9,7 +9,8 @@ import UIKit
 /// - `-test-launch <模板编号>`（可以再给 `-test-line <开场白>`）：配好以后（或者本来就配过）等启动器列出这个模板，照「新建会话」那样启动 →
 ///   `launch size 列 行`（新会话照多大起）、`launch ok <新会话的编号>` / `launch fail <原因码> <App 说的那句话>`；起来了接着像 -test-attach 那样
 ///   接入它（`state open` …，后面几项照样）。那台电脑的 cca 让挑账号时（3.7.10 起）挑 `-test-account <名字>` 给的那个，没给的话能挑的只有
-///   一个时挑它，挑不出来是 `launch fail no_pick`
+///   一个时挑它，挑不出来是 `launch fail no_pick`。模板没写文件夹的先问那台电脑能选哪些项目 → `launch projects 几个`（没问到是
+///   `launch fail no_projects <App 说的那句话>`），选 `-test-dir <路径>` 给的那个，没给的话只有一个时选它，选不出来是 `launch fail no_project`
 /// - `-test-resume <会话的编号>`（HostResume.id；可以再给 `-test-account <名字>`）：同上，等「会话与评审」里有这个以前的会话，照「续接」那样请电脑
 ///   接着它（给了名字的照「换个账号续接」）→ `resume ok <新会话的编号>` / `resume fail <原因码> <App 说的那句话>`（列表里没有它是 no_past，
 ///   没有叫这个名字、能换成的账号是 no_pick）；起来了接着像 -test-attach 那样
@@ -484,9 +485,23 @@ enum TestDriver {
                 return nil
             }
         }
+        var dir: String?
+        if template.pick {
+            await model.fetchProjects(peer)
+            guard let all = model.projects[peer.pid]?.dirs else {
+                say("launch fail no_projects \(model.projectsFailure[peer.pid] ?? "")")
+                return nil
+            }
+            say("launch projects \(all.count)")
+            dir = value("-test-dir").map { d in all.first { $0 == d } } ?? (all.count == 1 ? all[0] : nil)
+            guard dir != nil else {
+                say("launch fail no_project")
+                return nil
+            }
+        }
         let size = TerminalGrid.forLaunch
         say("launch size \(size.cols) \(size.rows)")
-        if let why = await model.launch(template, on: peer, as: account, line: value("-test-line")) {
+        if let why = await model.launch(template, on: peer, as: account, dir: dir, line: value("-test-line")) {
             say("launch fail \(why.code) \(why.text)")
             return nil
         }

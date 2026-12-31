@@ -1138,7 +1138,10 @@ data class HostStatus(
     val reviewers: List<HostToolReviewer> = emptyList(),
     /** 那台电脑上的 cca 能让手机续接以前的会话（宿主的 resume_launch）；旧版的宿主不给是 false：手机上什么都不说 */
     val resumeLaunch: Boolean = false,
-    /** 那台电脑让这台手机续接（宿主的 resume：那边的「允许续接会话」）：会话、评审导图里带着 HostResume */
+    /**
+     * 这台手机能续接那台电脑上的会话（宿主的 resume）：会话、评审导图里带着 HostResume。能操作那台电脑的手机都能；4.2.6、4.2.7 的 cca 要在电脑上
+     * 另外打开
+     */
     val canResume: Boolean = false,
     /**
      * 选好的只管由谁评审，启动时打开了并行评审的会话才评审（宿主的 review_launch，cca 4.1.28 起：LaunchAsk 的 review）；旧版的宿主不给是

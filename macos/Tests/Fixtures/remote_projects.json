@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "kind": "remote_projects",
+  "peer": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+  "machine": "office-linux",
+  "roots": ["~/srv", "~/work"],
+  "dirs": [
+    "~/srv/api",
+    "~/work/site",
+    "~/srv",
+    "~/srv/billing",
+    "~/srv/docs",
+    "~/srv/jobs",
+    "~/srv/tools/log-viewer",
+    "~/work",
+    "~/work/design",
+    "~/work/mobile",
+    "~/work/notes"
+  ],
+  "recent": 2,
+  "more": 0,
+  "partial": false
+}

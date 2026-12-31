@@ -226,7 +226,7 @@ private fun LaunchRow(model: AppModel, p: Peer, launcher: HostLauncher) {
     val hint = when {
         !launcher.usable -> if (launcher.busy) "电脑没有回应（可能已休眠）" else "电脑暂时没有连接服务器"
         usable -> "选择一个模板，在电脑上启动新会话"
-        else -> "电脑上还没有模板"
+        else -> "电脑上还没有能用的模板"
     }
     ActionRow(
         "新建会话",

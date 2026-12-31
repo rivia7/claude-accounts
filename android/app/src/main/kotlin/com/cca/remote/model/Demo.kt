@@ -12,6 +12,7 @@ import com.cca.remote.kit.HostRiskSettings
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.LaunchAccount
+import com.cca.remote.kit.LaunchProjects
 import com.cca.remote.kit.LaunchResult
 import com.cca.remote.kit.LaunchSwarm
 import com.cca.remote.kit.LaunchTemplate
@@ -24,6 +25,7 @@ import com.cca.remote.kit.PairStep
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.PeerShare
+import com.cca.remote.kit.ProjectsResult
 import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.RenameResult
@@ -274,14 +276,12 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
         }
     }
 
-    override fun launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int, line: String?): LaunchResult =
-        launch(peer, launcher, template, account, cols, rows, line, false, null)
-
     override fun launch(
         peer: Peer,
         launcher: HostLauncher,
         template: LaunchTemplate,
         account: LaunchAccount?,
+        dir: String?,
         cols: Int,
         rows: Int,
         line: String?,
@@ -298,7 +298,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
         // 带着「协作」的模板：起的会话是领队（还没有队员）。打开了并行评审的：说谁在评（终端的菜单里有「评审从头开始」）
         val by = if (review) launcher.info.reviewerFor(template) else null
         val info = SessionInfo(
-            peer.name, template.tool, account?.name ?: template.account, template.dir, nowEpoch(), false, account?.aid ?: template.aid, canEnd = true,
+            peer.name, template.tool, account?.name ?: template.account, dir ?: template.dir, nowEpoch(), false, account?.aid ?: template.aid, canEnd = true,
             swarm = if (template.swarm == null) null else SwarmTag.of(sid.take(16), false),
             review = by?.let { Review(Texts.toolName(template.tool), 0, emptyList(), Texts.toolName(it)) },
         )
@@ -306,7 +306,13 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
         return LaunchResult.Launched(sid)
     }
 
-    /** 续接以前的会话（只有工作室的 Mac mini 让）：导图里那个还开着的 Codex 会话说还开着，没记下文件夹的说不行，别的照样起来 */
+    /** 起会话时能选的项目：工作室的 Mac mini 上的两个授权目录 */
+    override fun projects(peer: Peer, launcher: HostLauncher): ProjectsResult {
+        Thread.sleep(700)
+        return if (launcher.usable) ProjectsResult.Listed(DemoLaunch.projects) else ProjectsResult.Failed(RemoteFailure("nohost"))
+    }
+
+    /** 续接以前的会话（只有工作室的 Mac mini 能，另一台的 cca 旧）：导图里那个还开着的 Codex 会话说还开着，没记下文件夹的说不行，别的照样起来 */
     override fun resume(
         peer: Peer,
         launcher: HostLauncher,
@@ -1316,10 +1322,22 @@ object DemoSwarm {
 }
 
 /**
- * 演示的「新建会话」（iPhone 的 DemoLaunch）：工作室的 Mac mini 上写好了三个模板（两个能带开场白，第一个带着「协作」），起的时候挑账号
- * （Claude Code 的有工作、备用、API 三个，Codex 的只有个人：替人选好），选好了由谁评审的能打开「并行评审」，MacBook Air 的启动器不在线、cca 是旧版的
+ * 演示的「新建会话」（iPhone 的 DemoLaunch）：工作室的 Mac mini 上写好了三个模板（两个能带开场白，第一个带着「协作」；Codex 的那个写了文件夹，另外两个
+ * 起的时候选项目），起的时候挑账号（Claude Code 的有工作、备用、API 三个，Codex 的只有个人：替人选好），选好了由谁评审的能打开「并行评审」，
+ * MacBook Air 的启动器不在线、cca 是旧版的
  */
 object DemoLaunch {
+    /** 起的时候能选的项目：两个授权目录，近来开过会话的四个在前（和演示的会话、用量里的那几个目录对得上） */
+    val projects = LaunchProjects(
+        roots = listOf("~/Projects", "~/srv"),
+        dirs = listOf(
+            "~/Projects/site", "~/srv/billing", "~/srv/api", "~/Projects/docs",
+            "~/Projects", "~/Projects/blog", "~/Projects/design", "~/Projects/ios-app", "~/Projects/playground", "~/Projects/scripts",
+            "~/srv", "~/srv/deploy", "~/srv/migrate", "~/srv/search",
+        ),
+        recent = 4,
+    )
+
     /** 起会话时能打开并行评审的（启动器的说明里的 rv）：照这台电脑的状态里选着的，换了、去掉了跟着变；旧版的 cca 没有 */
     fun reviews(st: HostStatus): Map<String, String>? =
         if (!st.reviewPerSession) null
@@ -1332,15 +1350,16 @@ object DemoLaunch {
                 p.name,
                 listOf(
                     LaunchTemplate(
-                        "0a1b2c3d", "0123456789abcdef", "修 api 的 bug", "claude", "启动时选账号", "", "~/srv/api", "--append-system-prompt '说中文'",
+                        "0a1b2c3d", "0123456789abcdef", "修 bug", "claude", "启动时选账号", "", "启动时选项目", "--append-system-prompt '说中文'",
                         line = true, model = "opus", effort = "high",
                         swarm = LaunchSwarm(
                             3,
                             listOf(LaunchSwarm.Account("codex", "个人"), LaunchSwarm.Account("claude", "备用"), LaunchSwarm.Account("claude", "API")),
                         ),
+                        pick = true,
                     ),
                     LaunchTemplate("1b2c3d4e", "123456789abcdef0", "整理笔记", "codex", "个人", DemoAccounts.aid(2), "~/notes", "", line = true, fast = true),
-                    LaunchTemplate("2c3d4e5f", "23456789abcdef01", "看看网站", "claude", "启动时选账号", "", "~/Projects/site", "--permission-mode plan", line = false),
+                    LaunchTemplate("2c3d4e5f", "23456789abcdef01", "先写方案", "claude", "启动时选账号", "", "启动时选项目", "--permission-mode plan", line = false, pick = true),
                 ),
                 accounts = listOf(
                     LaunchAccount(DemoAccounts.id(1), "claude", "工作", DemoAccounts.aid(1)),

@@ -4,12 +4,12 @@
   "templates": [
     {
       "id": "1a2b3c4d",
-      "name": "网站：修 bug",
+      "name": "修 bug",
       "tool": "claude",
       "account": "",
       "account_key": null,
       "account_name": null,
-      "dir": "/Users/me/projects/site",
+      "dir": "",
       "args": [
         "--model",
         "opus",
@@ -81,5 +81,9 @@
     "claude": {"models": ["fable", "opus", "sonnet", "haiku"], "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": true},
     "codex": {"models": ["gpt-6.2-sol", "gpt-6.2-astra"], "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": true},
     "agy": {"models": ["gemini-4-neon"], "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": false}
-  }
+  },
+  "dirs": [
+    {"path": "/Users/me/projects", "exists": true},
+    {"path": "/Volumes/Work/clients", "exists": false}
+  ]
 }

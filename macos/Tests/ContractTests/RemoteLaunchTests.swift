@@ -1,8 +1,8 @@
 import Foundation
 
-// 远程启动（PROTOCOL 9.4）：模板的命令和文档、App 里查模板、新建 / 修改 / 删掉模板（参数那一行原样交给 cca）、「允许远程启动」的开关；
-// 用配对过的另一台机器上的模板在那台机器上新建会话（PROTOCOL 9.5）：`peer_launchers`（3.7.10 起带能挑的账号）、`cca remote launch … --json`、
-// 弹层（挑模板、账号）、起好了接入。
+// 远程启动（PROTOCOL 9.4）：模板的命令和文档、App 里查模板、新建 / 修改 / 删掉模板（平常不写文件夹；参数那一行原样交给 cca）、授权目录、
+// 「允许远程启动」的开关；用配对过的另一台机器上的模板在那台机器上新建会话（PROTOCOL 9.5）：`peer_launchers`（3.7.10 起带能挑的账号，4.2.8 起说
+// 要不要挑项目）、`cca remote projects … --json`、`cca remote launch … --json`、弹层（挑模板、项目、账号）、起好了接入。
 
 /// 测试里 cca 那一头：模板列表（可以换）、查模板查不成、存模板时 cca 说的不行（线程安全）
 private final class LaunchScript: @unchecked Sendable {
@@ -45,6 +45,9 @@ func remoteLaunchProtocolTests() {
           add.arguments == ["remote", "template", "add", "--name", "网站", "--tool", "claude",
                             "--dir", "/Users/me/projects/site", "--args-line", "--model opus 'a b'"], "\(add.arguments)")
     let replace = CcaCommand.remoteTemplateSave(name: "队列", tool: .codex, dir: "/Users/me/srv/jobs", argsLine: "", replace: "5e6f7a8b")
+    check("没写文件夹的（启动时从授权目录里挑一个项目，平常都这样）：不带 --dir",
+          CcaCommand.remoteTemplateSave(name: "修 bug", tool: .claude, dir: "", argsLine: "--model opus", replace: nil).arguments
+              == ["remote", "template", "add", "--name", "修 bug", "--tool", "claude", "--args-line", "--model opus"])
     check("改模板：带 --replace <编号>；没有参数也有 --args-line（空的）",
           replace.arguments == ["remote", "template", "add", "--name", "队列", "--tool", "codex",
                                 "--dir", "/Users/me/srv/jobs", "--replace", "5e6f7a8b", "--args-line", ""], "\(replace.arguments)")
@@ -60,8 +63,11 @@ func remoteLaunchProtocolTests() {
     check("删模板：按编号", CcaCommand.remoteTemplateRemove(id: "1a2b3c4d").arguments == ["remote", "template", "rm", "1a2b3c4d"])
     check("允许、不允许远程启动：按配对的 id", CcaCommand.remoteLaunch(peer: pid, on: true).arguments == ["remote", "allow", pid, "launch", "on"]
           && CcaCommand.remoteLaunch(peer: pid, on: false).arguments == ["remote", "allow", pid, "launch", "off"])
-    let changes = [add, replace, CcaCommand.remoteTemplateRemove(id: "1a2b3c4d"), CcaCommand.remoteLaunch(peer: pid, on: true)]
-    check("改模板、改远程启动和改配对表的几条一个接一个；都不是哪个账号的",
+    let dirs = [CcaCommand.remoteDirs(add: true, path: "/Users/me/projects"), .remoteDirs(add: false, path: "/Users/me/old")]
+    check("添加、去掉授权目录：cca remote dirs add|rm <绝对路径>",
+          dirs.map(\.arguments) == [["remote", "dirs", "add", "/Users/me/projects"], ["remote", "dirs", "rm", "/Users/me/old"]])
+    let changes = [add, replace, CcaCommand.remoteTemplateRemove(id: "1a2b3c4d"), CcaCommand.remoteLaunch(peer: pid, on: true)] + dirs
+    check("改模板、授权目录、远程启动的开关和改配对表的几条一个接一个；都不是哪个账号的",
           changes.allSatisfy { $0.gate != nil && $0.gate == CcaCommand.remoteUnpair(peer: pid).gate && !$0.runsToCompletion && $0.tool == nil && $0.key == nil })
     check("同意项认识", ConsentItem.remoteLaunch.isKnown && ConsentItem.remoteLaunch.rawValue == "remote_launch")
     let start = CcaCommand.remoteStart(peer: pid, template: "2b2b2b2b", digest: "0a1b2c3d4e5f6a7b", cols: 132, rows: 40, line: "先跑一遍测试",
@@ -77,6 +83,16 @@ func remoteLaunchProtocolTests() {
     check("这个会话打开并行评审：--review 在开场白前面",
           CcaCommand.remoteStart(peer: pid, template: "2b2b2b2b", digest: "0a1b2c3d4e5f6a7b", cols: 80, rows: 24, line: "好", review: true).arguments.suffix(5)
               == ["80x24", "--review", "--line", "好", "--json"])
+    let ask = CcaCommand.remoteProjects(peer: pid)
+    check("那台机器上能挑哪些项目：cca remote projects <配对的 id> --json；和新建会话的一个接一个（那台机器 3 秒内只认同一台的一次），等得比它回话久",
+          ask.arguments == ["remote", "projects", pid, "--json"] && ask.gate != nil && ask.gate == bare.gate && ask.timeout >= 60 && ask.timeout < bare.timeout
+          && !ask.runsToCompletion && !ask.isBackground && ask.tool == nil && ask.key == nil)
+    check("在挑的项目里新建会话：--dir 在 --account 前面，原样带上",
+          CcaCommand.remoteStart(peer: pid, template: "2b2b2b2b", digest: "0a1b2c3d4e5f6a7b", cols: 80, rows: 24, line: nil, account: "a1a1a1a1a1a1a1a1",
+                                 dir: "~/srv/my api").arguments.suffix(6) == ["80x24", "--dir", "~/srv/my api", "--account", "a1a1a1a1a1a1a1a1", "--json"])
+    check("hello 的 remote_dirs；4.2.7 及更早的 cca 没有",
+          (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote_launch":1,"remote_dirs":1}"#.utf8)))?.remoteDirs == 1
+          && (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote_launch":1}"#.utf8)))?.remoteDirs == nil)
     check("hello 的 remote_launch_machines；3.7.6 的 cca 没有",
           (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1,"remote_launch":1,"remote_launch_machines":1}"#.utf8)))?.remoteLaunchMachines == 1
           && (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1,"remote_launch":1}"#.utf8)))?.remoteLaunchMachines == nil)
@@ -90,12 +106,13 @@ func remoteLaunchProtocolTests() {
         return
     }
     let t = doc.templates
-    check("模板：编号、名字、工具、文件夹、参数（账号不在模板里）", t.map(\.id) == ["1a2b3c4d", "5e6f7a8b", "9c0d1e2f"] && t.map(\.tool) == [.claude, .codex, .claude]
-          && t[0].name == "网站：修 bug" && t[0].dir == "/Users/me/projects/site"
+    check("模板：编号、名字、工具、文件夹（空的是启动时再挑）、参数（账号不在模板里）", t.map(\.id) == ["1a2b3c4d", "5e6f7a8b", "9c0d1e2f"] && t.map(\.tool) == [.claude, .codex, .claude]
+          && t[0].name == "修 bug" && t.map(\.dir) == ["", "/Users/me/srv/jobs", "/Users/me/notes"]
           && t[0].args == ["--model", "opus", "--append-system-prompt", "说中文，改完跑一遍测试"] && t[1].args.isEmpty && t.allSatisfy(\.line))
     check("用不了的说原因：文件夹不在了", t[2].problem == .noDir && t.prefix(2).allSatisfy { $0.problem == nil })
     check("参数拼成的那一行：cca 给的",
           t.map(\.argsLine) == ["--model opus --append-system-prompt '说中文，改完跑一遍测试'", "", "--permission-mode plan"], "\(t.map(\.argsLine))")
+    check("授权目录：路径、还在不在", doc.dirs.map(\.path) == ["/Users/me/projects", "/Volumes/Work/clients"] && doc.dirs.map(\.exists) == [true, false])
     check("启动器：在跑、几个模板、几台手机", doc.launcher == RemoteLauncher(running: true, templates: 3, peers: 1))
     check("按编号找", doc.template("5e6f7a8b")?.name == "任务队列" && doc.template("nope") == nil)
     check("另外设的模型、思考强度、快速模式：没设的是 nil", t[0].model == nil && t[0].effort == nil && t[0].fast == nil
@@ -108,8 +125,9 @@ func remoteLaunchProtocolTests() {
           && Texts.templateKnobs(model: nil, effort: nil, fast: nil).isEmpty)
     let odd = try? DocumentDecoder.decode(RemoteTemplatesDoc.self, from: Data(#"""
         {"version":1,"kind":"remote_templates","templates":[{"id":"aa","name":"x","tool":"zz_new","account":"a@example.com","dir":"/x",
-         "args":["--a",1,"b"],"problem":"zz_new"},{"name":"没有编号"}]}
+         "args":["--a",1,"b"],"problem":"zz_new"},{"name":"没有编号"}],"dirs":[{"path":"/a"},{"exists":true},7,{"path":"/b","exists":"yes"}]}
         """#.utf8))
+    check("授权目录：没有路径的丢掉，没说在不在的当还在", odd?.dirs.map(\.path) == ["/a", "/b"] && odd?.dirs.allSatisfy(\.exists) == true)
     check("没有编号的丢掉；不认识的工具、原因留着；参数里不是字符串的丢掉；没有 launcher 是 nil",
           odd?.templates.count == 1 && odd?.templates.first?.tool?.isKnown == false && odd?.templates.first?.problem?.isKnown == false
           && odd?.templates.first?.args == ["--a", "b"] && odd?.templates.first?.line == false && odd?.launcher == nil)
@@ -127,6 +145,7 @@ func remoteLaunchProtocolTests() {
     check("3.7.9 及以前的 cca 写的（模板带着账号、缺了 args_line）：照样读；参数照 shell 的写法拼（要引的才引，不然改模板时参数会被清空）",
           older?.templates.first?.argsLine == #"--append-system-prompt 'it'\''s 中文' ''"# && older?.templates.first?.dir == "/x",
           older?.templates.first?.argsLine ?? "nil")
+    check("4.2.7 及以前的 cca 写的：没有 dirs", older != nil && older?.dirs.isEmpty == true)
     check("3.9.4 及以前的 cca 写的：没有 choices（弹层里不给模型这几项：它不认 --model 这几个），模板没有另外设的",
           older?.choices.isEmpty == true && older?.choices(.claude) == nil && older?.templates.first?.model == nil && older?.templates.first?.fast == nil)
 
@@ -145,8 +164,9 @@ func remoteLaunchProtocolTests() {
           pl.map(\.machine) == ["office-linux", "home-mini"] && pl.map(\.online) == [true, false] && pl[0].peer == "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
           && pl[0].templates.map(\.id) == ["2b2b2b2b", "4d4d4d4d"] && pl[0].templates.map(\.line) == [true, false] && pl[0].templates.map(\.tool) == [.claude, .codex]
           && pl[0].templates[0].digest == "0a1b2c3d4e5f6a7b" && pl[0].templates[0].account == "启动时选账号" && pl[1].templates[0].account == "个人"
-          && pl[0].templates[0].dir == "~/srv/api" && pl[0].templates[0].args == "--model opus" && pl[1].more == 2 && pl[0].more == 0
+          && pl[0].templates[0].dir == Texts.templateAnyDir && pl[0].templates[0].args == "--model opus" && pl[1].more == 2 && pl[0].more == 0
           && rl.peerLauncher("c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2")?.machine == "home-mini" && rl.peerLauncher("zz") == nil)
+    check("要不要挑项目（pick，4.2.8 起）：没写文件夹的要；写了的、旧版 cca 的不用", pl.map { $0.templates.map(\.pick) } == [[true, false], [false]])
     let far = pl[0].templates
     check("那台机器上另外设的模型、思考强度、快速模式（3.9.5 起）：没设是 nil；第二行里照样写出来",
           far[0].model == nil && far[0].effort == nil && far[0].fast == nil && far[1].model == "gpt-6.2-sol" && far[1].effort == "xhigh" && far[1].fast == true
@@ -176,6 +196,33 @@ func remoteLaunchProtocolTests() {
     check("能挑的账号：没有编号的丢掉；没有那台机器上的名字时就是名字；没有工具的哪个模板都挑不了，不认识的工具只给同一个工具的模板",
           oddA?.accounts?.map(\.id) == ["b1b2b3b4b5b6b7b8", "c1c2c3c4c5c6c7c8", "d1d2d3d4d5d6d7d8"] && oddA?.accounts?.first?.hostName == "新工具的"
           && oddA.flatMap { a in a.templates.first.flatMap { a.accounts(for: $0) } }?.map(\.id) == ["b1b2b3b4b5b6b7b8"])
+    // 那台机器上能挑的项目（cca remote projects … --json）
+    guard let pd = fixture("remote_projects.json"), let projects = try? DocumentDecoder.decode(RemoteProjectsDoc.self, from: pd) else {
+        check("夹具 remote_projects.json", false)
+        return
+    }
+    check("能挑的项目：授权目录、文件夹、前面几个是最近用过的", projects.roots == ["~/srv", "~/work"] && projects.dirs.count == 11 && projects.recent == 2
+          && projects.more == 0 && !projects.partial)
+    let groups = projects.groups()
+    check("分组：最近用过的在前，再照授权目录一组一组，一个都不少、不重复；说法", groups.map(\.root) == [nil, "~/srv", "~/work"] && groups[0].dirs == ["~/srv/api", "~/work/site"]
+          && groups[1].dirs.first == "~/srv" && groups[2].dirs.first == "~/work" && groups.flatMap(\.dirs).sorted() == projects.dirs.sorted()
+          && groups.map(Texts.projectGroup) == ["最近用过", "~/srv", "~/work"], "\(groups)")
+    check("找：路径里带这几个字的，不分大小写、不管两头的空白；空的组不要", projects.groups(filter: " LOG ").map(\.dirs) == [["~/srv/tools/log-viewer"]]
+          && projects.groups(filter: "work/").map(\.root) == [nil, "~/work"] && projects.groups(filter: "没有").isEmpty)
+    func listed(_ json: String) -> RemoteProjectsDoc? { try? DocumentDecoder.decode(RemoteProjectsDoc.self, from: Data(json.utf8)) }
+    let nested = listed(#"{"version":1,"kind":"remote_projects","roots":["~/a","~/a/b"],"dirs":["~/a/b/c","~/a","~/a/b","~/ab","~/a/x"],"recent":9,"more":-1,"partial":true}"#)
+    check("授权目录在另一个里面的，算里面那个的；不在哪个里面的归「其他」；recent 不多过列出来的、more 不是负的",
+          nested?.recent == 5 && nested?.more == 0 && nested?.partial == true
+          && listed(#"{"version":1,"kind":"remote_projects","roots":["~/a","~/a/b"],"dirs":["~/a","~/a/b","~/a/b/c","~/ab","~/a/x"]}"#)?.groups()
+              == [RemoteProjectGroup(root: "~/a", dirs: ["~/a", "~/a/x"]), RemoteProjectGroup(root: "~/a/b", dirs: ["~/a/b", "~/a/b/c"]), RemoteProjectGroup(root: "", dirs: ["~/ab"])]
+          && Texts.projectGroup(RemoteProjectGroup(root: "", dirs: [])) == "其他")
+    check("一个项目怎么写：在授权目录那一组里的写它下面的那一截，授权目录本身说明；最近用过的写名字和在哪",
+          [Texts.projectRow("~/srv/tools/log-viewer", in: "~/srv").name, Texts.projectRow("~/srv", in: "~/srv").name, Texts.projectRow("~/srv/api", in: nil).name, Texts.projectRow("/data", in: nil).name]
+              == ["tools/log-viewer", "srv", "api", "data"]
+          && [Texts.projectRow("~/srv/tools/log-viewer", in: "~/srv").note, Texts.projectRow("~/srv", in: "~/srv").note, Texts.projectRow("~/srv/api", in: nil).note, Texts.projectRow("/data", in: nil).note]
+              == [nil, "授权目录本身", "~/srv", "/"])
+    check("没列全时说一句", Texts.projectsNote(projects) == nil && nested.flatMap(Texts.projectsNote) == "有的授权目录没有读到，只能选它本身：那台机器可能正在询问是否允许读取"
+          && listed(#"{"version":1,"kind":"remote_projects","roots":["~/a"],"dirs":["~/a"],"more":12}"#).flatMap(Texts.projectsNote) == "另外 12 个没有列出来（太多了）")
     let sid = String(repeating: "f7", count: 16)
     let started = try? DocumentDecoder.decode(RemoteLaunchStartDoc.self, from: Data(#"""
         {"version":1,"kind":"remote_launch","id":"\#(sid)","session":{"id":"\#(sid)","short":"f7f7f7f7","where":"peer","peer":"b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
@@ -188,15 +235,15 @@ func remoteLaunchProtocolTests() {
     check("还没登记好：session 是 null；没有编号的不算", unlisted?.id == sid && unlisted?.session == nil
           && (try? DocumentDecoder.decode(RemoteLaunchStartDoc.self, from: Data(#"{"version":1,"kind":"remote_launch","session":null}"#.utf8))) == nil
           && (try? DocumentDecoder.decode(RemoteLaunchStartDoc.self, from: Data(#"{"version":1,"kind":"remote","id":"\#(sid)"}"#.utf8))) == nil)
-    check("另一台机器上的模板的第二行：文件夹、参数；那台机器上的 cca 是旧版时前面还有模板的账号",
-          Texts.remotePeerTemplateDetail(pl[0].templates[0], withAccount: false) == "~/srv/api · --model opus"
+    check("另一台机器上的模板的第二行：文件夹（要挑的说一声）、参数；那台机器上的 cca 是旧版时前面还有模板的账号",
+          Texts.remotePeerTemplateDetail(pl[0].templates[0], withAccount: false) == "启动时选项目 · --model opus"
           && Texts.remotePeerTemplateDetail(pl[1].templates[0]) == "个人 · ~/notes")
     check("能挑的账号：这台 Mac 上的名字，和那台机器上叫的不一样时括号里说一声",
           pl[0].accounts?.map(Texts.remotePeerAccount) == ["工作（那台机器上叫「主力」）", "carol", "dave"], "\(pl[0].accounts?.map(Texts.remotePeerAccount) ?? [])")
 
     // 文字
     check("模板的第二行：文件夹、参数（照 shell 的写法）、另外设的模型这些",
-          Texts.remoteTemplateDetail(t[0], dir: "~/projects/site") == "~/projects/site · --model opus --append-system-prompt '说中文，改完跑一遍测试'"
+          Texts.remoteTemplateDetail(t[0], dir: Texts.templateAnyDir) == "启动时选项目 · --model opus --append-system-prompt '说中文，改完跑一遍测试'"
           && Texts.remoteTemplateDetail(t[1], dir: "~/srv/jobs") == "~/srv/jobs · 模型 gpt-6.2-sol · 思考强度 high · 快速模式 关"
           && Texts.remoteTemplateDetail(t[2], dir: "~/notes") == "~/notes · --permission-mode plan · 模型 sonnet · 快速模式 开",
           Texts.remoteTemplateDetail(t[2], dir: "~/notes"))
@@ -225,6 +272,14 @@ func remoteLaunchProtocolTests() {
     check("换工具：新的工具没有这一档的思考强度不设；有快速模式的留着", draft.effort == nil && draft.fast == true)
     draft.switchTool(.codex, choices: nil)
     check("换工具：cca 是旧版（没有 choices）：都不设", draft.effort == nil && draft.fast == nil && draft.model.isEmpty)
+    let any = RemoteTemplateDraft(original: nil, name: "x", tool: .claude, fixed: false, dir: "", args: "")
+    check("启动时选项目的：不用选文件夹就能存，存的时候不给文件夹（选过一个也不给）", any.canSave && any.dirToSave.isEmpty)
+    any.fixed = true
+    check("固定一个文件夹的：没选不能存", !any.canSave)
+    any.dir = "/x"
+    let fixedDir = any.dirToSave
+    any.fixed = false
+    check("选了就能存；换回启动时选，选过的不带", fixedDir == "/x" && any.dirToSave.isEmpty && any.canSave)
 }
 
 @MainActor func remoteLaunchModelTests() async {
@@ -290,12 +345,46 @@ func remoteLaunchProtocolTests() {
         m.shutdown()
     }
 
+    // 4.2.7 及更早的 cca（hello 没有 remote_dirs）：模板必须写文件夹，没有授权目录
+    do {
+        let older = hello.replacingOccurrences(of: #""remote_dirs": 1,"#, with: "")
+        let t = ScriptedTransport { request, _ in
+            let a = request.arguments
+            if a == ["_gui", "hello"] { return response(0, stdout: older) }
+            if a == ["_gui", "state"] { return response(0, stdout: state) }
+            if a.prefix(2) == ["remote", "list"] { return response(0, stdout: list) }
+            if a == ["remote", "template", "list", "--json"] { return response(0, stdout: templates) }
+            return response(0, stdout: SampleDocs.clientUpdates)
+        }
+        let m = makeModel(t)
+        await m.start()
+        m.setMainVisible(true)
+        m.selection = .remoteSessions
+        let got = await waitUntil { m.remoteTemplates.doc != nil && !m.remoteLoading && !m.remoteTemplatesLoading }
+        m.addRemoteDir()
+        m.editRemoteTemplate()
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        if case .remoteTemplate(let d)? = m.sheet {
+            d.name = "网站"
+            d.dir = ""
+            let empty = d.canSave
+            d.dir = "/Users/me/projects/site"
+            check("旧版 cca（hello 没有 remote_dirs）：没有授权目录、不调 cca remote dirs；新建的模板要选文件夹才能存",
+                  got && older != hello && m.remoteLaunchAvailable && !m.remoteDirsAvailable && m.remoteDirs.isEmpty && d.fixed && !empty && d.canSave
+                  && d.dirToSave == "/Users/me/projects/site" && !t.requests.contains { $0.arguments.prefix(2) == ["remote", "dirs"] })
+        } else {
+            check("旧版 cca：新建模板的弹层", false)
+        }
+        m.shutdown()
+    }
+
     let box = LaunchScript(templates: templates)
     let t = ScriptedTransport { request, _ in
         let a = request.arguments
         if a == ["_gui", "hello"] { return response(0, stdout: hello) }
         if a == ["_gui", "state"] { return response(0, stdout: state) }
         if a.prefix(2) == ["remote", "list"] { return response(0, stdout: list) }
+        if a.prefix(2) == ["remote", "dirs"], a.count == 4 { return launchUpdated(a[2] == "add" ? "~/work 是授权目录了" : "/Volumes/Work/clients 不是授权目录了") }
         if a == ["remote", "template", "list", "--json"] {
             return box.failList ? response(1, stderr: "读不了模板\n") : response(0, stdout: box.templates)
         }
@@ -386,13 +475,17 @@ func remoteLaunchProtocolTests() {
         check("新建模板：弹层", false)
         return
     }
-    check("新建：选上现在的工具（账号不在模板里：起会话时挑；模板不分 Team，不选）；名字、文件夹空着不能存",
-          draft.original == nil && draft.tool == .claude && draft.name.isEmpty && draft.args.isEmpty
+    check("新建：选上现在的工具（账号不在模板里：起会话时挑；模板不分 Team，不选）、启动时选项目；名字空着不能存",
+          draft.original == nil && draft.tool == .claude && draft.name.isEmpty && draft.args.isEmpty && !draft.fixed
           && !draft.canSave && m.remoteTemplateTools == [.claude, .codex])
     m.setRemoteTemplateTool(draft, .codex)
     check("换工具", draft.tool == .codex)
     m.setRemoteTemplateTool(draft, .claude)
     draft.name = "  网站：写文档  "
+    check("有了名字就能存：不用选文件夹", draft.canSave && draft.dirToSave.isEmpty)
+    draft.dir = ""
+    draft.fixed = true
+    check("换成固定一个文件夹：没选它不能存", !draft.canSave)
     m.hooks.chooseTemplateDirectory = { _ in "/Users/me/projects/docs" }
     m.chooseRemoteTemplateDirectory(draft)
     check("选文件夹", await waitUntil { draft.dir == "/Users/me/projects/docs" } && draft.canSave)
@@ -418,6 +511,23 @@ func remoteLaunchProtocolTests() {
           await waitUntil { m.sheet == nil && !draft.saving && settled() && templateLists() > lists } && draft.error == nil
           && m.toast?.text == "已存好模板「网站：写文档」", "\(asked().suffix(3)) \(String(describing: m.toast))")
 
+    // 授权目录：没写文件夹的模板，对方启动时从它们里面选一个项目
+    check("授权目录跟着模板查：路径、还在不在", m.remoteDirsAvailable && m.remoteDirs.map(\.path) == ["/Users/me/projects", "/Volumes/Work/clients"]
+          && m.remoteDirs.map(\.exists) == [true, false])
+    n = asked().count
+    m.addRemoteDir()
+    try? await Task.sleep(nanoseconds: 100_000_000)
+    check("选文件夹时取消了：不调命令", asked().count == n && !m.remoteBusy, "\(asked().suffix(2))")
+    m.hooks.chooseRemoteDir = { _ in "/Users/me/work" }
+    m.addRemoteDir()
+    check("添加：cca remote dirs add <选的>，做完说一句、再查一次模板", await waitUntil { settled() && asked().count >= n + 3 }
+          && asked()[n] == ["remote", "dirs", "add", "/Users/me/work"] && asked()[(n + 1)...].contains(["remote", "template", "list", "--json"])
+          && m.toast?.text == "~/work 是授权目录了", "\(asked().suffix(3)) \(String(describing: m.toast))")
+    n = asked().count
+    if let lost = m.remoteDirs.last { m.removeRemoteDir(lost) }
+    check("去掉：cca remote dirs rm <那一个>（不在了的也能去掉）", await waitUntil { settled() && asked().count >= n + 3 }
+          && asked()[n] == ["remote", "dirs", "rm", "/Volumes/Work/clients"] && m.toast?.text == "/Volumes/Work/clients 不是授权目录了", "\(asked().suffix(3))")
+
     // 修改模板
     guard let site = m.remoteTemplates.doc?.template("1a2b3c4d"), let gone = m.remoteTemplates.doc?.template("9c0d1e2f") else {
         check("查到的模板", false)
@@ -429,18 +539,17 @@ func remoteLaunchProtocolTests() {
         return
     }
     check("修改：填好原来的；参数是 cca 拼好的那一行（args_line）",
-          e.original?.id == "1a2b3c4d" && e.name == "网站：修 bug" && e.tool == .claude
-          && e.dir == "/Users/me/projects/site" && e.args == "--model opus --append-system-prompt '说中文，改完跑一遍测试'" && e.canSave, e.args)
+          e.original?.id == "1a2b3c4d" && e.name == "修 bug" && e.tool == .claude
+          && !e.fixed && e.dir.isEmpty && e.args == "--model opus --append-system-prompt '说中文，改完跑一遍测试'" && e.canSave, e.args)
     e.args += " --verbose"
     m.saveRemoteTemplate(e)
-    let replaced = ["remote", "template", "add", "--name", "网站：修 bug", "--tool", "claude",
-                    "--dir", "/Users/me/projects/site", "--replace", "1a2b3c4d", "--args-line",
+    let replaced = ["remote", "template", "add", "--name", "修 bug", "--tool", "claude", "--replace", "1a2b3c4d", "--args-line",
                     "--model opus --append-system-prompt '说中文，改完跑一遍测试' --verbose"]
-    check("存修改：带 --replace <编号>", await waitUntil { m.sheet == nil && !e.saving && settled() } && asked().contains(replaced), "\(asked().suffix(3))")
+    check("存修改：带 --replace <编号>，没写文件夹的不带 --dir", await waitUntil { m.sheet == nil && !e.saving && settled() } && asked().contains(replaced), "\(asked().suffix(3))")
     m.editRemoteTemplate(gone)
     if case .remoteTemplate(let g)? = m.sheet {
         check("修改用不了的模板（文件夹不在了）：照样填好原来的，能存（cca 校验，说原因）",
-              g.tool == .claude && g.original?.id == "9c0d1e2f" && g.dir == "/Users/me/notes" && g.args == "--permission-mode plan" && g.canSave)
+              g.tool == .claude && g.original?.id == "9c0d1e2f" && g.fixed && g.dir == "/Users/me/notes" && g.args == "--permission-mode plan" && g.canSave)
     } else {
         check("修改用不了的模板：弹层", false)
     }
@@ -472,6 +581,12 @@ private final class StartScript: @unchecked Sendable {
     private var _fail: String?
     private var _asks: [CcaEvent] = []
     private var _unlisted = false
+    private var _noProjects: String?
+    /// 问不到能挑哪些项目时说的话
+    var noProjects: String? {
+        get { lock.withLock { _noProjects } }
+        set { lock.withLock { _noProjects = newValue } }
+    }
     var asks: [CcaEvent] {
         get { lock.withLock { _asks } }
         set { lock.withLock { _asks = newValue } }
@@ -490,7 +605,8 @@ private final class StartScript: @unchecked Sendable {
     section("在配对过的另一台机器上新建会话（9.5）")
     guard let helloData = fixture("hello.json"), let state = fixture("state.json").map({ String(decoding: $0, as: UTF8.self) }),
           let list = fixture("remote_list.json").map({ String(decoding: $0, as: UTF8.self) }),
-          let templates = fixture("remote_templates.json").map({ String(decoding: $0, as: UTF8.self) }) else {
+          let templates = fixture("remote_templates.json").map({ String(decoding: $0, as: UTF8.self) }),
+          let projects = fixture("remote_projects.json").map({ String(decoding: $0, as: UTF8.self) }) else {
         check("夹具", false)
         return
     }
@@ -504,6 +620,10 @@ private final class StartScript: @unchecked Sendable {
         if a == ["_gui", "state"] { return response(0, stdout: state) }
         if a.prefix(2) == ["remote", "list"] { return response(0, stdout: list) }
         if a == ["remote", "template", "list", "--json"] { return response(0, stdout: templates) }
+        if a.prefix(2) == ["remote", "projects"] {
+            guard let e = box.noProjects else { return response(0, stdout: projects) }
+            return response(67, [.fail(FailEvent(code: .error, message: e))], stderr: e + "\n")
+        }
         if a.prefix(2) == ["remote", "launch"] {
             if let e = box.fail { return response(67, [.fail(FailEvent(code: .error, message: e))], stderr: e + "\n") }
             if box.asks.indices.contains(request.grants.count) {
@@ -520,6 +640,7 @@ private final class StartScript: @unchecked Sendable {
     let m = makeModel(t, prompter: p, scheduler: scheduler)
     await m.start()
     func launches() -> [[String]] { t.requests.map(\.arguments).filter { $0.prefix(2) == ["remote", "launch"] } }
+    func listings() -> [[String]] { t.requests.map(\.arguments).filter { $0.prefix(2) == ["remote", "projects"] } }
     func lists() -> Int { t.requests.filter { $0.arguments.prefix(2) == ["remote", "list"] }.count }
     m.setMainVisible(true)
     m.selection = .remoteSessions
@@ -539,17 +660,35 @@ private final class StartScript: @unchecked Sendable {
     }
     check("弹层：那台机器的模板；有两个时不先选，选了才能起；还没选模板时没有账号可挑", d.launcher == office && d.template == nil && !d.canStart
           && d.choices?.isEmpty == true && d.account == nil)
-    d.choose(template: "4d4d4d4d")
+    m.chooseRemoteTemplate(d, "4d4d4d4d")
     d.line = "顺便看看日志"
+    check("写了文件夹的模板：不用挑项目，不去问那台机器", !d.picksProject && !d.projectsLoading && d.sentDir == nil && listings().isEmpty)
     check("选了 codex 的模板：那台机器上 codex 的账号只有一个，先选上；不能带开场白的模板：写了也不带",
           d.choices?.map(\.id) == ["a3a3a3a3a3a3a3a3"] && d.account == "a3a3a3a3a3a3a3a3" && d.sentAccount == "a3a3a3a3a3a3a3a3" && d.canStart && d.sentLine == nil)
     let noReviewer = d.reviewer == nil
     d.review = true
     check("codex 的模板：那台机器上还没选 Codex 的会话由谁评审，不给「并行评审」，打开着也不带", noReviewer && !d.sentReview)
     d.review = false
-    d.choose(template: "2b2b2b2b")
+    box.noProjects = "没问到：那台机器上还没有授权目录"
+    m.chooseRemoteTemplate(d, "2b2b2b2b")
     check("换成 claude 的模板：codex 的账号不要了；claude 的账号有两个，不先选，选了才能起",
           d.choices?.map(\.id) == ["a1a1a1a1a1a1a1a1", "a2a2a2a2a2a2a2a2"] && d.account == nil && !d.canStart)
+    let asking = d.picksProject && d.projectsLoading
+    check("这个模板没写文件夹：去问那台机器有哪些项目（cca remote projects <配对的 id> --json）；问不到：原因写在弹层里",
+          await waitUntil { !d.projectsLoading } && asking && listings() == [["remote", "projects", office.peer, "--json"]]
+          && d.projects == nil && d.projectsError == "没问到：那台机器上还没有授权目录" && m.sheet == .remoteLaunch(d), "\(listings()) \(d.projectsError ?? "nil")")
+    box.noProjects = nil
+    m.loadRemoteProjects(d)
+    check("再问一次：问到了，好几个时不先选", await waitUntil { !d.projectsLoading && d.projects != nil } && d.projectsError == nil && d.projects?.dirs.count == 11
+          && d.project == nil && listings().count == 2)
+    d.account = "a2a2a2a2a2a2a2a2"
+    let withoutProject = d.canStart
+    d.project = "~/srv/api"
+    check("没选项目不能起，选了才能；起的时候带上选的", !withoutProject && d.canStart && d.sentDir == "~/srv/api")
+    m.chooseRemoteTemplate(d, "4d4d4d4d")
+    let fixedOne = d.sentDir
+    m.chooseRemoteTemplate(d, "2b2b2b2b")
+    check("换成写了文件夹的模板：不带项目；换回来：选的还在，不再问一遍", fixedOne == nil && d.sentDir == "~/srv/api" && listings().count == 2 && d.account == nil)
     check("claude 的模板能打开并行评审（由那台机器上选好的 ChatGPT 账号），默认关着；下面一句说对话会发给谁", d.reviewer == .codex && !d.sentReview
           && Texts.reviewLaunchNote(.codex) == "每做完一轮，请那台机器上选好的 ChatGPT 账号看一遍，做很久的一轮中途也看：对话会发给它，用这个账号的额度。只对这次启动的会话生效。")
     d.account = "a3a3a3a3a3a3a3a3"
@@ -563,12 +702,14 @@ private final class StartScript: @unchecked Sendable {
     box.fail = "没起成：模板在那台机器上改过了：刷新一下再起"
     let before = lists()
     m.startRemoteLaunch(d)
-    let want = ["remote", "launch", office.peer, "2b2b2b2b", "--digest", "0a1b2c3d4e5f6a7b", "--size", "120x36", "--account", "a1a1a1a1a1a1a1a1",
-                "--line", "先跑一遍测试", "--json"]
-    check("起：带着列表里的摘要、终端的大小（还没开过终端：120x36）、挑的账号、开场白；起不成：cca 说的原因写在弹层里，列表再查一次，不开终端",
+    let want = ["remote", "launch", office.peer, "2b2b2b2b", "--digest", "0a1b2c3d4e5f6a7b", "--size", "120x36", "--dir", "~/srv/api",
+                "--account", "a1a1a1a1a1a1a1a1", "--line", "先跑一遍测试", "--json"]
+    check("起：带着列表里的摘要、终端的大小（还没开过终端：120x36）、挑的项目和账号、开场白；起不成：cca 说的原因写在弹层里，列表再查一次，不开终端",
           await waitUntil { !d.starting && d.error != nil && lists() > before && !m.remoteLoading } && launches() == [want]
           && d.error == "没起成：模板在那台机器上改过了：刷新一下再起" && m.sheet == .remoteLaunch(d) && m.remoteTerminals.isEmpty,
           "\(launches()) \(d.error ?? "nil")")
+    check("那台机器不起：再问一遍有哪些项目（选的可能不在了），选着的还在就留着，原因照样写着",
+          await waitUntil { listings().count == 3 && !d.projectsLoading } && d.project == "~/srv/api" && d.error != nil && d.projectsError == nil, "\(listings().count)")
     box.fail = nil
     m.startRemoteLaunch(d)
     check("起好了：弹层关上，在这一页里开一个终端接入新会话（能操作）",
@@ -593,7 +734,9 @@ private final class StartScript: @unchecked Sendable {
     box.fail = "没起成：那台机器上开着的会话太多了：先结束几个"
     m.newRemoteSession(on: office)
     if case .remoteLaunch(let d3)? = m.sheet {
-        d3.choose(template: "2b2b2b2b")
+        m.chooseRemoteTemplate(d3, "2b2b2b2b")
+        _ = await waitUntil { d3.projects != nil }
+        d3.project = "~/work/site"
         d3.account = "a2a2a2a2a2a2a2a2"
         check("再开一次弹层：「并行评审」是关着的（不记）", !d3.review)
         d3.review = true
@@ -634,7 +777,7 @@ private final class StartScript: @unchecked Sendable {
     // 那台机器上的 cca 是旧版（peer_launchers 里没有 accounts）：模板用它自己的账号，不用挑、不带 --account
     let oldHost = try? DocumentDecoder.decode(RemoteDoc.self, from: Data(#"""
         {"version":1,"kind":"remote","sessions":[],"peers":[],"peer_launchers":[{"id":"6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6b","peer":"b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
-         "machine":"office-linux","state":"ok","more":0,"accounts":null,"templates":[{"id":"2b2b2b2b","digest":"0a1b2c3d4e5f6a7b","name":"API：修 bug","tool":"claude",
+         "machine":"office-linux","state":"ok","more":0,"accounts":null,"templates":[{"id":"2b2b2b2b","digest":"0a1b2c3d4e5f6a7b","name":"修 bug","tool":"claude",
          "account":"工作","host_account":"主力","dir":"~/srv/api","args":"","line":true}]}]}
         """#.utf8))
     if let l = oldHost?.peerLaunchers.first {
@@ -643,6 +786,25 @@ private final class StartScript: @unchecked Sendable {
               od.choices == nil && od.account == nil && od.sentAccount == nil && od.canStart)
     } else {
         check("旧版的启动器", false)
+    }
+    // 只有一个项目能挑时先选上；刷新以后选着的没有了就不要了
+    let one = RemoteLaunchDraft(launcher: office, template: "2b2b2b2b")
+    func offer(_ dirs: String) -> RemoteProjectsDoc? {
+        try? DocumentDecoder.decode(RemoteProjectsDoc.self, from: Data(#"{"version":1,"kind":"remote_projects","roots":["~/srv"],"dirs":[\#(dirs)]}"#.utf8))
+    }
+    if let single = offer(#""~/srv""#), let two = offer(#""~/srv","~/srv/api""#) {
+        one.take(single)
+        let first = one.project
+        one.take(two)
+        let kept = one.project
+        one.project = "~/srv/api"
+        one.take(single)
+        check("只有一个能挑时先选上；刷新：还在的留着，没有了的不要", first == "~/srv" && kept == "~/srv" && one.project == "~/srv")
+        one.project = "~/srv/gone"
+        one.take(two)
+        check("选着的没有了、又有好几个能挑：要重新选", one.project == nil && !one.canStart)
+    } else {
+        check("能挑的项目", false)
     }
     m.shutdown()
 }

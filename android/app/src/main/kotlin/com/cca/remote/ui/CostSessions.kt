@@ -227,7 +227,7 @@ private fun CostSessionGroupView(
 /**
  * 一个会话一行（Mac App 的 CostSessionRow）：左边是账号的头像（认不出是哪个账号的、没放上来的是一个问号），标题是内容简介（长的折成两行；以前的
  * cca 没有，写用过的账号），下面一行小字是哪台电脑（几台电脑时）、用过的账号、目录（是哪个工具看组的标题），评审过的再有一个小标记；右边是金额，
- * 下面是最后使用的时间。点了展开 / 收起细节：时间、请求、token、模型、评审和几句说明，能续接的有「续接」（那台电脑还没让这台手机续接的说怎么打开）
+ * 下面是最后使用的时间。点了展开 / 收起细节：时间、请求、token、模型、评审和几句说明，能续接的有「续接」（那台电脑上的 cca 是 4.2.6、4.2.7、还没让这台手机续接的，说更新就能）
  */
 @Composable
 private fun CostSessionRow(model: AppModel, state: AppState, item: CostSessionItem, machines: Boolean, now: Double, open: Boolean, toggle: () -> Unit) {
@@ -331,7 +331,10 @@ private fun CostSessionRow(model: AppModel, state: AppState, item: CostSessionIt
 enum class ResumePage { Top, Others, Review }
 
 object SessionResume {
-    /** 那台电脑的 cca 能让手机续接、还没让这台手机续接（这台能操作的才打得开）：展开的会话下面说怎么打开；评审自己的对话续接不了，不说 */
+    /**
+     * 那台电脑上的 cca 是 4.2.6、4.2.7，还没让这台手机续接（这台能操作它：更新以后就能）：展开的会话下面说一句（Texts.resumeAsk）；评审自己的对话
+     * 续接不了，不说
+     */
     fun ask(state: AppState, item: CostSessionItem): Boolean {
         val host = state.status(item.peer) ?: return false
         return host.resumeLaunch && !host.canResume && host.allow == "control" && item.session.reviewOf == null

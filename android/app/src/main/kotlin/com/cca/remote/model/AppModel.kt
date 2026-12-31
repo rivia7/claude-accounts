@@ -14,6 +14,7 @@ import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.Json
 import com.cca.remote.kit.LaunchAccount
+import com.cca.remote.kit.LaunchProjects
 import com.cca.remote.kit.LaunchResult
 import com.cca.remote.kit.LaunchTemplate
 import com.cca.remote.kit.ManageOp
@@ -22,6 +23,7 @@ import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.PairStep
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
+import com.cca.remote.kit.ProjectsResult
 import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.RenameResult
@@ -44,6 +46,8 @@ import com.cca.remote.ui.manageFailure
 import com.cca.remote.ui.managePending
 import com.cca.remote.ui.manageUnreached
 import com.cca.remote.ui.manageWhat
+import com.cca.remote.ui.projectsFailure
+import com.cca.remote.ui.projectsUnreached
 import com.cca.remote.ui.relayDelays
 import com.cca.remote.ui.resumeFailure
 import com.cca.remote.ui.resumeUnreached
@@ -250,6 +254,11 @@ data class AppState(
     val launching: Set<String> = emptySet(),
     /** 上次没起成的原因（配对编号 → 那一句）：「新建会话」那一页上说，换了选择就不说了 */
     val launchFailure: Map<String, String> = emptyMap(),
+    /** 各台电脑上起会话时能选的项目（配对编号），「新建会话」里选了要选项目的模板时问的：问到的留着，下次先看着它、再问一遍（AppModel.fetchProjects） */
+    val projects: Map<String, LaunchProjects> = emptyMap(),
+    /** 正在问的那几台、没问到的原因（配对编号；上次问到的照样留着） */
+    val projectsAsking: Set<String> = emptySet(),
+    val projectsFailure: Map<String, String> = emptyMap(),
     /** 等着回话的那几台里，请它续接的是哪个会话（配对编号 → HostResume.id）：那一行写「正在续接…」 */
     val resuming: Map<String, String> = emptyMap(),
     /** 正在结束的会话（编号）：列表里那一行转圈、写「正在结束…」 */
@@ -308,7 +317,7 @@ data class AppState(
      */
     fun launcher(p: Peer): HostLauncher? = listings[p.pid]?.launcher?.takeIf { it.info.canLaunch }
 
-    /** 一台电脑的启动器：那台电脑让这台手机续接会话、它的启动器在服务器上登记着时才有 */
+    /** 一台电脑的启动器：这台手机能续接那台电脑上的会话（能操作它的都能）、它的启动器在服务器上登记着时才有 */
     fun resumer(p: Peer): HostLauncher? = listings[p.pid]?.launcher?.takeIf { it.info.canResume }
 
     /** 这会儿能不能请那台电脑续接：它的启动器在、没在等它回话 */
@@ -1282,19 +1291,28 @@ class AppModel(
 
     /**
      * 「新建会话」那一页点了「启动」：在 App 这里等回话（那一页关了也照样等，见 launching），没起成的原因交给那一页；那一页已经关了的
-     * 弹出来说（和 Mac App 的 startRemoteLaunch 一样）
+     * 弹出来说（和 Mac App 的 startRemoteLaunch 一样）。选的项目用不了了：再问一遍能选哪些
      */
-    fun startLaunch(t: LaunchTemplate, peer: Peer, account: LaunchAccount?, line: String?, review: Boolean = false, grant: String? = null) {
+    fun startLaunch(
+        t: LaunchTemplate,
+        peer: Peer,
+        account: LaunchAccount?,
+        dir: String?,
+        line: String?,
+        review: Boolean = false,
+        grant: String? = null,
+    ) {
         if (peer.pid in state.value.launching) return
         mutable.update { it.copy(launching = it.launching + peer.pid, launchFailure = it.launchFailure - peer.pid) }
         val b = backend
         scope.launch {
-            val why = launch(t, peer, account, line, review, grant)
+            val why = launch(t, peer, account, dir, line, review, grant)
             if (b !== backend) return@launch
             mutable.update { it.copy(launching = it.launching - peer.pid) }
             if (why == null) return@launch
             if (state.value.launchFor?.peer?.pid == peer.pid) {
                 mutable.update { it.copy(launchFailure = it.launchFailure + (peer.pid to why.second)) }
+                if (dir != null && (why.first == "bad_dir" || why.first == "no_dir")) loadProjects(peer)
             } else {
                 showToast("没能在「" + peer.name + "」上新建会话：" + why.second, Toast.Style.Warning)
             }
@@ -1306,7 +1324,7 @@ class AppModel(
         mutable.update { it.copy(launchRiskAsk = null) }
         if (grant == null) return
         when (val w = ask.what) {
-            is LaunchWhat.Template -> startLaunch(w.template, ask.peer, w.account, w.line, ask.review, grant)
+            is LaunchWhat.Template -> startLaunch(w.template, ask.peer, w.account, w.dir, w.line, ask.review, grant)
             is LaunchWhat.Session -> startResume(w.past, w.account, ask.review, grant)
         }
     }
@@ -1314,38 +1332,79 @@ class AppModel(
     /** 「新建会话」那一页换了选择：上次没起成的原因不说了 */
     fun clearLaunchFailure(peer: Peer) = mutable.update { if (peer.pid in it.launchFailure) it.copy(launchFailure = it.launchFailure - peer.pid) else it }
 
+    /** 问那台电脑起会话时能选哪些项目（要进它的启动器，几秒钟）：「新建会话」里选了要选项目的模板、点了「重新读取」、下拉、选的那个用不了了时 */
+    fun loadProjects(peer: Peer) {
+        scope.launch { fetchProjects(peer) }
+    }
+
+    /** 同上，等到问完。问到的换掉上次的；没问到的记下原因，上次的留着 */
+    internal suspend fun fetchProjects(peer: Peer) {
+        val l = state.value.launcher(peer) ?: return
+        val pid = peer.pid
+        if (pid in state.value.projectsAsking) return
+        mutable.update { it.copy(projectsAsking = it.projectsAsking + pid, projectsFailure = it.projectsFailure - pid) }
+        val b = backend
+        joinGap(peer)
+        val r = withContext(Dispatchers.IO) {
+            try {
+                b.projects(peer, l)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ProjectsResult.Failed((e as? RemoteFailure) ?: RemoteFailure("error"))
+            }
+        }
+        if (b !== backend) return // 中途切了演示
+        val why = when (r) {
+            is ProjectsResult.Listed -> null
+            is ProjectsResult.Refused -> Texts.projectsFailure(r.code, r.text)
+            is ProjectsResult.Failed -> Texts.projectsUnreached(r.failure.code)
+        }
+        mutable.update {
+            it.copy(
+                projectsAsking = it.projectsAsking - pid,
+                projects = if (r is ProjectsResult.Listed) it.projects + (pid to r.projects) else it.projects,
+                projectsFailure = if (why != null) it.projectsFailure + (pid to why) else it.projectsFailure,
+            )
+        }
+        // 不让启动了、授权目录都没了、启动器不在了：列表过时了
+        val code = (r as? ProjectsResult.Refused)?.code ?: (r as? ProjectsResult.Failed)?.failure?.code
+        if (code in setOf("denied", "no_roots", "no_session", "nohost")) refresh()
+    }
+
     /**
      * 请那台电脑照模板起一个会话（多大见 TerminalGrid）；account：挑的账号（那台电脑的 cca 让挑时，见 LaunchSheet；旧版的 cca 是 null：用模板
-     * 自己定的）；review：打开并行评审（那台电脑说能打开时：LauncherInfo.reviewerFor）。起来了：关掉「新建会话」那一页，打开新会话的终端（fresh：
-     * 服务器上可能还没有它），回 null；没起成：回原因码和要说的那句话，列表过时了的（模板变了、没了，不让启动了，账号没了、改走别的 Team 了，
-     * 要挑账号了，评审账号没了，启动器不在了）顺手刷新
+     * 自己定的）；dir：选的项目（要选的模板才有）；review：打开并行评审（那台电脑说能打开时：LauncherInfo.reviewerFor）。起来了：关掉「新建会话」
+     * 那一页，打开新会话的终端（fresh：服务器上可能还没有它），回 null；没起成：回原因码和要说的那句话，列表过时了的（LAUNCH_STALE，
+     * 启动器不在了）顺手刷新
      */
     internal suspend fun launch(
         t: LaunchTemplate,
         peer: Peer,
         account: LaunchAccount?,
+        dir: String?,
         line: String?,
         review: Boolean = false,
         grant: String? = null,
     ): Pair<String, String>? {
         val l = state.value.launcher(peer) ?: return "no_session" to Texts.launchUnreached("no_session")
         val b = backend
-        val r = askLauncher(peer) { cols, rows -> b.launch(peer, l, t, account, cols, rows, line, review, grant) }
+        val r = askLauncher(peer) { cols, rows -> b.launch(peer, l, t, account, dir, cols, rows, line, review, grant) }
         if (b !== backend) return null // 中途切了演示
         return when (r) {
             is LaunchResult.Launched -> {
-                val info = SessionInfo(l.info.machine, t.tool, account?.name ?: t.account, t.dir, nowEpoch(), false, account?.aid ?: t.aid)
+                val info = SessionInfo(l.info.machine, t.tool, account?.name ?: t.account, dir ?: t.dir, nowEpoch(), false, account?.aid ?: t.aid)
                 mutable.update { if (it.launchFor?.peer?.pid == peer.pid) it.copy(launchFor = null) else it }
                 openFresh(r.sid, info, peer)
                 null
             }
             is LaunchResult.RiskConfirm -> {
-                mutable.update { it.copy(launchRiskAsk = LaunchRiskAsk(peer, LaunchWhat.Template(t, account, line), review, r.prompt)) }
+                mutable.update { it.copy(launchRiskAsk = LaunchRiskAsk(peer, LaunchWhat.Template(t, account, dir, line), review, r.prompt)) }
                 null
             }
             is LaunchResult.Refused -> {
                 if (r.code in LAUNCH_STALE) refresh()
-                r.code to Texts.launchFailure(r.code, r.text, picked = account != null)
+                r.code to Texts.launchFailure(r.code, r.text, picked = account != null, project = dir != null)
             }
             is LaunchResult.Failed -> {
                 val code = r.failure.code
@@ -2282,8 +2341,12 @@ class AppModel(
         /** 写给小组件的和上次的一样时，隔多久才再写（秒；updateGlance） */
         const val GLANCE_SAME_S = 300.0
 
-        /** 启动器说不起、说明列表过时了的（顺手刷新）：模板变了、没了，不让启动了，改走别的 Team 了，账号没了，要挑账号了 */
-        val LAUNCH_STALE = setOf("changed", "no_template", "denied", "other_hub", "no_account", "need_account", "swarm", "no_reviewer")
+        /**
+         * 启动器说不起、说明列表过时了的（顺手刷新）：模板变了、没了，改成要选项目了，授权目录都没了，不让启动了，改走别的 Team 了，账号没了，
+         * 要挑账号了，评审账号没了
+         */
+        val LAUNCH_STALE =
+            setOf("changed", "no_template", "denied", "other_hub", "no_account", "need_account", "need_dir", "no_roots", "swarm", "no_reviewer")
 
         /** 同上，没续接成的 */
         val RESUME_STALE = setOf("denied", "no_record", "other_hub", "no_account", "need_account", "dropped", "no_reviewer")

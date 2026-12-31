@@ -757,8 +757,8 @@ class RemoteClient(
     /**
      * 请那台机器上的启动器照模板起一个新的会话（Launch.kt）：进启动器（票据、开场白、握手都和接入会话一样），头一帧说要起哪个
      * （LAUNCH），等它回话（LAUNCHED），从要票据算起最多 20 秒。cols、rows：新会话的大小（LaunchAsk 的范围）；line：开场白（模板
-     * 能带的才给）；account：挑的账号（LaunchAccount.id；那台电脑上的 cca 是旧版时不给）；review：这个会话打开并行评审
-     * （LauncherInfo.reviewerFor 说得出由谁评审的才给）。起来了回新会话的编号：接着用 Attachment（fresh）接入它
+     * 能带的才给）；account：挑的账号（LaunchAccount.id；那台电脑上的 cca 是旧版时不给）；dir：选的项目（要选的模板才给：LaunchTemplate.pick，
+     * projects 列出来的一个）；review：这个会话打开并行评审（LauncherInfo.reviewerFor 说得出由谁评审的才给）。起来了回新会话的编号：接着用 Attachment（fresh）接入它
      */
     fun launch(
         peer: Peer,
@@ -768,15 +768,25 @@ class RemoteClient(
         rows: Int,
         line: String? = null,
         account: String? = null,
+        dir: String? = null,
         review: Boolean = false,
         grant: String? = null,
     ): LaunchResult {
-        val ask = LaunchAsk.frame(template.id, template.digest, cols, rows, line, account, review, grant)
+        val ask = LaunchAsk.frame(template.id, template.digest, cols, rows, line, account, dir, review, grant)
             ?: return LaunchResult.Failed(RemoteFailure("bad_ask"))
         return awaitLaunch { events ->
             link(peer, launcher, cols, rows, readOnly = false, queue = SerialQueue("cca.remote.launch"), events = events, first = ask)
         }
     }
+
+    /**
+     * 问那台机器起会话时能选哪些项目（Projects.kt，没写文件夹的模板用）：和 launch 一样进启动器（票据、开场白、握手），头一帧是问的那一句，等它回话
+     * （LAUNCHED），从要票据算起最多 20 秒。只问，不起会话
+     */
+    fun projects(peer: Peer, launcher: String): ProjectsResult =
+        awaitReply(LaunchWait.timeout, ProjectsResult::parse, { ProjectsResult.Failed(it) }) { events ->
+            link(peer, launcher, 80, 24, readOnly = false, queue = SerialQueue("cca.remote.projects"), events = events, first = LaunchAsk.projects)
+        }
 
     /**
      * 请那台机器上的启动器接着以前的一个会话再起一次（LauncherInfo.canResume；同 launch，说的是会话）：session 是它的编号（HostResume.id），文件夹、

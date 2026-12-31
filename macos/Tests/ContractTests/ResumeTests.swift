@@ -1,7 +1,7 @@
 import Foundation
 
-// 续接以前的会话（PROTOCOL 2.2 的 `resume`、6 的 `cca resume`、9.2 的「允许续接会话」）：用哪个账号、什么时候要先选一个，在终端里打开的命令，
-// 手机那一行的开关。cca 那头怎么认会话、文件夹和参数在回归 10f2.resume，手机上续接在 tests/remote_launch.rs、tests/kit/phone.rs
+// 续接以前的会话（PROTOCOL 2.2 的 `resume`、6 的 `cca resume`）：用哪个账号、什么时候要先选一个，在终端里打开的命令。
+// cca 那头怎么认会话、文件夹和参数在回归 10f2.resume，手机上续接在 tests/remote_launch.rs、tests/kit/phone.rs
 
 private let sms = "5f3c2a10-8d4e-4b7a-9c21-0e6f1a2b3c4d"
 
@@ -16,10 +16,6 @@ private func fixtureText(_ name: String) -> String? { fixture(name).map { String
 private func how(_ json: String) -> SessionResume? { try? JSONDecoder().decode(SessionResume.self, from: Data(json.utf8)) }
 
 private func pastSession(_ json: String) -> CostSession? { try? JSONDecoder().decode(CostSession.self, from: Data(json.utf8)) }
-
-private func phonePeer(_ json: String) -> RemotePeer? {
-    (try? DocumentDecoder.decode(RemoteDoc.self, from: Data((#"{"version":1,"kind":"remote","sessions":[],"peers":["# + json + "]}").utf8)))?.peers.first
-}
 
 func resumeProtocolTests() {
     section("续接会话：文档和命令")
@@ -46,22 +42,9 @@ func resumeProtocolTests() {
               == [["resume", sms], ["resume", sms, "@工作(bob@example.com)"], ["resume", sms, "@k", "--review"]]
           && Handoff.resume(sms, title: "").staysOpen && !Handoff.resume(sms, title: "").systemTerminal && Handoff.resume(sms, title: "").directory == nil
           && !Handoff.resume(sms, title: "").inApp && Handoff.resume(sms, title: "").loginAccount == nil)
-    let pid = String(repeating: "e4", count: 16)
-    let on = CcaCommand.remoteResume(peer: pid, on: true), off = CcaCommand.remoteResume(peer: pid, on: false), launch = CcaCommand.remoteLaunch(peer: pid, on: true)
-    check("允许、不允许手机续接：cca remote allow <配对的 id> resume on|off",
-          on.arguments == ["remote", "allow", pid, "resume", "on"] && off.arguments == ["remote", "allow", pid, "resume", "off"])
-    func likeLaunch(_ c: CcaCommand) -> Bool {
-        guard c.gate != nil, c.gate == launch.gate, c.tool == nil, c.key == nil else { return false }
-        return c.timeout == launch.timeout && !c.runsToCompletion && !c.isBackground
-    }
-    check("和远程启动的开关一样：改配对表的一个接一个，不是哪个账号的，超时一样", likeLaunch(on) && likeLaunch(off))
-    check("同意项认识", ConsentItem.remoteResume.isKnown && ConsentItem.remoteResume.rawValue == "remote_resume")
     check("hello 的 resume；4.2.5 及更早的 cca 没有",
           (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"resume":1}"#.utf8)))?.resume == 1
           && (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1}"#.utf8)))?.resume == nil)
-    let phone = #"{"id":"\#(pid)","name":"我的 iPhone","incoming":"control","shown":true,"web":true"#
-    check("peers[].resume：有就照它；旧版 cca 没有、类型不对：当成 false", phonePeer(phone + #","resume":true}"#)?.resume == true
-          && phonePeer(phone + "}")?.resume == false && phonePeer(phone + #","resume":"yes"}"#)?.resume == false)
 
     section("续接会话：说法")
     func note(_ json: String, others: Int = 2) -> String? { how(json).flatMap { Texts.resumeNote($0, tool: .codex, others: others) } }
@@ -157,83 +140,24 @@ func resumeProtocolTests() {
     m.shutdown()
 }
 
-@MainActor func resumeSwitchTests() async {
-    section("续接会话：「允许续接会话」")
-    guard let hello = fixtureText("hello.json"), let state = fixtureText("state.json"), let peers = fixtureText("remote_list.json"),
-          let templates = fixtureText("remote_templates.json") else {
+/// 旧版 cca（hello 没有 resume）：没有「续接」
+@MainActor func resumeOldCcaTests() async {
+    section("续接会话：旧版 cca")
+    guard let hello = fixtureText("hello.json"), let state = fixtureText("state.json") else {
         check("夹具", false)
         return
     }
-    @Sendable func answer(_ a: [String], _ hello: String) -> CcaResponse {
-        if a == ["_gui", "hello"] { return response(0, stdout: hello) }
-        if a == ["_gui", "state"] { return response(0, stdout: state) }
-        if a.prefix(2) == ["remote", "list"] { return response(0, stdout: peers) }
-        if a == ["remote", "template", "list", "--json"] { return response(0, stdout: templates) }
+    let old = hello.replacingOccurrences(of: #""resume": 1,"#, with: "")
+    let t = ScriptedTransport { request, _ in
+        if request.arguments == ["_gui", "hello"] { return response(0, stdout: old) }
+        if request.arguments == ["_gui", "state"] { return response(0, stdout: state) }
         return response(0, stdout: SampleDocs.clientUpdates)
     }
-
-    // 旧版 cca（hello 没有 resume）：没有「续接」，手机那一行没有这一项，不调这条命令
-    do {
-        let old = hello.replacingOccurrences(of: #""resume": 1,"#, with: "")
-        let t = ScriptedTransport { request, _ in answer(request.arguments, old) }
-        let log = HookLog()
-        let m = makeModel(t, log: log)
-        await m.start()
-        m.setMainVisible(true)
-        m.selection = .remoteSessions
-        let got = await waitUntil { m.remote.doc != nil && !m.remoteLoading }
-        let phone = m.remote.doc?.peers.first(where: \.web)
-        if let phone { m.setRemoteResume(phone, false) }
-        if let s = m.state?.costSessions?.first, let r = s.resume { m.resumeSession(s.tool, s.sessionID, r) }
-        try? await Task.sleep(nanoseconds: 100_000_000)
-        check("旧版 cca（hello 没有 resume）：不续接、没有「允许续接会话」，不调 cca remote allow … resume",
-              got && old != hello && m.remoteManageAvailable && !m.resumeAvailable && phone.map { !m.remoteResumeOffered($0) } == true && log.announced.isEmpty
-              && !t.requests.contains { $0.arguments.contains("resume") })
-        m.shutdown()
-    }
-
-    let t = ScriptedTransport { request, _ in
-        let a = request.arguments
-        guard a.count == 5, a.prefix(2) == ["remote", "allow"], a[3] == "resume" else { return answer(a, hello) }
-        if a[4] == "on", !request.grants.contains("remote_resume:" + a[2]) {
-            return response(1, [consentEvent("remote_resume", a[2], yes: false), .fail(FailEvent(code: .error, message: "要先同意"))])
-        }
-        let said = a[4] == "on" ? "「备用 iPhone」可以续接这台机器上以前的会话了" : "「我的 iPhone」不能再续接这台机器上以前的会话了"
-        return response(0, [.result(ResultEvent(code: .remoteUpdated, route: nil, node: nil, port: nil, message: said))])
-    }
-    let prompter = ScriptedPrompter([true])
-    let scheduler = Scheduler()
-    scheduler.remoteInterval = 3600
-    let m = makeModel(t, prompter: prompter, scheduler: scheduler)
+    let log = HookLog()
+    let m = makeModel(t, log: log)
     await m.start()
-    func asked() -> [[String]] { t.requests.map(\.arguments).filter { $0.first == "remote" } }
-    func settled() -> Bool { !m.remoteBusy && !m.remoteLoading && !m.remoteTemplatesLoading }
-    m.setMainVisible(true)
-    m.selection = .remoteSessions
-    _ = await waitUntil { m.remote.doc != nil && settled() }
-    guard let doc = m.remote.doc, let phone = doc.peers.first(where: \.web), let mini = doc.peers.first(where: { !$0.web && $0.incoming == .control }),
-          let spare = phonePeer(#"{"id":"f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5","name":"备用 iPhone","incoming":"control","shown":true,"web":true}"#),
-          let viewer = phonePeer(#"{"id":"a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6","name":"只看的 iPhone","incoming":"view","shown":true,"web":true}"#) else {
-        check("夹具里有手机、别的机器", false)
-        return
-    }
-    check("夹具：手机那一行 resume 是 true，电脑的都是 false", doc.peers.filter(\.resume).map(\.id) == [phone.id])
-    check("只有手机那一行有「允许续接会话」；开着的、能开的不拦，只让看的说原因", m.remoteResumeOffered(phone) && m.remoteResumeOffered(viewer) && !m.remoteResumeOffered(mini)
-          && m.remoteResumeBlocked(phone) == nil && m.remoteResumeBlocked(spare) == nil && m.remoteResumeBlocked(viewer)?.contains("查看和操作") == true)
-    let n = asked().count
-    m.setRemoteResume(phone, true)
-    m.setRemoteResume(viewer, true)
-    m.setRemoteResume(mini, true)
-    check("没变的、拦着的、不是手机的：不调命令", asked().count == n && !m.remoteBusy, "\(asked().suffix(3))")
-    m.setRemoteResume(phone, false)
-    check("关掉：cca remote allow <配对的 id> resume off，不用同意；做完再查一次列表，显示 cca 说的那句话",
-          await waitUntil { settled() && asked().count >= n + 2 } && asked()[n] == ["remote", "allow", phone.id, "resume", "off"] && prompter.asked.isEmpty
-          && asked()[(n + 1)...].contains(["remote", "list", "--json"]) && m.toast?.text.contains("不能再续接") == true, "\(asked().suffix(4))")
-    let on = ["remote", "allow", spare.id, "resume", "on"]
-    m.setRemoteResume(spare, true)
-    check("打开：cca 先要同意（范围是配对的 id，和远程启动、远程管理分开），同意了带着授权重跑",
-          await waitUntil { settled() && t.requests.filter { $0.arguments == on }.count == 2 }
-          && t.requests.filter { $0.arguments == on }.map(\.grants) == [[], ["remote_resume:" + spare.id]]
-          && prompter.asked.map(\.grant) == ["remote_resume:" + spare.id] && m.toast?.text.contains("可以续接") == true, "\(t.requests.filter { $0.arguments == on }.map(\.grants))")
+    let s = m.state?.costSessions?.first
+    if let s, let r = s.resume { m.resumeSession(s.tool, s.sessionID, r) }
+    check("旧版 cca（hello 没有 resume）：不续接", old != hello && s?.resume != nil && !m.resumeAvailable && log.announced.isEmpty)
     m.shutdown()
 }

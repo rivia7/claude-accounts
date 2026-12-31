@@ -687,6 +687,7 @@ enum Texts {
         case .badArgs: return "参数不可用"
         case .noRelay: return "不经中转"
         case .noSwarm: return "队员的账号都不在了"
+        case .noRoots: return "没有授权目录"
         default: return "暂不可用"
         }
     }
@@ -699,8 +700,34 @@ enum Texts {
         case .badArgs: return "参数不可用（例如打印模式这类运行完就退出的，或未通过启动前的检查）：请修改参数"
         case .noRelay: return "这个工具的账号的会话都不经中转（这台 Mac 未加入 Team）：已配对的设备看不到这个模板"
         case .noSwarm: return "「协作」圈给队员的账号都不在账号表里了：请修改模板，重新圈几个账号"
+        case .noRoots: return "这个模板在启动时选项目，但还没有授权目录：请先在下面添加一个，对方才有项目可选"
         default: return "这个模板暂不可用"
         }
+    }
+
+    /// 没写文件夹的模板：启动的那一头从授权目录里挑（和 cca 的 `ANY_DIR` 一样的说法）
+    static let templateAnyDir = "启动时选项目"
+
+    /// 能挑的项目分的组：最近用过的、哪个授权目录里的
+    static func projectGroup(_ g: RemoteProjectGroup) -> String { g.root.map { $0.isEmpty ? "其他" : $0 } ?? "最近用过" }
+
+    /// 在别的机器上启动时能挑的一个项目怎么写：在授权目录 root 那一组里的写它下面的那一截（root 自己写明是授权目录本身），
+    /// 「最近用过」里的（root 是 nil）写最后一截，后面是在哪
+    static func projectRow(_ dir: String, in root: String?) -> (name: String, note: String?) {
+        let last = dir.split(separator: "/").last.map(String.init) ?? dir
+        guard let root, !root.isEmpty else {
+            let place = dir.contains("/") ? String(dir.dropLast(last.count)) : ""
+            return (last, nonEmpty(place.count > 1 && place.hasSuffix("/") ? String(place.dropLast()) : place))
+        }
+        if dir == root { return (last, "授权目录本身") }
+        return (dir.hasPrefix(root + "/") ? String(dir.dropFirst(root.count + 1)) : dir, nil)
+    }
+
+    /// 能挑的项目没列全时说一句；列全了是 nil
+    static func projectsNote(_ p: RemoteProjectsDoc) -> String? {
+        let parts = [p.more > 0 ? "另外 \(p.more) 个没有列出来（太多了）" : nil,
+                     p.partial ? "有的授权目录没有读到，只能选它本身：那台机器可能正在询问是否允许读取" : nil].compactMap { $0 }
+        return nonEmpty(parts.joined(separator: "；"))
     }
 
     /// 模板的第二行：「~/projects/site · --model opus」（dir 是给人看的那样；账号不在模板里：起会话时挑）；带着协作的最后是 swarm

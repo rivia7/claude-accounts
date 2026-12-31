@@ -47,7 +47,6 @@ struct SettingsView: View {
                         }
                         if !model.peers.isEmpty {
                             Text(Texts.manageHint)
-                            Text(Texts.resumeHint)
                         }
                     }
                 }

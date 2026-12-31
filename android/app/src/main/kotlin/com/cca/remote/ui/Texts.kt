@@ -86,7 +86,6 @@ object Texts {
         }
         if (st.allow == "view") parts += "只看" else if (st.allow == "control") parts += "可以操作"
         if (st.manage) parts += "可以远程管理"
-        if (st.canResume) parts += "可以续接会话"
         return if (parts.isEmpty()) null else parts.joinToString(" · ")
     }
 

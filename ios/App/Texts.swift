@@ -95,7 +95,6 @@ enum Texts {
         }
         if st.allow == "view" { parts.append("只看") } else if st.allow == "control" { parts.append("可以操作") }
         if st.manage { parts.append("可以远程管理") }
-        if st.canResume { parts.append("可以续接会话") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
@@ -651,14 +650,56 @@ enum Texts {
         return "协作：\(who)（最多 \(s.max) 个）"
     }
 
+    /// 能选的项目分的组（和 Mac App 的 `Texts.projectGroup` 一样的说法）：最近用过的、哪个授权目录里的
+    static func projectGroup(_ g: LaunchProjects.Group) -> String { g.root.map { $0.isEmpty ? "其他" : $0 } ?? "最近用过" }
+
+    /// 能选的一个项目怎么写（和 Mac App 的 `Texts.projectRow` 一样）：在授权目录 root 那一组里的写它下面的那一截（root 自己写明是授权目录本身），
+    /// 「最近用过」里的、选好的（root 是 nil）写最后一截，后面是在哪
+    static func projectRow(_ dir: String, in root: String?) -> (name: String, note: String?) {
+        let last = dir.split(separator: "/").last.map(String.init) ?? dir
+        guard let root, !root.isEmpty else {
+            let place = dir.contains("/") ? String(dir.dropLast(last.count)) : ""
+            return (last, nonEmpty(place.count > 1 && place.hasSuffix("/") ? String(place.dropLast()) : place))
+        }
+        if dir == root { return (last, "授权目录本身") }
+        return (dir.hasPrefix(root + "/") ? String(dir.dropFirst(root.count + 1)) : dir, nil)
+    }
+
+    /// 能选的项目没列全时说一句；列全了是 nil
+    static func projectsNote(_ p: LaunchProjects) -> String? {
+        let parts = [p.more > 0 ? "另外 \(p.more) 个没有列出来（太多了）" : nil,
+                     p.partial ? "有的授权目录没有读到，只能选它本身：电脑可能正在询问是否允许读取" : nil].compactMap { $0 }
+        return nonEmpty(parts.joined(separator: "；"))
+    }
+
+    /// 「选择项目」那一页最下面：没列全的说一句，再说授权目录在哪里加（手机上加不了）
+    static func projectsFooter(_ p: LaunchProjects?) -> String {
+        [p.flatMap(projectsNote), "授权目录在电脑上添加：打开 cca App 的「远程会话」，在「远程启动」中点「添加…」（或在终端运行 cca remote dirs add 文件夹）。"]
+            .compactMap { $0 }.joined(separator: "\n")
+    }
+
+    /// 没问到能选哪些项目：那台电脑说的原因码（同 launchFailure）
+    static func projectsFailure(code: String, text: String) -> String {
+        code == "rate" ? "读取太频繁，请过几秒再试" : launchFailure(code: code, text: text)
+    }
+
+    /// 没问到能选哪些项目：没等到回话（同 launchUnreached；只是读一下，没有启动什么）
+    static func projectsUnreached(_ code: String) -> String {
+        switch code {
+        case "no_session", "nohost": return "电脑暂时收不到请求：可能已休眠、断网，或远程启动的后台进程没有运行"
+        case "timeout", "lost": return "电脑没有响应，请稍后再试"
+        default: return launchUnreached(code)
+        }
+    }
+
     /// 选着的模板没有能挑的账号（那台电脑上这个工具的账号都不经这个配对所在的服务器中转，或者都删了）
     static func launchNoAccount(_ tool: String) -> String {
         "电脑上没有可用于这个模板的 \(toolName(tool)) 账号（账号需要经这个配对所在的服务器中转）。请在电脑上添加账号后再试"
     }
 
     /// 那台电脑的启动器说没起：原因码（server/README.md「启动器」）→ App 自己的一句话；不认识的原因码照那台电脑写的原因说，
-    /// 它也没写的说一句通用的。picked：挑了账号（3.7.10 起的 cca）：说账号的那几个照挑的账号说，不是模板的
-    static func launchFailure(code: String, text: String, picked: Bool = false) -> String {
+    /// 它也没写的说一句通用的。picked：挑了账号（3.7.10 起的 cca）：说账号的那几个照挑的账号说，不是模板的；project：文件夹是选的项目，不是模板写的
+    static func launchFailure(code: String, text: String, picked: Bool = false, project: Bool = false) -> String {
         switch code {
         case "denied": return "电脑不允许这台手机远程启动会话。请在 Mac 上打开 cca App 的「远程会话」，在「已配对的机器」中为这台手机打开「允许远程启动」（或在终端运行 cca remote allow 手机名称 launch on）"
         case "no_template": return "这个模板已被删除。列表已刷新，请重新选择"
@@ -666,7 +707,10 @@ enum Texts {
         case "no_account":
             return picked ? "选择的账号在电脑上已不存在（可能已删除或改了登录）。列表已刷新，请重新选择" : "模板使用的账号已不存在，请在电脑上修改这个模板"
         case "need_account": return "电脑上的 cca 已更新，启动时要选择账号。列表已刷新，请选择账号后再启动"
-        case "no_dir": return "模板的文件夹已不存在，请在电脑上修改这个模板"
+        case "no_dir": return project ? "选择的项目在电脑上已不存在。列表已刷新，请重新选择" : "模板的文件夹已不存在，请在电脑上修改这个模板"
+        case "need_dir": return "启动时要选择一个项目。列表已刷新，请选择项目后再启动"
+        case "bad_dir": return "选择的项目已不在电脑的授权目录中。列表已刷新，请重新选择"
+        case "no_roots": return "电脑上没有授权目录，没有项目可选。请在 Mac 上打开 cca App 的「远程会话」，在「远程启动」中添加授权目录（或在终端运行 cca remote dirs add 文件夹）"
         case "bad_args": return "模板的参数无法使用（未通过启动前的检查），请在电脑上修改这个模板"
         case "other_hub":
             return picked ? "这个账号现在经另一个 Team 的服务器中转，无法从这里启动。请换一个账号，或使用经那个 Team 的配对"

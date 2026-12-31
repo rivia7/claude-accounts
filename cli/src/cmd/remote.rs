@@ -4,9 +4,10 @@
 //! - `remote/attach.rs`：接入端（remote-attach）：把一个终端接到宿主上，贴图片也经它；给会话起别名（remote-rename）、定并行评审的意见交不交（remote-review）；
 //!   `remote/keys.rs`：从按键里认出“断开”、界面 App 说的话
 //! - `remote/manage.rs`：开关、列表、结束一个会话（remote-set、remote-list、remote-end）、推通知（remote-notify）
-//! - `remote/template.rs`：远程启动用的模板（remote-template）；`remote/launch.rs`：远程启动的后台进程、起会话（remote-launcher）；
-//!   `remote/start.rs`：用配对过的另一台机器上的模板在那台机器上起会话、接进去（remote-launch）；`remote/ops.rs`：手机上的远程管理
-//!   （启动器替它在这台机器上运行 cca 的命令：remote-manage-run）
+//! - `remote/template.rs`：远程启动用的模板（remote-template）；`remote/dirs.rs`：起会话时能挑项目的授权目录（remote-dirs）；
+//!   `remote/launch.rs`：远程启动的后台进程、起会话（remote-launcher）；`remote/start.rs`：用配对过的另一台机器上的模板在那台机器上起会话、
+//!   接进去（remote-launch），看那台机器上能挑哪些项目（remote-projects）；`remote/ops.rs`：手机上的远程管理（启动器替它在这台机器上运行
+//!   cca 的命令：remote-manage-run）
 //! - `remote/share.rs`：会话共享（remote-share-…）：把一个会话给 Team 里的设备看、操作，给 Team 外面的人只看；`remote/member.rs`：Team 里的
 //!   设备接进共享的会话时，握手前先互相证明的那一段
 //! - `remote/hook.rs`：cca 自己带给 Claude Code 的钩子（remote-hook：做完了、在等你），Codex、Antigravity 的这两种也从这里推
@@ -20,6 +21,7 @@
 
 mod attach;
 mod crypto;
+mod dirs;
 mod far;
 mod hook;
 mod host;
@@ -95,7 +97,9 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("remote-status", status::cmd_remote_status),
     Cmd::all("remote-usage-poll", status::cmd_remote_usage_poll),
     Cmd::all("remote-template", template::cmd_remote_template),
+    Cmd::all("remote-dirs", dirs::cmd_remote_dirs),
     Cmd::all("remote-launcher", launch::cmd_remote_launcher),
     Cmd::all("remote-launch", start::cmd_remote_launch),
+    Cmd::all("remote-projects", start::cmd_remote_projects),
     Cmd::all("remote-manage-run", ops::cmd_remote_manage_run),
 ];

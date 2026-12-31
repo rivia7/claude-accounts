@@ -12,6 +12,7 @@ import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.PairStep
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
+import com.cca.remote.kit.ProjectsResult
 import com.cca.remote.kit.RemoteClient
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.RemoteStore
@@ -55,23 +56,25 @@ interface Backend {
     fun link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Boolean, fresh: Boolean): TerminalLink
 
     /**
-     * 请那台电脑的启动器照模板起一个会话（远程启动）：cols、rows 是新会话的大小，line 是开场白（模板能带的才给），account 是挑的账号
-     * （那台电脑的 cca 让挑时；旧版的给 null，用模板自己定的）。起来了是新会话的编号
+     * 请那台电脑的启动器照模板起一个会话（远程启动）：account 是挑的账号（那台电脑的 cca 让挑时；旧版的给 null，用模板自己定的），dir 是选的项目
+     * （projects 列的一个；模板写了文件夹的给 null），cols、rows 是新会话的大小，line 是开场白（模板能带的才给），review：这个会话打开并行评审
+     * （说明里说能打开的才给），grant：风控冲突确认后带回的授权。起来了是新会话的编号
      */
-    fun launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int, line: String?): LaunchResult
-
-    /** review：这个会话打开并行评审（说明里说能打开的才给）；grant：风控冲突确认后带回的授权 */
     fun launch(
         peer: Peer,
         launcher: HostLauncher,
         template: LaunchTemplate,
         account: LaunchAccount?,
+        dir: String?,
         cols: Int,
         rows: Int,
         line: String?,
         review: Boolean,
         grant: String?,
-    ): LaunchResult = launch(peer, launcher, template, account, cols, rows, line)
+    ): LaunchResult
+
+    /** 问那台电脑起会话时能选哪些项目（:kit 的 Projects.kt，RemoteClient.projects）：没写文件夹的模板用 */
+    fun projects(peer: Peer, launcher: HostLauncher): ProjectsResult
 
     /**
      * 续接以前的一个会话（:kit 的 RemoteClient.resume）：请那台电脑的启动器接着它再起一次。session：它的编号（HostResume.id）；account：换成哪个账号
@@ -126,20 +129,20 @@ class LiveBackend(store: RemoteStore, deviceName: String) : Backend {
     override fun link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Boolean, fresh: Boolean): TerminalLink =
         AttachmentLink(Attachment(client, peer, session.sid, cols, rows, readOnly || session.info.viewOnly, fresh))
 
-    override fun launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int, line: String?): LaunchResult =
-        launch(peer, launcher, template, account, cols, rows, line, false, null)
-
     override fun launch(
         peer: Peer,
         launcher: HostLauncher,
         template: LaunchTemplate,
         account: LaunchAccount?,
+        dir: String?,
         cols: Int,
         rows: Int,
         line: String?,
         review: Boolean,
         grant: String?,
-    ): LaunchResult = client.launch(peer, launcher.sid, template, cols, rows, line, account?.id, review, grant)
+    ): LaunchResult = client.launch(peer, launcher.sid, template, cols, rows, line, account?.id, dir, review, grant)
+
+    override fun projects(peer: Peer, launcher: HostLauncher): ProjectsResult = client.projects(peer, launcher.sid)
 
     override fun resume(
         peer: Peer,

@@ -134,6 +134,8 @@ struct AppHooks {
     var chooseDirectory: @MainActor (String?) async -> String? = { _ in nil }
     /// 选远程启动的模板在哪个文件夹里起会话（从这里开始看）；取消时是 nil。
     var chooseTemplateDirectory: @MainActor (String?) async -> String? = { _ in nil }
+    /// 选一个授权目录（从这里开始看）；取消时是 nil。
+    var chooseRemoteDir: @MainActor (String?) async -> String? = { _ in nil }
     /// 选保存到哪个文件（先填着这个文件名）；取消时是 nil。已经有这个文件时面板自己问过要不要换掉
     var chooseSaveFile: @MainActor (String) async -> String? = { _ in nil }
     /// 选一个要打开的文件；取消时是 nil
@@ -4051,23 +4053,6 @@ final class AppModel {
         runRemote(.remoteManage(peer: peer.id, on: on), failureTitle: on ? "允许「\(peer.name)」远程管理失败" : "关闭「\(peer.name)」的远程管理失败")
     }
 
-    /// 这台配对的设备有没有「允许续接会话」这一项：只有手机（它的「会话与评审」里列着这台 Mac 上的会话）；旧版 cca 没有
-    func remoteResumeOffered(_ peer: RemotePeer) -> Bool { remoteAvailable && resumeAvailable && peer.web }
-
-    /// 这台手机现在为什么不能打开「允许续接会话」（同远程管理）；能开、已经开着时是 nil
-    func remoteResumeBlocked(_ peer: RemotePeer) -> String? {
-        if peer.resume { return nil }
-        if peer.incoming != .control { return "请先把「它接入这台 Mac 时」改为「查看和操作」" }
-        return nil
-    }
-
-    /// 这台手机能不能在手机上续接这台 Mac 上以前的会话（`cca remote allow <配对的 id> resume on|off`）。打开时 cca 先要同意
-    /// （`consent.remote_resume`，对话框里说的都是 cca 给的），同意了重跑；做完再查一次列表
-    func setRemoteResume(_ peer: RemotePeer, _ on: Bool) {
-        guard remoteResumeOffered(peer), peer.resume != on, !on || remoteResumeBlocked(peer) == nil else { return }
-        runRemote(.remoteResume(peer: peer.id, on: on), failureTitle: on ? "允许「\(peer.name)」续接会话失败" : "关闭「\(peer.name)」的续接会话失败")
-    }
-
     /// 这台配对的设备能不能用这台 Mac 上的模板新建会话（`cca remote allow <配对的 id> launch on|off`）。打开时 cca 先要同意
     /// （`consent.remote_launch`，对话框里说的都是 cca 给的），同意了重跑；做完再查一次列表和模板
     func setRemoteLaunch(_ peer: RemotePeer, _ on: Bool) {
@@ -4075,11 +4060,36 @@ final class AppModel {
         runRemote(.remoteLaunch(peer: peer.id, on: on), failureTitle: on ? "允许「\(peer.name)」远程启动失败" : "关闭「\(peer.name)」的远程启动失败")
     }
 
+    // MARK: 授权目录（PROTOCOL 9.4）
+
+    /// 模板可以不写文件夹，启动的那一头从授权目录里挑一个项目（`hello.remote_dirs`）。旧版 cca 没有：模板必须写文件夹
+    var remoteDirsAvailable: Bool { remoteLaunchAvailable && hello?.remoteDirs == 1 }
+
+    /// 这台 Mac 的授权目录（跟着模板的文档查）
+    var remoteDirs: [RemoteDir] { remoteDirsAvailable ? remoteTemplates.doc?.dirs ?? [] : [] }
+
+    /// 添加一个授权目录：面板从放项目的地方开始（最近用的文件夹的上一层）；加好了再查一次模板
+    func addRemoteDir() {
+        guard phase == .ready, remoteDirsAvailable, !remoteBusy else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let start = self.sessionDirectories.first.map { ($0 as NSString).deletingLastPathComponent } ?? self.homeDir
+            guard let dir = await self.hooks.chooseRemoteDir(start) else { return }
+            self.runRemote(.remoteDirs(add: true, path: dir), failureTitle: "添加授权目录失败")
+        }
+    }
+
+    /// 去掉一个授权目录（文件夹不动；已经在里面启动的会话照常运行）
+    func removeRemoteDir(_ d: RemoteDir) {
+        guard remoteDirsAvailable else { return }
+        runRemote(.remoteDirs(add: false, path: d.path), failureTitle: "去掉授权目录失败")
+    }
+
     /// 模板可以选的工具（启用了的）
     var remoteTemplateTools: [ToolID] { visibleTools }
 
-    /// 新建一个模板（不给）、改一个模板：弹层里填名字、工具、文件夹、参数，存的时候 cca 校验。账号不在模板里（3.7.10 起）：
-    /// 起会话的那一头（手机、另一台机器）挑这台 Mac 上这个工具的一个账号
+    /// 新建一个模板（不给）、改一个模板：弹层里填名字、工具、参数，总在同一个文件夹里启动的再选文件夹，存的时候 cca 校验。账号不在模板里
+    /// （3.7.10 起），文件夹平常也不在（4.2.8 起）：起会话的那一头（手机、另一台机器）挑这台 Mac 上这个工具的一个账号、授权目录里的一个项目
     func editRemoteTemplate(_ t: RemoteTemplate? = nil) {
         guard phase == .ready, remoteLaunchAvailable else { return }
         let tools = remoteTemplateTools
@@ -4090,12 +4100,13 @@ final class AppModel {
             // 协作圈的账号：这台 Mac 上已经删掉了的不带过去（不然存的时候 cca 说没有这个账号）
             let have = Set(swarmAccounts.compactMap(SwarmDraft.spec))
             let swarm = t.swarm.map { RemoteTemplateSwarm(allow: $0.allow.filter(have.contains), max: $0.max) }
-            d = tool == nil ? RemoteTemplateDraft(original: t, name: t.name, tool: tools.first ?? .claude, dir: t.dir, args: t.argsLine, swarm: swarm)
-                : RemoteTemplateDraft(original: t, name: t.name, tool: tool ?? .claude, dir: t.dir, args: t.argsLine, model: t.model ?? "",
+            let fixed = !remoteDirsAvailable || !t.dir.isEmpty
+            d = tool == nil ? RemoteTemplateDraft(original: t, name: t.name, tool: tools.first ?? .claude, fixed: fixed, dir: t.dir, args: t.argsLine, swarm: swarm)
+                : RemoteTemplateDraft(original: t, name: t.name, tool: tool ?? .claude, fixed: fixed, dir: t.dir, args: t.argsLine, model: t.model ?? "",
                                       effort: t.effort, fast: t.fast, swarm: swarm)
         } else {
             let tool = tools.contains(self.tool) ? self.tool : tools.first ?? .claude
-            d = RemoteTemplateDraft(original: nil, name: "", tool: tool, dir: sessionDirectories.first ?? "", args: "")
+            d = RemoteTemplateDraft(original: nil, name: "", tool: tool, fixed: !remoteDirsAvailable, dir: sessionDirectories.first ?? "", args: "")
         }
         present(.remoteTemplate(d))
     }
@@ -4128,7 +4139,7 @@ final class AppModel {
         }
     }
 
-    /// 存好弹层里的模板（`cca remote template add … [--replace <编号>] [--model …] [--effort …] [--fast on|off] --args-line <参数那一行>`）。
+    /// 存好弹层里的模板（`cca remote template add … [--dir …] [--replace <编号>] [--model …] [--effort …] [--fast on|off] --args-line <参数那一行>`）。
     /// 参数那一行原样交给 cca 拆；cca 说不行（拆不开、校验不过）时把原因写在弹层里，接着改；存好了关掉弹层、说一句、再查一次列表和模板。
     /// 模型这几项只在 cca 给了这个工具的 `choices` 时给（旧版 cca 不认）
     func saveRemoteTemplate(_ d: RemoteTemplateDraft) {
@@ -4138,7 +4149,7 @@ final class AppModel {
         let knobs = remoteTemplateChoices(d.tool)
         let swarm = d.swarmSaved && remoteTemplateSwarmOffered(d.tool)
         let command = CcaCommand.remoteTemplateSave(name: d.name.trimmingCharacters(in: .whitespacesAndNewlines), tool: d.tool,
-                                                    dir: d.dir, argsLine: d.args, replace: d.original?.id,
+                                                    dir: d.dirToSave, argsLine: d.args, replace: d.original?.id,
                                                     model: knobs == nil ? nil : d.modelToSave, effort: knobs == nil ? nil : d.effort,
                                                     fast: knobs?.fast == true ? d.fast : nil,
                                                     swarmAllow: swarm ? d.swarmAllowList : nil, swarmMax: swarm ? d.swarmMax : nil)
@@ -4175,16 +4186,39 @@ final class AppModel {
     /// 在别的机器上起的会话一开始多大：上次在这里开的终端的大小（接进去以后会话跟着这里的终端调），还没开过是 120 列 36 行
     @ObservationIgnored private(set) var remoteLaunchSize = (cols: 120, rows: 36)
 
-    /// 打开「新建会话」的弹层：挑那台机器上的一个模板、一个账号（只有一个时先选上）。那台机器暂时连不上服务器时不开
+    /// 打开「新建会话」的弹层：挑那台机器上的一个模板、一个项目、一个账号（只有一个时先选上）。那台机器暂时连不上服务器时不开
     func newRemoteSession(on launcher: RemotePeerLauncher) {
         guard phase == .ready, remoteLaunchMachinesAvailable, launcher.online, !launcher.templates.isEmpty else { return }
-        let only = launcher.templates.count == 1 ? launcher.templates[0].id : nil
-        present(.remoteLaunch(RemoteLaunchDraft(launcher: launcher, template: only)))
+        let d = RemoteLaunchDraft(launcher: launcher, template: nil)
+        present(.remoteLaunch(d))
+        if launcher.templates.count == 1 { chooseRemoteTemplate(d, launcher.templates[0].id) }
+    }
+
+    /// 弹层里选了一个模板：要挑项目的（`pick`），问那台机器能挑哪些（问到过的不再问，要新的点「刷新」）
+    func chooseRemoteTemplate(_ d: RemoteLaunchDraft, _ id: String?) {
+        d.choose(template: id)
+        if d.picksProject, d.projects == nil { loadRemoteProjects(d) }
+    }
+
+    /// 问那台机器能挑哪些项目（`cca remote projects <配对的 id> --json`：要进它的启动器，几秒钟）。没问到的原因写在弹层里，上次问到的照样在
+    func loadRemoteProjects(_ d: RemoteLaunchDraft) {
+        guard phase == .ready, remoteLaunchMachinesAvailable, let client, !d.projectsLoading, !d.starting else { return }
+        d.projectsLoading = true
+        d.projectsError = nil
+        track {
+            let (doc, r) = await client.document(.remoteProjects(peer: d.launcher.peer), as: RemoteProjectsDoc.self, prompter: nil)
+            d.projectsLoading = false
+            if let doc {
+                d.take(doc)
+            } else if r.failure?.reason != .cancelled {
+                d.projectsError = nonEmpty(r.failure?.message) ?? "没问到「\(d.launcher.machine)」上有哪些项目"
+            }
+        }
     }
 
     /// 照弹层里选的在那台机器上起会话（`cca remote launch … --json`）：起好了关掉弹层、再查一次列表、接入新会话（在这一页里开一个终端）。
     /// 那台机器启动前发现了可以照样启动的风险：弹对话框问，同意了带着授权再起；不启动的弹层留着（能换一个账号），不算没起成。
-    /// 那台机器不起（模板改过了、会话太多……）、经服务器没成：cca 说的原因写在弹层里，列表也再查一次（模板可能变了）。
+    /// 那台机器不起（模板改过了、会话太多……）、经服务器没成：cca 说的原因写在弹层里，列表也再查一次（模板可能变了），要挑项目的再问一遍有哪些（挑的可能不在了）。
     /// 正在起的时候关掉了弹层：照样起完、接入；没起成就弹一条提示说原因（弹层没了）
     func startRemoteLaunch(_ d: RemoteLaunchDraft) {
         guard phase == .ready, remoteLaunchMachinesAvailable, let client, let t = d.chosen, d.canStart else { return }
@@ -4192,7 +4226,7 @@ final class AppModel {
         d.starting = true
         let size = remoteLaunchSize
         let command = CcaCommand.remoteStart(peer: d.launcher.peer, template: t.id, digest: t.digest, cols: size.cols, rows: size.rows,
-                                             line: d.sentLine, account: d.sentAccount, review: d.sentReview)
+                                             line: d.sentLine, account: d.sentAccount, dir: d.sentDir, review: d.sentReview)
         let prompter = hooks.prompter
         track { [weak self] in
             let (doc, r) = await client.document(command, as: RemoteLaunchStartDoc.self, prompter: prompter)
@@ -4203,7 +4237,11 @@ final class AppModel {
                 if r.failure?.reason == .cancelled { return }
                 let why = nonEmpty(r.failure?.message) ?? "无法在「\(d.launcher.machine)」上新建会话"
                 d.error = why
-                if self.sheet != .remoteLaunch(d) { self.showToast(why, .warning) }
+                if self.sheet != .remoteLaunch(d) {
+                    self.showToast(why, .warning)
+                } else if d.picksProject, r.failure?.exitCode == 67 {
+                    self.loadRemoteProjects(d)
+                }
                 self.refreshRemote(manual: true)
                 return
             }

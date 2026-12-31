@@ -14,12 +14,15 @@ import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.HostToolReviewer
 import com.cca.remote.kit.LaunchAccount
 import com.cca.remote.kit.LaunchAsk
+import com.cca.remote.kit.LaunchProjects
 import com.cca.remote.kit.LaunchResult
 import com.cca.remote.kit.LaunchRiskPrompt
 import com.cca.remote.kit.LaunchTemplate
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.ManageResult
 import com.cca.remote.kit.Peer
+import com.cca.remote.kit.ProjectsResult
+import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.ReviewerKnob
 import com.cca.remote.kit.ReviewerKnobs
@@ -34,6 +37,7 @@ import com.cca.remote.model.AppTab
 import com.cca.remote.model.Backend
 import com.cca.remote.model.DemoAccounts
 import com.cca.remote.model.DemoBackend
+import com.cca.remote.model.DemoLaunch
 import com.cca.remote.model.LaunchTarget
 import com.cca.remote.model.PageRoute
 import com.cca.remote.model.Pages
@@ -88,6 +92,12 @@ import com.cca.remote.ui.managePending
 import com.cca.remote.ui.manageUnreached
 import com.cca.remote.ui.manageWhat
 import com.cca.remote.ui.moodLineText
+import com.cca.remote.ui.projectGroup
+import com.cca.remote.ui.projectRow
+import com.cca.remote.ui.projectsFailure
+import com.cca.remote.ui.projectsFooter
+import com.cca.remote.ui.projectsNote
+import com.cca.remote.ui.projectsUnreached
 import com.cca.remote.ui.relayAway
 import com.cca.remote.ui.relayChoice
 import com.cca.remote.ui.relayDelays
@@ -132,6 +142,7 @@ import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 新建会话（远程启动）、远程管理：那一页的几句话、菜单里放不放哪几项、开场白和新会话的大小怎么算，AppModel 里请电脑做、先问、做完说的
@@ -142,7 +153,8 @@ class LaunchManageTest {
 
     /**
      * 演示的数据，当成真的：接入的是 FakeLink；refuse 不是 null 时启动器照它回（不起），回之前等 gate 开门（查「正在启动」的那一刻用）。
-     * asked：请起的那几次的列、行、开场白；reviews：打没打开并行评审；resumed：请续接的那几次是哪个会话、换成的账号
+     * asked：请起的那几次的列、行、开场白；dirs：选的项目；reviews：打没打开并行评审；resumed：请续接的那几次是哪个会话、换成的账号；
+     * listed：问能选哪些项目时照它回（null 是演示的那几个），looked：问了几次
      */
     private class Hosted(
         val links: Links = Links(),
@@ -152,21 +164,29 @@ class LaunchManageTest {
     ) : Backend by demo {
         override val isDemo = false
         val asked = ArrayList<Triple<Int, Int, String?>>()
+        val dirs = ArrayList<String?>()
         val grants = ArrayList<String?>()
         val reviews = ArrayList<Boolean>()
         val resumed = ArrayList<Pair<String, String?>>()
 
+        @Volatile
+        var listed: ProjectsResult? = null
+        val looked = AtomicInteger()
+
+        override fun projects(peer: Peer, launcher: HostLauncher): ProjectsResult {
+            looked.incrementAndGet()
+            return listed ?: demo.projects(peer, launcher)
+        }
+
         override fun link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Boolean, fresh: Boolean): TerminalLink =
             links.link(peer, session, cols, rows, readOnly, fresh)
-
-        override fun launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int, line: String?): LaunchResult =
-            launch(peer, launcher, template, account, cols, rows, line, false, null)
 
         override fun launch(
             peer: Peer,
             launcher: HostLauncher,
             template: LaunchTemplate,
             account: LaunchAccount?,
+            dir: String?,
             cols: Int,
             rows: Int,
             line: String?,
@@ -175,6 +195,7 @@ class LaunchManageTest {
         ): LaunchResult {
             synchronized(asked) {
                 asked += Triple(cols, rows, line)
+                dirs += dir
                 grants += grant
                 reviews += review
             }
@@ -182,7 +203,7 @@ class LaunchManageTest {
                 gate.await(10, TimeUnit.SECONDS)
                 return refuse
             }
-            return demo.launch(peer, launcher, template, account, cols, rows, line, review, grant)
+            return demo.launch(peer, launcher, template, account, dir, cols, rows, line, review, grant)
         }
 
         override fun resume(
@@ -288,6 +309,11 @@ class LaunchManageTest {
         val plain = "在「" + m + "」上启动新会话，启动后会打开它的终端"
         assertEquals(plain, LaunchSheet.barNote(m, false, null, null, true, true))
         assertEquals("没有能挑的账号", plain, LaunchSheet.barNote(m, false, null, emptyList(), true, true))
+        assertEquals("先选项目，再选账号", "选择在哪个项目里启动", LaunchSheet.barNote(m, false, null, listOf(a), true, true, project = true))
+        assertTrue("正在启动的照旧说", LaunchSheet.barNote(m, true, a, listOf(a), true, true, project = true).startsWith("正在"))
+        assertEquals("选择电脑上的一个模板、一个项目和一个账号：其他设置按模板（在电脑上修改），启动后会打开它的终端。", LaunchSheet.about(projects = true, accounts = true))
+        assertTrue(LaunchSheet.about(projects = false, accounts = true).startsWith("选择电脑上的一个模板和一个账号：文件夹、参数都按模板设置"))
+        assertTrue(LaunchSheet.about(projects = false, accounts = false).startsWith("选择电脑上的一个模板：账号、文件夹、参数都按模板设置"))
         assertEquals("会话启动后作为第一句话发给 Claude Code。最多 500 个字，换行会替换为空格", LaunchSheet.lineNote("", "claude"))
         assertEquals("会话启动后作为第一句话发给 Codex。最多 500 个字，换行会替换为空格", LaunchSheet.lineNote("好".repeat(500), "codex"))
         assertEquals("两头的空白不算", "太长了：501 个字（最多 500 个）", LaunchSheet.lineNote(" " + "好".repeat(501) + "\n", "codex"))
@@ -314,7 +340,7 @@ class LaunchManageTest {
         assertEquals("工作", LaunchSheet.statusOf(LaunchAccount("cd".repeat(8), "claude", "x", work.aid), st.accounts)?.name)
         assertNull(LaunchSheet.statusOf(LaunchAccount("cd".repeat(8), "claude", "x"), st.accounts))
         // 账号页里的「新建会话」：只列用得了这个账号的模板
-        assertEquals(listOf("修 api 的 bug", "看看网站"), state.launchTemplates(p, work).map { it.name })
+        assertEquals(listOf("修 bug", "先写方案"), state.launchTemplates(p, work).map { it.name })
         assertEquals(listOf("整理笔记"), state.launchTemplates(p, st.accounts.first { it.name == "个人" }).map { it.name })
     }
 
@@ -612,11 +638,12 @@ class LaunchManageTest {
             model.grid.guess = 60 to 20
             val why = runBlocking(main) {
                 model.openLaunch(LaunchTarget(p))
-                model.launch(t, p, who, "先看看")
+                model.launch(t, p, who, null, "先看看")
             }
             assertNull(why)
             assertEquals(listOf(Triple(60, 20, "先看看" as String?)), b.asked)
             assertEquals("没打开的不带并行评审", listOf(false), b.reviews)
+            assertEquals("模板写了文件夹的不带", listOf(null as String?), b.dirs)
             val term = model.state.value.terminal ?: throw AssertionError("没打开新会话的终端")
             assertNull("起来了关掉那一页", model.state.value.launchFor)
             assertEquals("个人", term.session.info.name)
@@ -641,7 +668,7 @@ class LaunchManageTest {
             assertEquals("claude", info().reviewerFor(t))
             assertEquals("每做完一轮，请电脑上选好的 Claude 账号看一遍，做很久的一轮中途也看：对话会发给它，用这个账号的额度。只对这次启动的会话生效。", Texts.reviewLaunchNote("claude"))
             assertTrue(Texts.reviewLaunchNote("codex", lead = true).startsWith("领队每做完一轮，请电脑上选好的 ChatGPT 账号"))
-            assertNull(runBlocking(main) { model.launch(t, p, info().accountsFor(t)?.single(), null, review = true) })
+            assertNull(runBlocking(main) { model.launch(t, p, info().accountsFor(t)?.single(), null, null, review = true) })
             assertEquals(listOf(true), b.reviews)
             runBlocking(main) { model.fetch() }
             val made = model.state.value.listing(p)?.sessions?.first { it.sid == model.state.value.terminal?.session?.sid }
@@ -656,7 +683,7 @@ class LaunchManageTest {
             val p = model.state.value.peers.first()
             val info = model.state.value.launcher(p)?.info ?: throw AssertionError("没有启动器")
             val t = info.templates.first { it.name == "整理笔记" }
-            val why = runBlocking(main) { model.launch(t, p, info.accountsFor(t)?.single(), null, review = true) }
+            val why = runBlocking(main) { model.launch(t, p, info.accountsFor(t)?.single(), null, null, review = true) }
             assertEquals("no_reviewer", why?.first)
             assertTrue(why?.second.toString(), why?.second?.contains("不打开「并行评审」再启动") == true)
         }
@@ -669,9 +696,9 @@ class LaunchManageTest {
         withModel(b) { model, _ ->
             val s = model.state.value
             val p = s.peers.first()
-            val t = s.launcher(p)?.info?.templates?.first { it.name == "看看网站" } ?: throw AssertionError("没有模板")
+            val t = s.launcher(p)?.info?.templates?.first { it.name == "整理笔记" } ?: throw AssertionError("没有模板")
             model.openLaunch(LaunchTarget(p))
-            model.startLaunch(t, p, null, null)
+            model.startLaunch(t, p, null, null, null)
             assertTrue(p.pid in model.state.value.launching)
             b.gate.countDown()
             val why = waitFor("那一页上说没起成") { model.state.value.launchFailure[p.pid] }
@@ -681,11 +708,121 @@ class LaunchManageTest {
             model.clearLaunchFailure(p)
             assertNull(model.state.value.launchFailure[p.pid])
             model.openLaunch(null)
-            model.startLaunch(t, p, null, null)
+            model.startLaunch(t, p, null, null, null)
             val toast = waitFor("弹出来说") { model.state.value.toast }
             assertEquals("没能在「" + p.name + "」上新建会话：" + Texts.launchFailure("no_dir", ""), toast.text)
             assertEquals(Toast.Style.Warning, toast.style)
+            assertEquals("文件夹是模板写的：没有项目可问", 0, b.looked.get())
         }
+    }
+
+    /** 模板没写文件夹：先问那台电脑能选哪些项目，选的那个带去启动，新会话就在那里 */
+    @Test
+    fun launchInAChosenProject() {
+        val b = Hosted()
+        withModel(b) { model, main ->
+            val s = model.state.value
+            val p = s.peers.first()
+            val info = s.launcher(p)?.info ?: throw AssertionError("没有启动器")
+            assertEquals(listOf("修 bug" to true, "整理笔记" to false, "先写方案" to true), info.templates.map { it.name to it.pick })
+            assertNull("还没问过", s.projects[p.pid])
+            model.loadProjects(p)
+            val all = waitFor("问到了能选的项目") { model.state.value.projects[p.pid] }
+            assertEquals(DemoLaunch.projects, all)
+            assertTrue(model.state.value.let { it.projectsAsking.isEmpty() && it.projectsFailure.isEmpty() })
+            val t = info.templates.first { it.name == "先写方案" }
+            val who = info.accountsFor(t)!!.first { it.name == "API" }
+            assertNull(runBlocking(main) { model.launch(t, p, who, "~/Projects/blog", null) })
+            assertEquals(listOf("~/Projects/blog" as String?), b.dirs)
+            assertEquals("API" to "~/Projects/blog", model.state.value.terminal?.session?.info?.let { it.name to it.cwd })
+            runBlocking(main) { model.fetch() }
+            val sid = model.state.value.terminal?.session?.sid
+            assertEquals("~/Projects/blog", model.state.value.listing(p)?.sessions?.first { it.sid == sid }?.info?.cwd)
+        }
+    }
+
+    /** 没问到能选的项目：说原因，上次问到的留着；授权目录没了的顺手刷新列表。再问到了就不说了 */
+    @Test
+    fun projectsThatCannotBeRead() {
+        val b = Hosted()
+        withModel(b) { model, main ->
+            val p = model.state.value.peers.first()
+            fun why() = model.state.value.projectsFailure[p.pid]
+            b.listed = ProjectsResult.Failed(RemoteFailure("timeout"))
+            runBlocking(main) { model.fetchProjects(p) }
+            assertEquals("电脑没有响应，请稍后再试", why())
+            assertNull(model.state.value.projects[p.pid])
+            b.listed = null
+            runBlocking(main) { model.fetchProjects(p) }
+            assertNull(why())
+            assertEquals(14, model.state.value.projects[p.pid]?.dirs?.size)
+            val before = model.state.value.fetchedAt ?: throw AssertionError("没查过列表")
+            b.listed = ProjectsResult.Refused("no_roots", "电脑写的一句")
+            runBlocking(main) { model.fetchProjects(p) }
+            assertEquals("认得的原因码说 App 自己的那句话，不照电脑写的", Texts.launchFailure("no_roots", ""), why())
+            assertEquals("上次问到的留着", DemoLaunch.projects, model.state.value.projects[p.pid])
+            waitFor("授权目录没了：列表过时了，刷新一次") { model.state.value.fetchedAt?.takeIf { it > before } }
+            assertEquals(3, b.looked.get())
+            // 没有启动器的电脑不去问
+            runBlocking(main) { model.fetchProjects(p.copy(pid = "0".repeat(32))) }
+            assertEquals(3, b.looked.get())
+        }
+    }
+
+    /** 选的项目用不了了（文件夹没了，不在授权目录里了）：说选的那个不行，不说模板，再问一遍能选哪些 */
+    @Test
+    fun aProjectThatIsGone() {
+        for (code in listOf("bad_dir", "no_dir")) {
+            val b = Hosted(refuse = LaunchResult.Refused(code, ""))
+            withModel(b) { model, _ ->
+                val s = model.state.value
+                val p = s.peers.first()
+                val info = s.launcher(p)?.info ?: throw AssertionError("没有启动器")
+                val t = info.templates.first { it.pick }
+                val left = LaunchProjects(listOf("~/srv"), listOf("~/srv", "~/srv/api"))
+                b.listed = ProjectsResult.Listed(left)
+                model.openLaunch(LaunchTarget(p))
+                model.startLaunch(t, p, info.accountsFor(t)!!.first(), "~/Projects/blog", null)
+                val why = waitFor("那一页上说没起成") { model.state.value.launchFailure[p.pid] }
+                assertEquals(Texts.launchFailure(code, "", picked = true, project = true), why)
+                assertTrue(why, why.startsWith("选择的项目"))
+                assertEquals(left, waitFor("再问一遍能选哪些") { model.state.value.projects[p.pid] })
+                assertEquals("那句话还在", why, model.state.value.launchFailure[p.pid])
+            }
+        }
+    }
+
+    /** 能选的项目怎么写：分的组、每一行，没列全的那一句（和 Mac App、iPhone 一样的说法） */
+    @Test
+    fun projectTexts() {
+        val all = DemoLaunch.projects
+        assertEquals(
+            listOf("最近用过" to 4, "~/Projects" to 6, "~/srv" to 4),
+            all.groups().map { Texts.projectGroup(it) to it.dirs.size },
+        )
+        assertEquals("其他", Texts.projectGroup(LaunchProjects.Group("", listOf("/x"))))
+        assertEquals("site" to "~/Projects", Texts.projectRow("~/Projects/site", null))
+        assertEquals("notes" to "~", Texts.projectRow("~/notes", null))
+        assertEquals("srv" to "/", Texts.projectRow("/srv", null))
+        assertEquals("~" to null, Texts.projectRow("~", null))
+        assertEquals("Projects" to "授权目录本身", Texts.projectRow("~/Projects", "~/Projects"))
+        assertEquals("work/api" to null, Texts.projectRow("~/Projects/work/api", "~/Projects"))
+        assertNull(Texts.projectsNote(all))
+        assertEquals("另外 12 个没有列出来（太多了）", Texts.projectsNote(all.copy(more = 12)))
+        assertEquals(
+            "另外 12 个没有列出来（太多了）；有的授权目录没有读到，只能选它本身：电脑可能正在询问是否允许读取",
+            Texts.projectsNote(all.copy(more = 12, partial = true)),
+        )
+        val where = "授权目录在电脑上添加：打开 cca App 的「远程会话」，在「远程启动」中点「添加…」（或在终端运行 cca remote dirs add 文件夹）。"
+        assertEquals(where, Texts.projectsFooter(null))
+        assertEquals(where, Texts.projectsFooter(all))
+        assertEquals("另外 1 个没有列出来（太多了）\n" + where, Texts.projectsFooter(all.copy(more = 1)))
+        assertEquals(Texts.launchFailure("denied", ""), Texts.projectsFailure("denied", ""))
+        assertEquals("读取太频繁，请过几秒再试", Texts.projectsFailure("rate", ""))
+        assertTrue(Texts.projectsFailure("no_roots", "").contains("cca remote dirs add 文件夹"))
+        assertTrue(Texts.projectsUnreached("nohost").startsWith("电脑暂时收不到请求"))
+        assertEquals("启动时要选择一个项目。列表已刷新，请选择项目后再启动", Texts.launchFailure("need_dir", ""))
+        assertEquals("模板写的文件夹没了", "模板的文件夹已不存在，请在电脑上修改这个模板", Texts.launchFailure("no_dir", "", picked = true))
     }
 
     /**
@@ -730,7 +867,7 @@ class LaunchManageTest {
             // 评审自己的对话续接不了；旧一些的 cca 没有这一样，也不说怎么打开
             val rows = Pages.costSessions(s.hostStatuses()).groups.flatMap { it.items }
             assertTrue(rows.filter { it.session.reviewOf != null || it.peer.pid == air.pid }.all { it.session.resume == null && !SessionResume.ask(s, it) })
-            // 新版的 cca 还没让这台手机续接：能操作的说怎么打开，只看的不说
+            // 4.2.6、4.2.7 的 cca 没让这台手机续接（那两版要另外打开）：能操作的说怎么办，只看的不说
             fun asks(allow: String): Set<Boolean> {
                 val st = s.status(studio) ?: throw AssertionError("没放上来账号")
                 val l = s.listings.getValue(studio.pid)
@@ -738,7 +875,7 @@ class LaunchManageTest {
                 return rows.filter { it.peer.pid == studio.pid && it.session.reviewOf == null }.map { SessionResume.ask(off, it) }.toSet()
             }
             assertEquals(setOf(true) to setOf(false), asks("control") to asks("view"))
-            assertEquals("设置里那台电脑那一行", listOf(true, false), listOf(studio, air).map { Texts.peerHost(s.status(it)).orEmpty().endsWith(" · 可以续接会话") })
+            assertEquals("能操作的就能续接：设置里不另外写", "cca 3.8.1 · 可以操作 · 可以远程管理", Texts.peerHost(s.status(studio)))
         }
     }
 
@@ -836,7 +973,7 @@ class LaunchManageTest {
     fun resumeTexts() {
         assertEquals("用 工作 续接", Texts.resumeWith("工作"))
         assertEquals("由电脑上选好的 ChatGPT 账号评审", Texts.resumeReviewNote("codex"))
-        assertTrue(Texts.resumeFailure("denied", "", false).contains("cca remote allow 手机名称 resume on"))
+        assertTrue(Texts.resumeFailure("denied", "", false).contains("cca remote allow 手机名称 control"))
         assertEquals("这个会话原来的文件夹已不存在", Texts.resumeFailure("no_dir", " ", false))
         assertEquals("这个会话原来的文件夹不在了：~/srv", Texts.resumeFailure("no_dir", "这个会话原来的文件夹不在了：~/srv", false))
         for (code in listOf("no_account", "other_hub", "account_busy")) {
@@ -1576,7 +1713,7 @@ class LaunchManageTest {
             val t = info.templates.first { it.name == "整理笔记" }
             val who = info.accountsFor(t)?.single()
             model.openLaunch(LaunchTarget(p))
-            model.startLaunch(t, p, who, "测试风控放行", review = true)
+            model.startLaunch(t, p, who, null, "测试风控放行", review = true)
             val ask = waitFor("弹出风控确认框") { model.state.value.launchRiskAsk }
             assertEquals("risk_repo_handoff:codex", ask.prompt.scope)
             assertEquals(2, ask.prompt.choices.size)
@@ -1772,9 +1909,9 @@ class LaunchManageTest {
 
             // 封号后远程启动不了这个账号（risk_blocked）
             val info = model.state.value.launcher(p)!!.info
-            val t = info.templates.first { it.name == "看看网站" }
+            val t = info.templates.first { it.name == "先写方案" }
             val pick = info.accountsFor(t)!!.first { it.name == "备用" }
-            val refused = runBlocking(main) { model.launch(t, p, pick, null) }
+            val refused = runBlocking(main) { model.launch(t, p, pick, "~/srv/api", null) }
             assertEquals("risk_blocked", refused?.first)
 
             model.manage(ManageOp.RiskUnbanAccount(spareId), p)

@@ -1,5 +1,5 @@
-// 远程启动（docs/dev/ios.md「新建会话（远程启动）」）：允许远程启动的手机挑那台电脑上写好的一个模板（工具、文件夹、参数）和那台电脑上
-// 这个工具的一个账号（3.7.10 起模板不带账号：说明里的 accounts），那台电脑起一个新的会话，手机接着接入它。那台电脑上常驻的启动器（cli/src/cmd/remote/launch.rs）在服务器上登记成一个“会话”，
+// 远程启动（docs/dev/ios.md「新建会话（远程启动）」）：允许远程启动的手机挑那台电脑上写好的一个模板（工具、参数）、在哪个项目里起（模板没写文件夹的：
+// Projects.swift）和那台电脑上这个工具的一个账号（3.7.10 起模板不带账号：说明里的 accounts），那台电脑起一个新的会话，手机接着接入它。那台电脑上常驻的启动器（cli/src/cmd/remote/launch.rs）在服务器上登记成一个“会话”，
 // 它的说明（有哪些模板）用另一把密钥封给这台手机（launchOpen：旧的 App 拿会话说明的密钥解不开，当它不存在）。点了模板：进启动器
 // （和接入会话一样的票据、开场白、握手），头一帧说要起哪个（LAUNCH，不发 HELLO），等它回话（LAUNCHED）。格式见 server/README.md
 // 「启动器」，和辅助程序的 launch.rs、template.rs、crypto.rs 的 launch_seal，tests/kit/spec.rs 的 launch_seal 是同一套
@@ -20,8 +20,10 @@ public struct LaunchTemplate: Sendable, Equatable, Hashable, Identifiable {
     public let account: String
     /// 账号摘要（和账号的状态、会话的说明里的一样；那台电脑不在 Team 里时、3.7.10 起能挑的不止一个时是空的）
     public let aid: String
-    /// 文件夹（~/… 的样子）
+    /// 文件夹（~/… 的样子）；要选项目的（pick）是那台电脑写的一句话（「启动时选项目」）
     public let dir: String
+    /// 模板没写文件夹，起的时候要选一个项目（说明里的 p，4.2.8 起）：先 RemoteClient.projects 问那台电脑能选哪些，选的带回去（LAUNCH 的 d）
+    public let pick: Bool
     /// 参数（照 shell 的写法引起来、空格隔开；太长的截断了，最后是 …）
     public let args: String
     /// 能不能带开场白（会话起来以后当作头一句话）
@@ -34,7 +36,7 @@ public struct LaunchTemplate: Sendable, Equatable, Hashable, Identifiable {
     public let swarm: LaunchSwarm?
 
     public init(id: String, digest: String, name: String, tool: String, account: String, aid: String = "", dir: String, args: String,
-                line: Bool, model: String = "", effort: String = "", fast: Bool? = nil, swarm: LaunchSwarm? = nil) {
+                line: Bool, model: String = "", effort: String = "", fast: Bool? = nil, swarm: LaunchSwarm? = nil, pick: Bool = false) {
         self.id = id
         self.digest = digest
         self.name = name
@@ -42,6 +44,7 @@ public struct LaunchTemplate: Sendable, Equatable, Hashable, Identifiable {
         self.account = account
         self.aid = aid
         self.dir = dir
+        self.pick = pick
         self.args = args
         self.line = line
         self.model = model
@@ -127,7 +130,8 @@ public struct LauncherInfo: Sendable, Equatable {
     public let canLaunch: Bool
     /// 这台手机能管理那台电脑（说明里的 `m`，3.8.0 起；Manage.swift）
     public let canManage: Bool
-    /// 这台手机能续接那台电脑上以前的会话（说明里的 `rs`；旧版的 cca 没有这一项）：LaunchAsk 的 session，和远程启动分开允许
+    /// 这台手机能续接那台电脑上以前的会话（说明里的 `rs`；旧版的 cca 没有这一项）：LaunchAsk 的 session。能操作那台电脑的手机都能，不用另外允许
+    /// （4.2.6、4.2.7 的 cca 要另外打开）
     public let canResume: Bool
 
     public init(machine: String, templates: [LaunchTemplate], more: Int = 0, accounts: [LaunchAccount]? = nil,
@@ -179,7 +183,7 @@ func launchKeys(_ p: Bytes) -> SealKeys {
 
 /// 解开启动器的说明：认证带着配对编号、启动器的编号（别的配对的、别的密钥封的、会话的说明都解不开）；不是 v1 的是 nil。
 /// 模板：编号、摘要、工具不是那个样子的不要，编号和前面留下的重复的不要（留头一个）；字照会话的说明那样清理、限长度。另外设的
-/// 模型、思考强度、快速模式（mo、ef、fa，3.9.5 起）：不是字的、不是真假的当没设。
+/// 模型、思考强度、快速模式（mo、ef、fa，3.9.5 起）：不是字的、不是真假的当没设。要选项目的（p）只认 true。
 /// 能挑的账号（accounts）同样：编号、工具不是那个样子的、编号重复的不要；没有这一项（旧版的 cca）是 nil，不是列表的当作空的
 /// （和辅助程序 far.rs 的 launcher_of 一样）。能打开并行评审的工具（rv）：不认识的工具、自己评自己的不要；没有这一项是 nil，不是对象的当作空的。
 /// `launch` 是 false 的不能起会话（只让远程管理、续接会话），`m` 是 true 的能管理那台电脑，`rs` 是 true 的能续接那台电脑上以前的会话
@@ -196,7 +200,7 @@ func launchOpen(_ keys: SealKeys, pid: String, sid: String, _ blob: Any?) -> Lau
         rows.append(LaunchTemplate(id: id, digest: h, name: clean(t["n"], 40), tool: k, account: clean(t["a"], 64), aid: aid,
                                    dir: clean(t["d"], 200), args: clean(t["x"], 300), line: jsonBool(t["l"]) == true,
                                    model: clean(t["mo"], 64), effort: clean(t["ef"], 16), fast: jsonBool(t["fa"]),
-                                   swarm: LaunchSwarm(json: t["sw"])))
+                                   swarm: LaunchSwarm(json: t["sw"]), pick: jsonBool(t["p"]) == true))
     }
     var accounts: [LaunchAccount]?
     if let raw = j["accounts"] {
@@ -221,15 +225,17 @@ func launchOpen(_ keys: SealKeys, pid: String, sid: String, _ blob: Any?) -> Lau
                         canResume: jsonBool(j["rs"]) == true)
 }
 
-/// 要起哪个（LAUNCH 帧的内容）：`{"v":1,"t":编号,"h":摘要,"c":列,"r":行,"l":开场白,"a":账号,"rv":true}`，紧凑的 JSON、非 ASCII 原样、键照这个
-/// 先后，没有开场白时不带 l，不说用哪个账号（那台电脑上的 cca 是旧版）时不带 a，不打开并行评审时不带 rv。续接以前的会话时没有 t、h、l，换成
-/// `"s":会话的编号`，不带 a 是用它原来的账号。和辅助程序 launch.rs 的 `Ask::parse` 是一对：它不认的这里就不发
+/// 要起哪个（LAUNCH 帧的内容）：`{"v":1,"t":编号,"h":摘要,"c":列,"r":行,"l":开场白,"a":账号,"d":文件夹,"rv":true}`，紧凑的 JSON、非 ASCII 原样、键照这个
+/// 先后，没有开场白时不带 l，不说用哪个账号（那台电脑上的 cca 是旧版）时不带 a，模板写了文件夹的不带 d，不打开并行评审时不带 rv。续接以前的会话时
+/// 没有 t、h、l、d，换成 `"s":会话的编号`，不带 a 是用它原来的账号。和辅助程序 launch.rs 的 `Ask::parse` 是一对：它不认的这里就不发
 public enum LaunchAsk {
     /// 新会话的大小（列、行）的范围
     public static let cols = 20...500
     public static let rows = 5...300
     /// 开场白最多几个字（按 Unicode 码位数，和辅助程序的 chars().count() 一样）
     public static let lineMax = 500
+    /// 选的文件夹的路径最多多少个字节（辅助程序 dirs.rs 的 PATH_MAX）
+    public static let dirMax = 1024
     /// LAUNCH 的内容最长多少个字节
     static let payloadMax = 4096
 
@@ -238,6 +244,14 @@ public enum LaunchAsk {
         let u = s.unicodeScalars
         return u.count <= lineMax && !u.allSatisfy { $0.properties.isWhitespace } && !u.contains { $0.properties.generalCategory == .control }
     }
+
+    /// 选的文件夹能不能发：有字，不太长，没有控制字符这些看不见的（那台电脑列出来的都是这样的）
+    public static func dirOK(_ s: String) -> Bool {
+        !s.isEmpty && s.utf8.count <= dirMax && clean(s, .max) == s
+    }
+
+    /// 问那台电脑能选哪些项目的那一帧（不是要起会话）
+    static let projects = Frame.make(Frame.launch, Bytes(utf8: "{\"v\":1,\"dirs\":true}"))
 
     /// 远程启动的风控一次性授权能不能发（和辅助程序 launch.rs 的 Ask::parse 一样）：`risk_conflict` 开头，1～160 个可见 ASCII 字节（0x21～0x7E）
     public static func grantOK(_ s: String) -> Bool {
@@ -250,23 +264,23 @@ public enum LaunchAsk {
         (min(max(c, cols.lowerBound), cols.upperBound), min(max(r, rows.lowerBound), rows.upperBound))
     }
 
-    /// LAUNCH 的内容。编号、摘要、账号（LaunchAccount.id）不是那个样子，大小不在范围里，开场白不能发（空的、空白、太长、有控制字符），
-    /// 或者风控授权不像样：nil
+    /// LAUNCH 的内容。dir：选的文件夹（LaunchProjects.dirs 里的一个；模板写了文件夹的不给）。编号、摘要、账号（LaunchAccount.id）不是那个样子，大小不在
+    /// 范围里，开场白不能发（空的、空白、太长、有控制字符），文件夹不能发，或者风控授权不像样：nil
     public static func payload(id: String, digest: String, cols c: Int, rows r: Int, line: String? = nil, account: String? = nil,
-                               review: Bool = false, grant: String? = nil) -> Bytes? {
+                               dir: String? = nil, review: Bool = false, grant: String? = nil) -> Bytes? {
         guard lowerHex(id, 8), lowerHex(digest, 16) else { return nil }
         let what = "\"t\":\"\(id)\",\"h\":\"\(digest)\""
-        return payload(what, cols: c, rows: r, line: line, account: account, review: review, grant: grant)
+        return payload(what, cols: c, rows: r, line: line, account: account, dir: dir, review: review, grant: grant)
     }
 
     /// 续接以前的一个会话：session 是它的编号（HostResume.id），account 是换成哪个账号（AccountStatus.id；nil：用它原来的）。不能发是 nil（同上）
     public static func payload(session: String, cols c: Int, rows r: Int, account: String? = nil, review: Bool = false,
                                grant: String? = nil) -> Bytes? {
         guard lowerHex(session, 16) else { return nil }
-        return payload("\"s\":\"\(session)\"", cols: c, rows: r, line: nil, account: account, review: review, grant: grant)
+        return payload("\"s\":\"\(session)\"", cols: c, rows: r, line: nil, account: account, dir: nil, review: review, grant: grant)
     }
 
-    private static func payload(_ what: String, cols c: Int, rows r: Int, line: String?, account: String?, review: Bool,
+    private static func payload(_ what: String, cols c: Int, rows r: Int, line: String?, account: String?, dir: String?, review: Bool,
                                 grant: String?) -> Bytes? {
         guard cols.contains(c), rows.contains(r) else { return nil }
         var s = "{\"v\":1,\(what),\"c\":\(c),\"r\":\(r)"
@@ -277,6 +291,10 @@ public enum LaunchAsk {
         if let account {
             guard lowerHex(account, 16) else { return nil }
             s += ",\"a\":\"\(account)\""
+        }
+        if let dir {
+            guard dirOK(dir) else { return nil }
+            s += ",\"d\":" + quoted(dir)
         }
         if review { s += ",\"rv\":true" }
         if let grant {
@@ -289,8 +307,8 @@ public enum LaunchAsk {
 
     /// 整个 LAUNCH 帧（类型、4 个字节的大端长度、内容）；不能发是 nil（同 payload）
     public static func frame(id: String, digest: String, cols c: Int, rows r: Int, line: String? = nil, account: String? = nil,
-                             review: Bool = false, grant: String? = nil) -> Bytes? {
-        payload(id: id, digest: digest, cols: c, rows: r, line: line, account: account, review: review, grant: grant)
+                             dir: String? = nil, review: Bool = false, grant: String? = nil) -> Bytes? {
+        payload(id: id, digest: digest, cols: c, rows: r, line: line, account: account, dir: dir, review: review, grant: grant)
             .map { Frame.make(Frame.launch, $0) }
     }
 
@@ -376,11 +394,11 @@ public enum LaunchResult: Equatable, Sendable {
     case launched(sid: String)
     /// 命中启动前高危风控冲突（非烧毁出口硬阻断）：需要先在手机上确认选项，再带上对应的 grant 重发一次 LAUNCH
     case riskConfirm(LaunchRiskPrompt)
-    /// 启动器说不起：原因码（denied、changed、need_account、risk_blocked……，续接会话的另有 no_record、running，App 的 Texts.launchFailure 照它说）、
+    /// 启动器说不起：原因码（denied、changed、need_account、bad_dir、risk_blocked……，续接会话的另有 no_record、running，App 的 Texts.launchFailure 照它说）、
     /// 那台电脑写的原因（清理过，可能是空的）
     case refused(code: String, text: String)
     /// 没等到启动器回话。原因是服务器、这一头的（RemoteFailure 的那些：unreachable、no_session……）、连接关掉的那几个词（Link：
-    /// nohost、lost、refused……），另有 timeout（20 秒没回话）、cancelled（调用方不等了）、bad_ask（大小、开场白不能发）
+    /// nohost、lost、refused……），另有 timeout（20 秒没回话）、cancelled（调用方不等了）、bad_ask（大小、开场白、选的文件夹不能发）
     case failed(RemoteFailure)
 
     /// LAUNCHED 帧的内容：`{"v":1,"ok":true,"sid":新会话的编号}` 或者 `{"v":1,"ok":false,"code":原因码,"text":原因}`（`code` 是 `risk_confirm` 时另有 `risk`）；样子不对是 nil
@@ -405,7 +423,7 @@ func codeWord(_ s: String) -> Bool {
     (1...32).contains(s.utf8.count) && s.utf8.allSatisfy { (0x61...0x7A).contains($0) || $0 == 0x5F }
 }
 
-/// 进启动器的连接上等的回话（LaunchResult、ManageResult）：没等到时是哪一种
+/// 进启动器的连接上等的回话（LaunchResult、ProjectsResult、ManageResult）：没等到时是哪一种
 protocol LauncherReply: Sendable {
     static func failed(_ f: RemoteFailure) -> Self
 }
@@ -446,7 +464,7 @@ func awaitLaunch(timeout: Double = LaunchWait.timeout, _ open: @escaping (Link.E
 }
 
 enum LaunchWait {
-    /// 起会话：从要票据算起，最多等这么久（秒）
+    /// 起会话、问能选哪些项目：从要票据算起，最多等这么久（秒）。那台电脑读一遍授权目录最多 8 秒（dirs.rs 的 LIST_WAIT）
     static let timeout = 20.0
 }
 

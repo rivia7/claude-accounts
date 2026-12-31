@@ -17,6 +17,7 @@
 //!   （同一份检出里别的会话也在用 ios/test.sh 的那一台时）
 //! - a_shared_session_in_the_simulator：同样在模拟器里（CCA_IOS_SIM=1）：没配对过电脑的 App 打开别人共享会话的链接，接进去只能看，
 //!   那头停止共享就断开
+//! - a_launch_in_the_simulator：同样在模拟器里（CCA_IOS_SIM=1）：App 照没写文件夹的模板起一个会话，先从授权目录里选项目，新会话开在那里
 //! - login_script：和 App 无关，cca 经 swipt 操控 iPhone 登录账号的脚本（cli/src/cmd/login/ 的 ios_script.js、ios_flow.js、
 //!   ios_step.js）在 Node 里对着假手机跑（tests/ios_script.mjs）：从登录页走到拿回授权码，中间去「邮件」取验证码；App 开得慢、没打开，
 //!   屏幕一时读不到，照样登录得了；脚本没走完、换成模型一步一步来的也走得完，不许它做的都没做。只要 Node，没有时跳过
@@ -32,7 +33,7 @@ use kit::fsx::{self, wait_for};
 use kit::harness::{self, Ctx, Module, Need};
 use kit::json::{self, Value};
 use kit::phone::{self, remote, show, text, Phone};
-use kit::proc::{Cmd, Stdio};
+use kit::proc::{Child, Cmd, Stdio};
 use kit::relay::{self, has, secs, Base};
 use kit::{case, crypto, list};
 use std::ffi::OsString;
@@ -70,6 +71,7 @@ pub const MODULE: Module = Module {
         case!(in_the_simulator).needs(&[Need::MacOs]).timeout(600),
         case!(back_from_the_background).needs(&[Need::MacOs]).timeout(600),
         case!(a_shared_session_in_the_simulator).needs(&[Need::MacOs]).timeout(600),
+        case!(a_launch_in_the_simulator).needs(&[Need::MacOs]).timeout(600),
         case!(login_script).needs(&[Need::Bin("node")]),
     ],
 };
@@ -627,6 +629,17 @@ fn simulator(t: &mut Ctx) -> Option<String> {
     Some(udid)
 }
 
+/// 模拟器里的几个用例用哪台（[`simulator`]）：没带 CCA_IOS_SIM=1、没有能用的就跳过
+fn needs_sim(t: &mut Ctx) -> String {
+    if std::env::var("CCA_IOS_SIM").ok().as_deref() != Some("1") {
+        t.skip("模拟器里的端到端要先跑 bash ios/test.sh（建好模拟器、编好 App），再带 CCA_IOS_SIM=1");
+    }
+    match simulator(t) {
+        Some(udid) => udid,
+        None => t.skip("没有能用的模拟器：先跑 bash ios/test.sh（CCA_IOS_SIM_UDID 指的那台要开着）"),
+    }
+}
+
 /// xcrun simctl 的一条命令（不管成不成）
 fn simctl(args: &[&str]) -> bool {
     let mut cmd = Cmd::new("xcrun");
@@ -637,12 +650,7 @@ fn simctl(args: &[&str]) -> bool {
 /// 模拟器里真的 App（调试版，ios/test.sh 编、装的那一份）：扫 cca remote pair --web 给的链接配对（启动参数代替点界面，
 /// 见 ios/App/TestDriver.swift）、列出 box 上的会话、接入、敲键，box 上的会话收到；拖着翻页（滚轮、方向键）；截几张接着真会话的终端
 fn in_the_simulator(t: &mut Ctx) {
-    if std::env::var("CCA_IOS_SIM").ok().as_deref() != Some("1") {
-        t.skip("模拟器里的端到端要先跑 bash ios/test.sh（建好模拟器、编好 App），再带 CCA_IOS_SIM=1");
-    }
-    let Some(udid) = simulator(t) else {
-        t.skip("没有能用的模拟器：先跑 bash ios/test.sh（CCA_IOS_SIM_UDID 指的那台要开着）")
-    };
+    let udid = needs_sim(t);
     // 服务器接着假的推送网关（kit::apnsfake）：App 登记推送、会话里的通知也推一份
     let gw = Gateway::start(&t.tmp("cca-push-"), Knobs::default());
     let push = vec!["--push".to_string(), gw.url(), "--push-pin".to_string(), gw.pin.clone()];
@@ -895,12 +903,7 @@ fn sim_app() -> PathBuf {
 /// 每次回来以后敲的字 box 上的会话都收到了；1、2 回来一秒多截一张、接上了再截一张（ios/build/shots/e2e-back-离开几秒[-open].png）：
 /// 重新接上的那几秒终端上面不说断了，接上以后是重放的画面、没叠在原来的上面
 fn back_from_the_background(t: &mut Ctx) {
-    if std::env::var("CCA_IOS_SIM").ok().as_deref() != Some("1") {
-        t.skip("模拟器里的端到端要先跑 bash ios/test.sh（建好模拟器、编好 App），再带 CCA_IOS_SIM=1");
-    }
-    let Some(udid) = simulator(t) else {
-        t.skip("没有能用的模拟器：先跑 bash ios/test.sh（CCA_IOS_SIM_UDID 指的那台要开着）")
-    };
+    let udid = needs_sim(t);
     let fx = Base::with(t, true, |_| Vec::new());
     let a = fx.device("box");
     fx.machines(&[&a]);
@@ -1008,47 +1011,78 @@ const SETTINGS: &str = "com.apple.Preferences";
 /// 看得到画面，敲的字到不了会话；box 停止共享，App 马上断开（不是一直重新接）。截图：ios/build/shots/e2e-shared.png（看着的时候）、
 /// e2e-shared-over.png（停止共享以后）
 fn a_shared_session_in_the_simulator(t: &mut Ctx) {
-    if std::env::var("CCA_IOS_SIM").ok().as_deref() != Some("1") {
-        t.skip("模拟器里的端到端要先跑 bash ios/test.sh（建好模拟器、编好 App），再带 CCA_IOS_SIM=1");
-    }
-    let Some(udid) = simulator(t) else {
-        t.skip("没有能用的模拟器：先跑 bash ios/test.sh（CCA_IOS_SIM_UDID 指的那台要开着）")
-    };
+    let udid = needs_sim(t);
     let fx = Base::with(t, true, |_| Vec::new());
     let a = fx.device("box");
     fx.machines(&[&a]);
-    let app = sim_app();
-    simctl(&["terminate", &udid, BUNDLE]);
-    simctl(&["uninstall", &udid, BUNDLE]);
-    assert!(simctl(&["install", &udid, &text(&app)]), "装不上 {}", app.display());
-    let stop = udid.clone();
-    t.defer(move || {
-        simctl(&["terminate", &stop, BUNDLE]);
-    });
     let mut out = phone::SharedOut::new(&a);
-    let mut cmd = Cmd::new("xcrun");
-    cmd.args(["simctl", "launch", "--console-pty", "--terminate-running-process", &udid, BUNDLE]);
-    cmd.args(["-test-pair", &out.link, "-test-attach", "-test-note", "-test-watch", "-test-type", "say sneaky"]);
-    cmd.env_inherit().stdin(Stdio::Null).stdout(Stdio::Piped).stderr(Stdio::Null);
-    let mut child = cmd.spawn().unwrap_or_else(|e| panic!("{e}"));
-    let mut app_says = Says::new(app_lines(child.stdout.take().expect("管道")));
+    let args = ["-test-pair", &out.link, "-test-attach", "-test-note", "-test-watch", "-test-type", "say sneaky"];
+    let (mut child, mut app_says) = fresh_app(t, &udid, &args);
     app_says.wait("pair ok ", 90);
     assert_eq!(app_says.wait("session ", 90), format!("session {}", out.sid));
     app_says.wait("state open", 90);
     app_says.wait("typed", 30);
     out.watched_by("我的 iPhone");
-    let shots = harness::repo().join("ios").join("build").join("shots");
-    let _ = std::fs::create_dir_all(&shots);
-    let shot = |name: &str| {
-        std::thread::sleep(Duration::from_millis(1500));
-        simctl(&["io", &udid, "screenshot", &text(&shots.join(name))]);
-    };
-    shot("e2e-shared.png");
+    sim_shot(&udid, "e2e-shared.png");
     out.stop();
     assert_eq!(app_says.wait("state closed", 30), "state closed unshared");
-    shot("e2e-shared-over.png");
+    sim_shot(&udid, "e2e-shared-over.png");
     let _ = child.stop();
     out.end();
+}
+
+/// 没写文件夹的模板在真的 App 里起一个会话（docs/dev/launch.md「在哪个文件夹里启动」；box 那一头是 `phone::ProjectOut`）：配对，box 让它远程启动
+/// 以后问能选哪些项目、选一个、启动，接进去看得到画面；敲的字到了新会话，它就开在选的那个文件夹里；box 结束了它，App 也知道。
+/// 截图：ios/build/shots/e2e-launch.png（刚起的会话）
+fn a_launch_in_the_simulator(t: &mut Ctx) {
+    let udid = needs_sim(t);
+    let fx = Base::with(t, true, |_| Vec::new());
+    let a = fx.device("box");
+    fx.machines(&[&a]);
+    let mut out = phone::ProjectOut::new(&a);
+    let (mut p, link) = show(&a);
+    let (dir, say) = (phone::ProjectOut::DIR, phone::ProjectOut::SAY);
+    let args = ["-test-pair", &link, "-test-launch", &out.tid, "-test-dir", dir, "-test-type", say, "-test-note", "-test-watch"];
+    let (mut child, mut app_says) = fresh_app(t, &udid, &args);
+    let pid = app_says.wait("pair ok ", 90).trim_start_matches("pair ok ").to_string();
+    assert_eq!(p.wait(secs(60)), 0);
+    out.allow(&pid);
+    assert_eq!(app_says.wait("launch projects ", 90), "launch projects 3", "授权目录和它里面的两个");
+    let sid = app_says.wait("launch ok ", 60).trim_start_matches("launch ok ").to_string();
+    app_says.wait("state open", 60);
+    app_says.wait("typed", 30);
+    out.started(&sid);
+    sim_shot(&udid, "e2e-launch.png");
+    out.stop(&sid);
+    assert_eq!(app_says.wait("state closed", 30), "state closed ended");
+    let _ = child.stop();
+    out.end(&pid);
+}
+
+/// 重新装上 App（上一次的配对表、钥匙串都不留），带着这几个参数打开（ios/App/TestDriver.swift）：它说的那几行。这个用例完了停掉它
+fn fresh_app(t: &mut Ctx, udid: &str, args: &[&str]) -> (Child, Says) {
+    let app = sim_app();
+    simctl(&["terminate", udid, BUNDLE]);
+    simctl(&["uninstall", udid, BUNDLE]);
+    assert!(simctl(&["install", udid, &text(&app)]), "装不上 {}", app.display());
+    let stop = udid.to_string();
+    t.defer(move || {
+        simctl(&["terminate", &stop, BUNDLE]);
+    });
+    let mut cmd = Cmd::new("xcrun");
+    cmd.args(["simctl", "launch", "--console-pty", "--terminate-running-process", udid, BUNDLE]).args(args);
+    cmd.env_inherit().stdin(Stdio::Null).stdout(Stdio::Piped).stderr(Stdio::Null);
+    let mut child = cmd.spawn().unwrap_or_else(|e| panic!("{e}"));
+    let says = Says::new(app_lines(child.stdout.take().expect("管道")));
+    (child, says)
+}
+
+/// 等画面停稳，截一张放进 ios/build/shots/
+fn sim_shot(udid: &str, name: &str) {
+    let shots = harness::repo().join("ios").join("build").join("shots");
+    let _ = std::fs::create_dir_all(&shots);
+    std::thread::sleep(Duration::from_millis(1500));
+    simctl(&["io", udid, "screenshot", &text(&shots.join(name))]);
 }
 
 /// App 说的那几行（app_lines）：等某一句（先到的、还没问到的留着）；全都记在 seen 里

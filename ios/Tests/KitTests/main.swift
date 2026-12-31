@@ -940,8 +940,9 @@ if let ln = v["launch"] as? [String: Any] {
         check(t.id == x["i"] as? String && t.digest == x["h"] as? String && t.name == x["n"] as? String && t.tool == x["k"] as? String
               && t.account == x["a"] as? String && t.aid == (x["aid"] as? String ?? "") && t.dir == x["d"] as? String
               && t.args == x["x"] as? String && t.line == jsonBool(x["l"]), "模板：\(t)")
-        check(t.model == (x["mo"] as? String ?? "") && t.effort == (x["ef"] as? String ?? "") && t.fast == jsonBool(x["fa"]),
-              "模板另外设的模型、思考强度、快速模式（清理过；没设的是空的、nil）：\(t.model) \(t.effort) \(String(describing: t.fast))")
+        check(t.model == (x["mo"] as? String ?? "") && t.effort == (x["ef"] as? String ?? "") && t.fast == jsonBool(x["fa"])
+              && t.pick == jsonBool(x["p"]),
+              "模板另外设的模型、思考强度、快速模式（清理过；没设的是空的、nil），要不要选项目：\(t.model) \(t.effort) \(String(describing: t.fast)) \(t.pick)")
     }
     let swarmWant = wt.map { x -> LaunchSwarm? in
         guard let s = x["sw"] as? [String: Any] else { return nil }
@@ -979,11 +980,17 @@ if let ln = v["launch"] as? [String: Any] {
         out["launch_frame"] = LaunchAsk.frame(id: id, digest: h, cols: c, rows: r, line: a["l"] as? String, account: a["a"] as? String)?.hex ?? ""
         out["launch_frame_plain"] = LaunchAsk.frame(id: id, digest: h, cols: c, rows: r)?.hex ?? ""
         out["launch_frame_review"] = LaunchAsk.frame(id: id, digest: h, cols: c, rows: r, account: a["a"] as? String, review: true)?.hex ?? ""
+        out["launch_frame_dir"] = LaunchAsk.frame(id: id, digest: h, cols: c, rows: r, account: a["a"] as? String, dir: a["d"] as? String,
+                                                  review: true)?.hex ?? ""
+        out["projects_frame"] = LaunchAsk.projects.hex
         let old = a["s"] as? String ?? ""
         out["resume_frame"] = LaunchAsk.frame(session: old, cols: c, rows: r, account: a["a"] as? String, review: true)?.hex ?? ""
         out["resume_frame_plain"] = LaunchAsk.frame(session: old, cols: c, rows: r)?.hex ?? ""
         for bad in ln["bad_lines"] as? [String] ?? [] {
             check(LaunchAsk.frame(id: id, digest: h, cols: c, rows: r, line: bad) == nil, "开场白不能发：\(bad.debugDescription.prefix(40))")
+        }
+        for bad in ln["bad_dirs"] as? [String] ?? [] {
+            check(LaunchAsk.frame(id: id, digest: h, cols: c, rows: r, dir: bad) == nil, "选的文件夹不能发：\(bad.debugDescription.prefix(40))")
         }
     }
     for row in ln["launched"] as? [[String: Any]] ?? [] {
@@ -995,6 +1002,19 @@ if let ln = v["launch"] as? [String: Any] {
         }
         let got = LaunchResult.parse(payload)
         check(got == want, "LAUNCHED \(String(decoding: payload, as: UTF8.self).prefix(80))：\(String(describing: got))")
+    }
+    // 问能选哪些项目的回话（Projects.swift）
+    for row in ln["projects"] as? [[String: Any]] ?? [] {
+        let payload = hx(row["payload_hex"])
+        var want: ProjectsResult?
+        if let x = row["want"] as? [String: Any] {
+            want = jsonBool(x["ok"]) == true
+                ? .listed(LaunchProjects(roots: x["roots"] as? [String] ?? [], dirs: x["dirs"] as? [String] ?? [], recent: jsonInt(x["recent"]) ?? -1,
+                                         more: jsonInt(x["more"]) ?? -1, partial: jsonBool(x["part"]) == true))
+                : .refused(code: x["code"] as? String ?? "", text: x["text"] as? String ?? "")
+        }
+        let got = ProjectsResult.parse(payload)
+        check(got == want, "能选的项目 \(String(decoding: payload, as: UTF8.self).prefix(80))：\(String(describing: got))")
     }
 }
 // LAUNCH 帧（不靠输入的几条）：键的先后、转义、范围，和辅助程序 launch.rs 的 Ask::parse 认的一样
@@ -1018,6 +1038,22 @@ check(LaunchAsk.payload(id: "0123abcd", digest: "0123456789abcdef", cols: 80, ro
                         grant: "risk_conflict:claude:a1b2c3d4").map { String(decoding: $0, as: UTF8.self) }
         == #"{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"a":"89abcdef01234567","rv":true,"g":"risk_conflict:claude:a1b2c3d4"}"#,
       "LAUNCH 打开并行评审：rv 放在账号后面、风控授权前面")
+let projectsAsk = Bytes(utf8: #"{"v":1,"dirs":true}"#)
+check(LaunchAsk.payload(id: "0123abcd", digest: "0123456789abcdef", cols: 80, rows: 24, line: "好", account: "89abcdef01234567",
+                        dir: #"~/网站 "a\b""#, review: true).map { String(decoding: $0, as: UTF8.self) }
+        == #"{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"l":"好","a":"89abcdef01234567","d":"~/网站 \"a\\b\"","rv":true}"#
+      && LaunchAsk.projects == [Frame.launch] + u32be(projectsAsk.count) + projectsAsk,
+      "LAUNCH 选的项目：d 放在账号后面、rv 前面；问能选哪些的那一帧")
+let longDir = { (c: String, n: Int) -> String in "~/" + String(repeating: c, count: n) }
+check(["~", longDir("x", 1022), longDir("字", 340)].allSatisfy(LaunchAsk.dirOK)
+      && !["", longDir("x", 1023), longDir("字", 341), "~/a\nb"].contains(where: LaunchAsk.dirOK), "选的文件夹：1024 个字节以内、没有控制字符")
+let places = LaunchProjects(roots: ["~/Projects", "~", "~/Projects/big"],
+                            dirs: ["~/srv/api", "~/Projects/Site", "~/Projects", "~/Projects/blog", "~/Projects/big/x", "~/notes", "/data/x"], recent: 2)
+check(places.groups() == [.init(root: nil, dirs: ["~/srv/api", "~/Projects/Site"]), .init(root: "~/Projects", dirs: ["~/Projects", "~/Projects/blog"]),
+                          .init(root: "~", dirs: ["~/notes"]), .init(root: "~/Projects/big", dirs: ["~/Projects/big/x"]), .init(root: "", dirs: ["/data/x"])],
+      "能选的项目分组：最近用过的在前，再照授权目录的先后，在几个里面的算最里面那个的：\(places.groups())")
+check(places.groups(filter: " site ").map(\.dirs) == [["~/Projects/Site"]] && places.groups(filter: "PROJECTS").map(\.root) == [nil, "~/Projects", "~/Projects/big"]
+      && places.groups(filter: "没有").isEmpty, "按名字找项目：不分大小写，两头的空白不算")
 check(["89ABCDEF01234567", "89abcdef0123456", "89abcdef012345678", "", "zzzzzzzzzzzzzzzz"].allSatisfy {
     LaunchAsk.payload(id: "0123abcd", digest: "0123456789abcdef", cols: 80, rows: 24, account: $0) == nil
 }, "LAUNCH：账号的编号不是 16 个小写的十六进制字符不发")

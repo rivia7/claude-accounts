@@ -148,7 +148,8 @@ import kotlin.math.roundToLong
  *   换布局时开始挪了（进出全屏的过渡动画，ui/Motion.kt）→ glide，挪完了 → glide end（框没量成最后的大小：glide stuck …；box.sh 的 motion_check 对着它们数）
  * - 远程启动、远程管理（演示模式，照 iPhone 的 -screen）→ screen ready：--es screen launch：头一台有启动器的电脑的「新建会话」；reorder：头一台
  *   能管理的电脑上这个工具（--es tool）的账号的「调整顺序」；browser-pick：头一台能管理的电脑上头一个能指定的账号的「机型和系统」；browsers：它上面所有账号的浏览器那一页；risk、cemetery：「账号风控」页的两样
- *   （cemetery 可以再给 --es axis source 按来源分、--es group max 只看一组、--es scroll compare|tombs|end 滚到哪一节）；manage-ask：重置额度前电脑上的 cca 问的那几句（在那个 ChatGPT 账号的页上问）；
+ *   （cemetery 可以再给 --es axis source 按来源分、--es group max 只看一组、--es scroll compare|tombs|end 滚到哪一节）；launch-project：「新建会话」里选了一个
+ *   没写文件夹的模板（多出「在哪个项目里启动」），launch-projects：点进去的「选择项目」；manage-ask：重置额度前电脑上的 cca 问的那几句（在那个 ChatGPT 账号的页上问）；
  *   alias-teams：一起恢复默认别名，先问优先用哪个 Team 给的；alias-ask：选了 Team 以后要改的那张单子；list-manage：请它关掉「远程会话」，
  *   会话列表里那台电脑一组多一行「打开远程会话」；toast：结束会话没成的那一句；swarm-board、swarm-route：多账号协作的看板、判别器的偏好表
  * - 会话共享（演示模式，照 iPhone 的 -screen）→ screen ready：--es screen share：「共享会话」那一页，挑了 Team 里的一台；share-control：再请电脑让它操作，
@@ -156,7 +157,9 @@ import kotlin.math.roundToLong
  *   shared-ask：点了别人给的链接，先问一句
  * - --es launch 模板编号（可以再给 --es line 开场白、--es launch-account 账号的名字）：配好以后（或者本来就配过）等启动器列出这个模板，照「新建会话」
  *   那样启动 → launch size 列 行（新会话照多大起）、launch ok 新会话的编号 / launch fail 原因码 App 说的那句话；起来了接着像 --ez attach true 那样
- *   （state open …，后面几项照样）。那台电脑的 cca 让挑账号时挑 launch-account 给的那个，没给的话能挑的只有一个时挑它，挑不出来是 launch fail no_pick
+ *   （state open …，后面几项照样）。那台电脑的 cca 让挑账号时挑 launch-account 给的那个，没给的话能挑的只有一个时挑它，挑不出来是 launch fail no_pick。
+ *   模板没写文件夹的先问那台电脑能选哪些项目 → launch projects 几个（没问到是 launch fail no_projects App 说的那句话），选 --es dir 路径 给的那个，
+ *   没给的话只有一个时选它，选不出来是 launch fail no_project
  * - --es resume 会话的编号（HostResume.id；可以再给 --es launch-account 账号的名字；照 iPhone 的 -test-resume）：同上，等「会话与评审」里有这个以前的会话，
  *   照「续接」那样请电脑接着它（给了名字的照「换个账号续接」）→ resume ok 新会话的编号 / resume fail 原因码 App 说的那句话（列表里没有它是 no_past，
  *   没有叫这个名字、能换成的账号是 no_pick）；起来了接着像 --ez attach true 那样
@@ -178,7 +181,7 @@ object TestDriver {
     private const val TAG = "cca-test"
     private val keys = setOf(
         "run", "demo", "screen", "name", "update", "pair", "list", "unpair", "selftest", "order", "phase", "attach", "type", "paste", "keys", "wheel", "swipe", "sizes", "leave",
-        "tool", "plan", "team", "layout", "days", "scope", "account", "launch", "line", "launch-account", "resume", "push", "sample-note", "watch",
+        "tool", "plan", "team", "layout", "days", "scope", "account", "launch", "line", "launch-account", "dir", "resume", "push", "sample-note", "watch",
         "glance", "widget", "where", "step", "tips", "restore", "opened", "states", "axis", "group", "scroll",
     )
     private var activity: WeakReference<ComponentActivity>? = null
@@ -235,7 +238,7 @@ object TestDriver {
                 accountPage(model, e, screen)
             "terminal", "terminal-full", "terminal-view", "terminal-keys", "terminal-review" -> demoTerminal(model, e.getString("screen") ?: "")
             "deck", "deck-full", "deck-keys" -> demoDeck(model, screen)
-            "launch", "reorder", "browser-pick", "browsers", "risk", "safeguard", "cemetery", "list-manage", "toast", "swarm-board", "swarm-route",
+            "launch", "launch-project", "launch-projects", "reorder", "browser-pick", "browsers", "risk", "safeguard", "cemetery", "list-manage", "toast", "swarm-board", "swarm-route",
             "share", "share-control", "share-link", "shared-only", "shared-ask" -> remotePage(model, e, screen)
             "widgets", "widgets-more" -> widgets(model, screen)
             "tutorial", "whatsnew" -> guidePage(model, e, screen)
@@ -521,11 +524,14 @@ object TestDriver {
         if (!waitFor { model.state.value.fetchedAt != null }) return say("screen fail no_list")
         val s = model.state.value
         when (screen) {
-            "launch" -> {
-                // 新建会话：头一台有启动器的电脑
+            "launch", "launch-project", "launch-projects" -> {
+                // 新建会话：头一台有启动器的电脑。launch-project 是选了一个没写文件夹的模板（多出「在哪个项目里启动」），launch-projects 是点进去的
+                // 「选择项目」：等电脑回了能选哪些再截
                 model.setTab(AppTab.Sessions)
                 val p = s.peers.firstOrNull { s.launcher(it) != null } ?: return say("screen fail no_launcher")
-                model.openLaunch(LaunchTarget(p))
+                val t = if (screen == "launch") null else s.launcher(p)?.info?.templates?.firstOrNull { it.pick } ?: return say("screen fail no_template")
+                model.openLaunch(LaunchTarget(p, template = t?.id, choosing = screen == "launch-projects"))
+                if (t != null && !waitFor { p.pid in model.state.value.projects }) return say("screen fail no_projects")
             }
             "reorder" -> {
                 // 调整头一台能管理的电脑上这个工具（--es tool）的账号的顺序
@@ -677,9 +683,24 @@ object TestDriver {
                 return null
             }
         }
+        var dir: String? = null
+        if (template.pick) {
+            model.fetchProjects(peer)
+            val all = model.state.value.projects[peer.pid]?.dirs ?: run {
+                say("launch fail no_projects " + (model.state.value.projectsFailure[peer.pid] ?: ""))
+                return null
+            }
+            say("launch projects " + all.size)
+            val want = e.getString("dir")
+            dir = if (want != null) all.firstOrNull { it == want } else all.singleOrNull()
+            if (dir == null) {
+                say("launch fail no_project")
+                return null
+            }
+        }
         val (cols, rows) = model.grid.forLaunch
         say("launch size " + cols + " " + rows)
-        val why = model.launch(template, peer, account, e.getString("line"))
+        val why = model.launch(template, peer, account, dir, e.getString("line"))
         if (why != null) {
             say("launch fail " + why.first + " " + why.second)
             return null

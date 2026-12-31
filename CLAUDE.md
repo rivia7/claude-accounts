@@ -78,12 +78,12 @@
 - 各块的成对修改在 `.claude/rules/`；只改 `cca` 里 bash 那一侧的这些函数时，自己先读那一份。这几块新的成对修改也写进去：
   - `team*.md` — Team（服务器、部署、证书助手、线上格式、节点、入口、界面里的 Team）：`cmd_team`、`team_deploy`、`hub_deploy_*`
   - `remote.md` — 远程会话（中转、网页端、iOS 的 App、SwiftTerm、配对）：`remote_*`、`run_account` 的 `HOSTCMD`
-  - `launch.md` — 远程启动、远程管理：`remote_template`、`remote_allow_launch`、`launcher_*`、`remote_prepare` 的 `CCA_REMOTE_HOSTED`
+  - `launch.md`、`launch-dirs.md` — 远程启动、远程管理：`remote_template`、`remote_allow_launch`、`launcher_*`、`remote_prepare` 的 `CCA_REMOTE_HOSTED`
   - `phone-accounts.md`、`usage-sync.md` — 手机上账号、用量、折合金额那几页，额度的通知、同步
   - `notify.md` — Codex、agy 的「做完了 / 在等你」，在这台 Mac 上弹的：`_remote-hook`、`_agy-statusline`、`run_account` 的 `LAUNCH_ARGS`
   - `cost*.md` — 折合金额、状态栏里的本次金额：`cmd_cost`、`cost_hook`、`cost_line`、`_session-start`、`_claude-status`、`py agy-session-end`、`py session-end-line`
   - `login*.md` — 登录密码自动填、在 iPhone 上登录：`cmd_login_page`、`team_password`、`ios_*`、`team_ios`
-  - `rename-paste.md`（别名、贴图片）、`screen-lan.md`（普通屏幕、局域网直连）、`end-session.md`（结束会话）、`resume.md`（续接：`cmd_resume`、`remote_allow_resume`）、`share*.md`（会话共享：`remote_share`）— `cmd_remote` 的 `rename)`、`inline)`、`lan)`、`end)`，`ACC_INLINE`
+  - `rename-paste.md`（别名、贴图片）、`screen-lan.md`（普通屏幕、局域网直连）、`end-session.md`（结束会话）、`resume.md`（续接：`cmd_resume`）、`share*.md`（会话共享：`remote_share`）— `cmd_remote` 的 `rename)`、`inline)`、`lan)`、`end)`，`ACC_INLINE`
   - `fingerprint.md` — 模型检测（查「降智」）：`cmd_fingerprint`、`fp_data`、`fp_one`
   - `overview.md` — 总览里上次模型检测的结论：`cmd_list`、`menu` 的 `py rows`
   - `swarm.md` — 多账号协作（领队、队员、模板的协作）：`cmd_swarm`、`run_account` 的 `SWARM_ID`

@@ -96,7 +96,7 @@ struct RootView: View {
             SettingsView().zoom(from: source(.settings), in: zoom)
         }
         .sheet(item: $model.launchFor, onDismiss: { closed(.launch) }) { t in
-            LaunchSheet(peer: t.peer, preferred: t.account).zoom(from: source(.launch), in: zoom)
+            LaunchSheet(target: t).zoom(from: source(.launch), in: zoom)
         }
         .sheet(item: $model.reorderFor) { t in
             ReorderSheet(target: t)

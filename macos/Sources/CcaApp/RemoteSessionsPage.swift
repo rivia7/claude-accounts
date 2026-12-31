@@ -1013,7 +1013,6 @@ private struct RemotePeerLine: View {
         VStack(alignment: .leading, spacing: 4) {
             line
             if model.remoteLaunchOffered(peer) { launchRow }
-            if model.remoteResumeOffered(peer) { resumeRow }
             if model.remoteManageOffered(peer) { manageRow }
         }
     }
@@ -1035,7 +1034,7 @@ private struct RemotePeerLine: View {
             .pickerStyle(.menu)
             .fixedSize()
             .disabled(model.remoteBusy)
-            .help("查看和操作：它可以接入这台 Mac 上的会话并操作；只看：只能查看；禁止接入：它无法接入（这台 Mac 仍可以接入它的会话）")
+            .help("查看和操作：它可以接入这台 Mac 上的会话并操作\(peer.web && model.resumeAvailable ? "，也能续接以前的会话" : "")；只看：只能查看；禁止接入：它无法接入（这台 Mac 仍可以接入它的会话）")
             RowAction("取消配对…", systemImage: "xmark.circle", action: unpair)
                 .disabled(model.remoteBusy)
                 .help("取消和这台机器的配对：两边都不能再接入对方的会话")
@@ -1056,23 +1055,7 @@ private struct RemotePeerLine: View {
         }
         .font(.callout)
         .padding(.leading, 30)   // 和机器的名字对齐（图标 20 + 间距 10）
-        .help(blocked ?? "打开以后，它能挑一个模板在这台 Mac 上新建会话，再接入它：账号、文件夹、参数都照模板")
-    }
-
-    /// 能不能在手机上续接这台 Mac 上以前的会话（只有手机；打开时 cca 先问一句）。和「允许远程启动」分开：不照模板。它得能看和操作这台 Mac 的会话
-    private var resumeRow: some View {
-        let blocked = model.remoteResumeBlocked(peer)
-        return HStack(spacing: 8) {
-            Toggle("允许续接会话", isOn: Binding(get: { peer.resume }, set: { model.setRemoteResume(peer, $0) }))
-                .neutralSwitch()
-                .controlSize(.mini)
-                .disabled(model.remoteBusy || blocked != nil)
-            Text(blocked ?? (peer.resume ? "它能在「会话与评审」里续接这台 Mac 上以前的会话" : "打开后它能在「会话与评审」里续接这台 Mac 上以前的会话"))
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-        }
-        .font(.callout)
-        .padding(.leading, 30)   // 和机器的名字对齐（图标 20 + 间距 10）
-        .help(blocked ?? "打开以后，它能从手机上的「会话与评审」里挑一个以前的会话，让这台 Mac 接着它，再接入：在会话原来的文件夹里，用原来的账号，也可以换成这台 Mac 上别的账号")
+        .help(blocked ?? "打开以后，它能选择一个模板在这台 Mac 上新建会话，再接入它：参数都按模板，\(model.remoteDirsAvailable ? "项目（授权目录中的）和账号" : "账号")由它选择")
     }
 
     /// 能不能在手机上管理这台 Mac（只有手机；打开时 cca 先问一句）。它得能看和操作这台 Mac 的会话：不然开关停用、说原因
@@ -1094,9 +1077,9 @@ private struct RemotePeerLine: View {
 
 // MARK: 远程启动
 
-/// 「远程启动」（PROTOCOL 9.4）：手机用这台 Mac 上的模板新建会话。模板写好用哪个工具、在哪个文件夹、带哪些参数，手机挑一个模板、
+/// 「远程启动」（PROTOCOL 9.4）：手机用这台 Mac 上的模板新建会话。模板写好用哪个工具、带哪些参数，手机挑一个模板、一个项目（授权目录里的）、
 /// 一个账号（这台 Mac 上这个工具的）起（可以带一句开场白）；哪台手机能用在「已配对的机器」里开。只有 cca 有远程启动（`hello.remote_launch`）
-/// 时才有这一节。
+/// 时才有这一节，cca 有 `hello.remote_dirs` 时才有授权目录。
 private struct RemoteLaunchSection: View {
     @Environment(AppModel.self) private var model
     /// 要删掉的那个模板（等确认）
@@ -1109,7 +1092,7 @@ private struct RemoteLaunchSection: View {
                 if model.remoteTemplatesLoading, snap.doc != nil { ProgressView().controlSize(.small) }
                 SectionAction("新建模板…", systemImage: "plus") { model.editRemoteTemplate() }
                     .disabled(model.remoteBusy)
-                    .help("设定用哪个工具、在哪个文件夹、带哪些参数启动会话：允许远程启动的已配对设备可以选择一个模板和这台 Mac 上的一个账号，在这台 Mac 上新建会话")
+                    .help("设定用哪个工具、带哪些参数启动会话：允许远程启动的已配对设备可以选择\(model.remoteDirsAvailable ? "一个模板、一个项目" : "一个模板")和这台 Mac 上的一个账号，在这台 Mac 上新建会话")
             }
             VStack(alignment: .leading, spacing: 9) {
                 if let running = model.remoteLauncherRunning { launcher(running) }
@@ -1130,10 +1113,8 @@ private struct RemoteLaunchSection: View {
                 } else if model.remoteTemplatesLoading {
                     ProgressView().controlSize(.small)
                 }
-                Text((model.remoteLaunchMachinesAvailable
-                      ? "在「已配对的机器」中为一台手机或电脑打开「允许远程启动」后，它就能选择一个模板和这台 Mac 上这个工具的一个账号，在这台 Mac 上新建会话并接入：文件夹、参数都按模板设置，对方无法修改，只能附带一句开场白。"
-                      : "在「已配对的机器」中为一台手机打开「允许远程启动」后，它就能选择一个模板和这台 Mac 上这个工具的一个账号，在这台 Mac 上新建会话并接入：文件夹、参数都按模板设置，手机上无法修改，只能附带一句开场白。")
-                     + "模板不分 Team：通过哪个 Team 配对的设备都能看到，启动时可选的账号是会话经它那个 Team 的服务器中转的。")
+                if model.remoteDirsAvailable, snap.doc != nil { dirs }
+                Text(note)
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 4)
@@ -1151,6 +1132,34 @@ private struct RemoteLaunchSection: View {
         }
     }
 
+    /// 授权目录：没写文件夹的模板，对方启动时从它们里面选一个项目。只能在这台 Mac 上加、去掉
+    private var dirs: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                Text("授权目录").font(.callout.weight(.semibold))
+                Spacer(minLength: 8)
+                RowAction("添加…", systemImage: "folder.badge.plus") { model.addRemoteDir() }
+                    .disabled(model.remoteBusy)
+                    .help("添加一个授权目录，例如存放项目的文件夹：允许远程启动的设备可以在它和它里面的文件夹中启动会话")
+            }
+            if model.remoteDirs.isEmpty {
+                Text("还没有授权目录。对方启动会话时从授权目录中选择一个项目，请先添加一个，例如存放项目的文件夹。")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                ForEach(model.remoteDirs) { d in RemoteDirLine(dir: d) }
+            }
+        }
+        .padding(.top, 6)
+    }
+
+    private var note: String {
+        let who = model.remoteLaunchMachinesAvailable ? "一台手机或电脑" : "一台手机"
+        let picks = model.remoteDirsAvailable ? "一个模板、授权目录中的一个项目" : "一个模板"
+        let set = model.remoteDirsAvailable ? "参数按模板设置" : "文件夹、参数都按模板设置"
+        return "在「已配对的机器」中为\(who)打开「允许远程启动」后，它就能选择\(picks)和这台 Mac 上这个工具的一个账号，在这台 Mac 上新建会话并接入：\(set)，对方无法修改，只能附带一句开场白。"
+            + "模板不分 Team：通过哪个 Team 配对的设备都能看到，启动时可选的账号是会话经它那个 Team 的服务器中转的。"
+    }
+
     /// 等配对的设备来起会话的后台进程在不在跑（有允许远程启动的手机、电脑时才说）
     private func launcher(_ running: Bool) -> some View {
         Label {
@@ -1165,7 +1174,29 @@ private struct RemoteLaunchSection: View {
     }
 }
 
-/// 一个模板：名字、工具，用不了时标出原因；第二行是文件夹、参数。右边「修改…」「删除…」
+/// 一个授权目录：路径，不在了时标出来。右边「移除」（只是不再授权，文件夹不动）
+private struct RemoteDirLine: View {
+    @Environment(AppModel.self) private var model
+    let dir: RemoteDir
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "folder").foregroundStyle(.secondary).frame(width: 20)
+                .accessibilityHidden(true)
+            Text(model.displayPath(dir.path)).lineLimit(1).truncationMode(.middle).help(dir.path)
+            if !dir.exists { Tag(text: "文件夹不存在", color: .orange) }
+            Spacer(minLength: 8)
+            RowAction("移除", systemImage: "minus.circle") { model.removeRemoteDir(dir) }
+                .disabled(model.remoteBusy)
+                .help("不再授权这个目录：对方不能再在它里面启动会话。文件夹本身不受影响，已经启动的会话照常运行")
+        }
+        .font(.callout)
+        .frame(minHeight: 28)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// 一个模板：名字、工具，用不了时标出原因；第二行是文件夹（启动时选的说一声）、参数。右边「修改…」「删除…」
 private struct RemoteTemplateLine: View {
     @Environment(AppModel.self) private var model
     let template: RemoteTemplate
@@ -1173,7 +1204,8 @@ private struct RemoteTemplateLine: View {
 
     var body: some View {
         let t = template
-        let detail = Texts.remoteTemplateDetail(t, dir: model.displayPath(t.dir), swarm: t.swarm.map(model.remoteTemplateSwarmText))
+        let detail = Texts.remoteTemplateDetail(t, dir: t.dir.isEmpty ? Texts.templateAnyDir : model.displayPath(t.dir),
+                                                swarm: t.swarm.map(model.remoteTemplateSwarmText))
         HStack(spacing: 10) {
             Image(systemName: "doc.text").foregroundStyle(.secondary).frame(width: 20)
                 .accessibilityHidden(true)
@@ -1206,7 +1238,7 @@ private struct RemoteTemplateLine: View {
     }
 }
 
-/// 新建、修改一个模板（弹层）：名字、工具、文件夹、参数（账号在起会话时挑）。存的时候 cca 校验，不行的原因写在下面，接着改。
+/// 新建、修改一个模板（弹层）：名字、工具、在哪个文件夹（平常是启动时再选）、参数（账号在起会话时挑）。存的时候 cca 校验，不行的原因写在下面，接着改。
 struct RemoteTemplateSheet: View {
     @Environment(AppModel.self) private var model
     let draft: RemoteTemplateDraft
@@ -1217,13 +1249,11 @@ struct RemoteTemplateSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(d.original == nil ? "新建模板" : "修改模板").font(.title3.weight(.semibold))
-                Text(model.remoteTemplateChoices(d.tool) == nil
-                     ? "在「已配对的机器」中允许远程启动的设备可以选择这个模板，在这台 Mac 上新建会话：文件夹、参数都按这里的设置，对方无法修改；账号由对方启动时从这台 Mac 上这个工具的账号中选择。"
-                     : "在「已配对的机器」中允许远程启动的设备可以选择这个模板，在这台 Mac 上新建会话：文件夹、模型、参数这些都按这里的设置，对方无法修改；账号由对方启动时从这台 Mac 上这个工具的账号中选择。")
+                Text("在「已配对的机器」中允许远程启动的设备可以选择这个模板，在这台 Mac 上新建会话：\(model.remoteDirsAvailable ? "" : "文件夹、")\(model.remoteTemplateChoices(d.tool) == nil ? "参数都" : "模型、参数这些都")按这里的设置，对方无法修改；账号由对方启动时从这台 Mac 上这个工具的账号中选择。")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             field("名字") {
-                TextField("", text: Binding(get: { d.name }, set: { d.name = $0 }), prompt: Text("挑模板时看到的，比如「网站：修 bug」"))
+                TextField("", text: Binding(get: { d.name }, set: { d.name = $0 }), prompt: Text("挑模板时看到的，比如「修 bug」"))
                     .textFieldStyle(.roundedBorder)
             }
             if tools.count > 1 {
@@ -1238,14 +1268,33 @@ struct RemoteTemplateSheet: View {
             } else if let note = toolNote {
                 Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            field("文件夹") {
-                HStack(spacing: 10) {
-                    Text(d.dir.isEmpty ? "未选择" : model.displayPath(d.dir))
-                        .foregroundStyle(d.dir.isEmpty ? Color.secondary : Color.primary)
-                        .lineLimit(1).truncationMode(.middle)
-                        .help(d.dir)
-                    Spacer(minLength: 8)
-                    Button("选择…") { model.chooseRemoteTemplateDirectory(d) }
+            field("文件夹", note: folderNote) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if model.remoteDirsAvailable {
+                        Picker("文件夹", selection: Binding(get: { d.fixed }, set: { d.fixed = $0 })) {
+                            Text(Texts.templateAnyDir).tag(false)
+                            Text("固定一个文件夹").tag(true)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .fixedSize()
+                    }
+                    if d.fixed {
+                        HStack(spacing: 10) {
+                            Text(d.dir.isEmpty ? "未选择" : model.displayPath(d.dir))
+                                .foregroundStyle(d.dir.isEmpty ? Color.secondary : Color.primary)
+                                .lineLimit(1).truncationMode(.middle)
+                                .help(d.dir)
+                            Spacer(minLength: 8)
+                            Button("选择…") { model.chooseRemoteTemplateDirectory(d) }
+                        }
+                    } else if model.remoteDirs.isEmpty {
+                        HStack(spacing: 10) {
+                            Text("还没有授权目录").foregroundStyle(.secondary)
+                            Spacer(minLength: 8)
+                            Button("添加授权目录…") { model.addRemoteDir() }.disabled(model.remoteBusy)
+                        }
+                    }
                 }
             }
             if let c = model.remoteTemplateChoices(d.tool) { knobs(d, c) }
@@ -1372,6 +1421,15 @@ struct RemoteTemplateSheet: View {
         }
     }
 
+    /// 文件夹下面那一句：固定的对方换不了；启动时选的，能选的是授权目录里的（cca 是旧版时只能固定，不用说）
+    private var folderNote: String? {
+        guard model.remoteDirsAvailable else { return nil }
+        if draft.fixed { return "每次都在这个文件夹中启动，对方不能更换" }
+        let dirs = model.remoteDirs.map { model.displayPath($0.path) }
+        return dirs.isEmpty ? "对方启动时从授权目录中选择一个项目。请先添加一个授权目录，例如存放项目的文件夹"
+            : "对方启动时从授权目录中选择一个项目。现在的授权目录：\(dirs.joined(separator: "、"))"
+    }
+
     /// 工具下面那一句：这个工具还没有账号时，模板存得了、用不了（起会话时没有账号可挑）
     private var toolNote: String? {
         let d = draft
@@ -1390,8 +1448,8 @@ struct RemoteTemplateSheet: View {
     }
 }
 
-/// 在配对过的另一台机器上新建会话（弹层，PROTOCOL 9.5）：挑那台机器上的一个模板（文件夹、参数都是那台机器写好的，这里改不了）、
-/// 那台机器上这个工具的一个账号（那台机器上的 cca 是旧版时模板带着账号，不用挑），那台机器上选好了由谁评审的可以打开并行评审，能带开场白的可以写一句。起好了在这一页里开一个终端
+/// 在配对过的另一台机器上新建会话（弹层，PROTOCOL 9.5）：挑那台机器上的一个模板（参数是那台机器写好的，这里改不了）、模板没写文件夹时
+/// 它的授权目录里的一个项目、那台机器上这个工具的一个账号（那台机器上的 cca 是旧版时模板带着账号，不用挑），那台机器上选好了由谁评审的可以打开并行评审，能带开场白的可以写一句。起好了在这一页里开一个终端
 /// 接入它；起不成的原因（cca 说的）写在下面，可以再起。
 struct RemoteLaunchSheet: View {
     @Environment(AppModel.self) private var model
@@ -1405,10 +1463,11 @@ struct RemoteLaunchSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("在「\(machine)」上新建会话").font(.title3.weight(.semibold))
                 Text(l.accounts == nil ? "选择那台机器上的一个模板：账号、文件夹、参数都按模板设置（在那台机器上修改），启动后在这里接入。"
+                     : l.templates.contains(where: \.pick) ? "选择那台机器上的一个模板、一个项目和一个账号：参数按模板设置（在那台机器上修改），启动后在这里接入。"
                      : "选择那台机器上的一个模板和一个账号：文件夹、参数都按模板设置（在那台机器上修改），启动后在这里接入。")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            Picker("模板", selection: Binding(get: { d.template }, set: { d.choose(template: $0) })) {
+            Picker("模板", selection: Binding(get: { d.template }, set: { model.chooseRemoteTemplate(d, $0) })) {
                 ForEach(l.templates) { t in
                     templateLabel(t).tag(Optional(t.id))
                 }
@@ -1419,6 +1478,7 @@ struct RemoteLaunchSheet: View {
             if l.more > 0 {
                 Text("那台机器上还有 \(l.more) 个模板没列出来（说明里放不下）").font(.caption).foregroundStyle(.secondary)
             }
+            if d.picksProject { projectPicker(d) }
             if d.chosen != nil, let list = d.choices { accountPicker(d, list) }
             if let t = d.chosen, let by = d.reviewer {
                 ReviewToggle(on: Binding(get: { d.review }, set: { d.review = $0 }),
@@ -1467,6 +1527,87 @@ struct RemoteLaunchSheet: View {
         }
         .padding(22)
         .frame(width: 520)
+    }
+
+    /// 选项目：那台机器的授权目录里的文件夹，最近用过的在前，多的能找。要问那台机器（几秒钟），问不到时说原因、能再问
+    private func projectPicker(_ d: RemoteLaunchDraft) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("项目").font(.callout.weight(.medium))
+                Spacer(minLength: 8)
+                if d.projectsLoading {
+                    ProgressView().controlSize(.small)
+                } else if d.projects != nil || d.projectsError != nil {
+                    RowAction("刷新", systemImage: "arrow.clockwise") { model.loadRemoteProjects(d) }
+                        .disabled(d.starting)
+                        .help("重新读取那台机器上能选的项目")
+                }
+            }
+            if let p = d.projects {
+                if p.dirs.count > 8 {
+                    TextField("", text: Binding(get: { d.projectFilter }, set: { d.projectFilter = $0 }), prompt: Text("按名字查找"))
+                        .textFieldStyle(.roundedBorder)
+                }
+                projectList(d, p)
+                Text(d.project.map { "在 \($0) 中启动" } ?? "请选择一个项目")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                if let note = Texts.projectsNote(p) {
+                    Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            } else if d.projectsLoading {
+                Text("正在读取那台机器上的项目…").font(.callout).foregroundStyle(.secondary)
+            }
+            if let e = d.projectsError {
+                Label(e, systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+
+    private func projectList(_ d: RemoteLaunchDraft, _ p: RemoteProjectsDoc) -> some View {
+        let groups = p.groups(filter: d.projectFilter)
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if groups.isEmpty {
+                    Text("没有名字里带「\(d.projectFilter)」的项目").font(.callout).foregroundStyle(.secondary).padding(8)
+                }
+                ForEach(groups) { g in
+                    Text(Texts.projectGroup(g))
+                        .font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        .padding(.horizontal, 8).padding(.top, g.id == groups.first?.id ? 4 : 10).padding(.bottom, 2)
+                    ForEach(g.dirs, id: \.self) { dir in projectRow(d, dir, in: g.root) }
+                }
+            }
+            .padding(.vertical, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(height: min(CGFloat(p.dirs.count + groups.count) * 26 + 12, 190))
+        .background(.quaternary.opacity(0.35), in: .rect(cornerRadius: 8))
+        .disabled(d.starting)
+    }
+
+    private func projectRow(_ d: RemoteLaunchDraft, _ dir: String, in root: String?) -> some View {
+        let row = Texts.projectRow(dir, in: root)
+        let on = d.project == dir
+        return Button { d.project = dir } label: {
+            HStack(spacing: 8) {
+                Image(systemName: on ? "checkmark.circle.fill" : "folder")
+                    .foregroundStyle(on ? Color.accentColor : Color.secondary).frame(width: 18)
+                Text(row.name).lineLimit(1).truncationMode(.middle).layoutPriority(1)   // 放不下时先截短右边的路径
+                Spacer(minLength: 8)
+                if let note = row.note {
+                    Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+            }
+            .font(.callout)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(dir)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     /// 选账号：模板的那个工具在那台机器上的账号（名字是这台 Mac 上的，这台 Mac 上没有的是那台机器说的）

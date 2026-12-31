@@ -32,6 +32,7 @@
 //!   接回以后粘贴）；关掉再开配对还在，密钥库在真的系统上试一遍，取消配对（前台服务跟着停，小组件说没配对）。只在 bash android/box.sh e2e 里跑（开着模拟器、
 //!   CCA_ANDROID_APK 指着 APK），没有时跳过
 //! - a_shared_session_in_the_emulator：同样在模拟器里：没配对过电脑的 App 打开别人共享会话的链接，接进去只能看，那头停止共享就断开
+//! - a_launch_in_the_emulator：同样在模拟器里：App 照没写文件夹的模板起一个会话，先从授权目录里选项目，新会话开在那里
 
 use kit::case;
 use kit::crypto::sha256_hex;
@@ -86,6 +87,7 @@ pub const MODULE: Module = Module {
         case!(direct_pushes_reach_the_phone).needs(GUEST).timeout(600),
         case!(in_the_emulator).needs(EMULATOR).timeout(600),
         case!(a_shared_session_in_the_emulator).needs(EMULATOR).timeout(600),
+        case!(a_launch_in_the_emulator).needs(EMULATOR).timeout(600),
     ],
 };
 
@@ -1254,6 +1256,34 @@ fn a_shared_session_in_the_emulator(t: &mut Ctx) {
     assert_eq!(app.closed(30), "state closed unshared");
     shot("e2e-shared-over");
     out.end();
+}
+
+/// 没写文件夹的模板在真的 App 里起一个会话（docs/dev/launch.md「在哪个文件夹里启动」；照 iPhone 的 a_launch_in_the_simulator，box 那一头是
+/// `phone::ProjectOut`）：配对，box 让它远程启动以后问能选哪些项目、选一个、启动，接进去看得到画面；敲的字到了新会话，它就开在选的那个文件夹里；
+/// box 结束了它，App 也知道。截图：e2e-launch（刚起的会话）
+fn a_launch_in_the_emulator(t: &mut Ctx) {
+    let (fx, a) = phone::guest_fx(t);
+    fresh_app(t, &fx);
+    let mut out = phone::ProjectOut::new(&a);
+    let (mut p, link) = phone::show(&a);
+    let mut extras = vec!["--es", "pair", &link, "--es", "launch", &out.tid, "--es", "dir", phone::ProjectOut::DIR];
+    extras.extend(["--es", "type", phone::ProjectOut::SAY, "--ez", "states", "true"]);
+    let mut app = AppSays::open(&extras);
+    let pid = app.wait("pair ok ", 90).trim_start_matches("pair ok ").to_string();
+    assert_eq!(p.wait(secs(60)), 0);
+    out.allow(&pid);
+    assert_eq!(app.wait("launch projects ", 90), "launch projects 3", "授权目录和它里面的两个");
+    let sid = app.wait("launch ok ", 60).trim_start_matches("launch ok ").to_string();
+    app.wait("state open", 60);
+    app.wait("typed", 30);
+    out.started(&sid);
+    if let Some(dir) = std::env::var_os("CCA_ANDROID_SHOTS").map(PathBuf::from) {
+        std::thread::sleep(Duration::from_millis(1500));
+        screenshot(&dir, "e2e-launch");
+    }
+    out.stop(&sid);
+    assert_eq!(app.closed(30), "state closed ended");
+    out.end(&pid);
 }
 
 /// 手指拖着、会话里的程序自己翻页（--ez swipe true，照 iPhone 的 in_the_simulator 那一段；docs/dev/android.md「终端」）：假的客户端的 scroll

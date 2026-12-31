@@ -69,7 +69,7 @@
 | 远程会话的别名（`cca remote rename`、App 和手机上的「重命名…」，3.9.5 起：remote.md「会话的别名」） | ✓ | ✓ | ✓（记在宿主那里，和工具无关） |
 | 会话共享（给 Team 里的设备看或者操作，经一次性链接给 Team 外面的人只能看：remote.md「会话共享」） | ✓ | ✓ | ✓（宿主管着，和工具无关） |
 | 远程会话里贴图片（别的机器、App、手机上的剪贴板、拖进来的图片，3.9.5 起：remote.md「贴图片」） | ✓（贴进来的图片路径） | ✓（同左） | ✓（同左） |
-| 远程启动（模板） | ✓ | ✓ | ✓ |
+| 远程启动（模板；启动时从授权目录里选项目，4.2.8 起：launch.md「在哪个文件夹里启动」） | ✓ | ✓ | ✓ |
 | 远程启动带开场白（`line`） | ✓（`-- 开场白`） | ✓（同左） | ✓（`--prompt-interactive=开场白`，launch.md） |
 | 模板另外设模型、思考强度（3.9.5 起，launch.md「模型、思考强度、快速模式」） | ✓（`--model`、`--effort`） | ✓（`-m`、`-c model_reasoning_effort=…`） | ✓（`--model`、`--effort`） |
 | 模板另外设快速模式 | ✓（`--fast-mode on\|off`） | ✓（`-c service_tier=…`） | ✗（agy 没有快速模式：`Tool.has_fast` 是 false，`choices.agy.fast` 是 false，App 不给这一项，`--fast` 说「Antigravity 没有快速模式」） |

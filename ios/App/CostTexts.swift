@@ -372,15 +372,13 @@ extension Texts {
     static let resumeAsleep = "电脑暂时收不到请求（可能已休眠、断网，或远程启动的后台进程没有运行）。"
     /// 菜单里原来的那个账号
     static func resumeWith(_ name: String) -> String { "用 \(name) 续接" }
-    /// 那台电脑还没让这台手机续接：展开的会话下面说怎么打开
-    static let resumeAsk = "想在手机上续接它：先在电脑上的 cca App「远程会话」页为这台手机打开「允许续接会话」（或在电脑的终端运行 cca remote allow 手机名称 resume on）。"
-    /// 设置里「已配对的电脑」下面那一句（和 manageHint 放在一起）
-    static let resumeHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许续接会话」后，可以在「会话与评审」里续接电脑上以前的会话（或在电脑的终端运行 cca remote allow 手机名称 resume on）。"
+    /// 那台电脑上的 cca 是 4.2.6、4.2.7，还没让这台手机续接（那两版要在电脑上另外打开，之后的不用）：展开的会话下面说一句
+    static let resumeAsk = "想在手机上续接它：把电脑上的 cca 更新到最新版就可以。"
 
     /// 电脑说没续接：原因码同 launchFailure，和模板无关的照它说；电脑写了原因的（没有记下文件夹、文件夹不在了）照它写的。picked：换了账号
     static func resumeFailure(code: String, text: String, picked: Bool) -> String {
         switch code {
-        case "denied": return "电脑不允许这台手机续接会话。请在 Mac 上打开 cca App 的「远程会话」，在「已配对的机器」中为这台手机打开「允许续接会话」（或在终端运行 cca remote allow 手机名称 resume on）"
+        case "denied": return "这台手机现在不能操作那台电脑，也就不能续接会话。请在 Mac 上打开 cca App 的「远程会话」，在「已配对的机器」中把这台手机改为「查看和操作」（或在终端运行 cca remote allow 手机名称 control）"
         case "no_record": return "电脑上已没有这个会话的记录，列表已刷新"
         case "running": return "这个会话在电脑上还开着。请在「远程会话」里接入它，或者先关掉它再续接"
         case "no_dir": return nonEmpty(text) ?? "这个会话原来的文件夹已不存在"

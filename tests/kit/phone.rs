@@ -55,7 +55,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 719;
+pub const KIT_CHECKS: u32 = 734;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -965,6 +965,8 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             obj! {
                 "i" => "0123abcd", "h" => "0123456789abcdef", "n" => "工作\u{1b}[31m", "k" => "claude", "a" => "alice",
                 "aid" => "ab".repeat(16), "d" => "~/work", "x" => "--model opus", "l" => true,
+                // 起的时候选项目（p）：只认 true
+                "p" => 1,
                 // 带着「协作」的模板（sw）：不认识的工具、没名字的、不是对象的那一项不要，名字清理过、最多 64 个字
                 "sw" => obj! { "m" => 3, "a" => list![
                     obj! { "k" => "codex", "n" => "bob\u{202e}" }, obj! { "k" => "vim", "n" => "x" }, obj! { "k" => "agy", "n" => "" }, 7,
@@ -975,7 +977,7 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                 "i" => "89abcdef", "h" => "fedcba9876543210", "n" => "x".repeat(60), "k" => "codex", "a" => "bob", "aid" => "XYZ",
                 "d" => format!("~/{}", "y".repeat(250)), "x" => "z".repeat(400), "l" => false,
                 // 另外设的模型、思考强度、快速模式（3.9.5 起）：照样清理、限长度
-                "mo" => format!("gpt\u{202e}-{}", "m".repeat(80)), "ef" => "xhigh\u{1b}", "fa" => true,
+                "mo" => format!("gpt\u{202e}-{}", "m".repeat(80)), "ef" => "xhigh\u{1b}", "fa" => true, "p" => true,
                 // 上限不在 1～8 的 sw 当普通的模板
                 "sw" => obj! { "m" => 9, "a" => list![obj! { "k" => "codex", "n" => "bob" }] }
             },
@@ -1016,13 +1018,13 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                 "t" => list![
                     obj! {
                         "i" => "0123abcd", "h" => "0123456789abcdef", "n" => "工作[31m", "k" => "claude", "a" => "alice",
-                        "aid" => "ab".repeat(16), "d" => "~/work", "x" => "--model opus", "l" => true,
+                        "aid" => "ab".repeat(16), "d" => "~/work", "x" => "--model opus", "l" => true, "p" => false,
                         "sw" => obj! { "m" => 3, "a" => list![obj! { "k" => "codex", "n" => "bob" }, obj! { "k" => "agy", "n" => "名".repeat(64) }] }
                     },
                     obj! {
                         "i" => "89abcdef", "h" => "fedcba9876543210", "n" => "x".repeat(40), "k" => "codex", "a" => "bob", "aid" => "",
                         "d" => format!("~/{}", "y".repeat(198)), "x" => "z".repeat(300), "l" => false,
-                        "mo" => format!("gpt-{}", "m".repeat(60)), "ef" => "xhigh", "fa" => true
+                        "mo" => format!("gpt-{}", "m".repeat(60)), "ef" => "xhigh", "fa" => true, "p" => true
                     }
                 ],
                 "accounts" => list![
@@ -1031,8 +1033,9 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                 ],
                 "rv" => obj! { "claude" => "codex" }
             },
-            "ask" => obj! { "t" => "0123abcd", "h" => "0123456789abcdef", "c" => 100, "r" => 30, "l" => "你好", "a" => "0011223344556677", "s" => "8899aabbccddeeff" },
+            "ask" => obj! { "t" => "0123abcd", "h" => "0123456789abcdef", "c" => 100, "r" => 30, "l" => "你好", "a" => "0011223344556677", "d" => "~/网站", "s" => "8899aabbccddeeff" },
             "bad_lines" => list!["", "   ", "a\u{1b}b", "a\nb", "字".repeat(501)],
+            "bad_dirs" => list!["", "~/a\u{1b}b", "~/a\u{202e}b", format!("~/{}", "x".repeat(1023))],
             "launched" => list![
                 launched(&ok_reply(&new_sid, 1), obj! { "ok" => true, "sid" => &new_sid }),
                 launched(
@@ -1044,6 +1047,28 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                 launched(&ok_reply(&new_sid.to_uppercase(), 1), Value::Null),
                 launched("{\"v\":1,\"ok\":false,\"code\":\"Bad Code\",\"text\":\"x\"}", Value::Null),
                 launched("nope", Value::Null)
+            ],
+            // 问能选哪些项目的回话（没写文件夹的模板）：不是路径的、带不回去的不要，recent 只数留下的；起来了的回话不是它
+            "projects" => list![
+                launched(
+                    "{\"v\":1,\"ok\":true,\"roots\":[\"~/Projects\",\"~\",7],\"dirs\":[\"~/Projects/网站\",\"srv\",\"~\",\"~/a\u{202e}b\",\"/data/x\"],\"recent\":2,\"more\":3,\"part\":true}",
+                    obj! {
+                        "ok" => true, "roots" => list!["~/Projects", "~"], "dirs" => list!["~/Projects/网站", "~", "/data/x"],
+                        "recent" => 1, "more" => 3, "part" => true
+                    }
+                ),
+                launched(
+                    "{\"v\":1,\"ok\":true,\"roots\":[],\"dirs\":[]}",
+                    obj! { "ok" => true, "roots" => list![], "dirs" => list![], "recent" => 0, "more" => 0, "part" => false }
+                ),
+                launched(
+                    "{\"v\":1,\"ok\":false,\"code\":\"no_roots\",\"text\":\"没有\\n授权目录\"}",
+                    obj! { "ok" => false, "code" => "no_roots", "text" => "没有授权目录" }
+                ),
+                launched("{\"v\":2,\"ok\":true,\"roots\":[],\"dirs\":[]}", Value::Null),
+                launched("{\"v\":1,\"ok\":true,\"roots\":[\"~\"]}", Value::Null),
+                launched("{\"v\":1,\"ok\":false,\"code\":\"No Roots\"}", Value::Null),
+                launched(&ok_reply(&new_sid, 1), Value::Null)
             ]
         },
     );
@@ -1099,6 +1124,10 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
     // 打开并行评审的多一个 rv
     let got = launch_frame("launch_frame_review");
     assert_eq!((got.obj().len(), relay::cols(&got, &["a", "rv"])), (7, list!["0011223344556677", true]));
+    // 选了项目的多一个 d；问能选哪些的那一帧只有 dirs
+    let got = launch_frame("launch_frame_dir");
+    assert_eq!((got.obj().len(), relay::cols(&got, &["a", "d", "rv"])), (8, list!["0011223344556677", "~/网站", true]));
+    assert_eq!(launch_frame("projects_frame"), obj! { "v" => 1, "dirs" => true });
     // 续接以前的会话：说的是会话的编号（没有模板、开场白）；不说用哪个账号的是用它原来的
     let got = launch_frame("resume_frame");
     assert_eq!(
@@ -1693,14 +1722,55 @@ pub fn a_phone_launches_a_session(t: &mut Ctx, phone: &Phone) {
     assert!(said.contains("end sent\n") && said.contains("exit 129\nclosed ended"), "{said}");
     let again = g.run_with(&["attach", &pid, &sid2], "");
     assert!(again.err.contains("closed gone"), "{}", again.err);
-    // 关掉远程启动：启动器自己退出，手机上看不到它了
+    // 没写文件夹的模板（4.2.8 起）：手机先问能选哪些项目——授权目录本身、它里面的文件夹（隐藏的不列）——起的时候说选了哪个。
+    // 不说、说的不在授权目录里的都不起
+    for sub in ["api", "网站", ".hidden"] {
+        std::fs::create_dir_all(work.join(sub)).expect("建文件夹");
+    }
+    a.ok(&["remote-dirs", "add", dir]);
+    let added = a.ok(&["remote-template", "add", "选项目", "claude", "", "--"]);
+    let tid2 = added.split('\t').next().expect("编号").to_string();
+    let row = wait_for("手机看到没写文件夹的模板", secs(30), || {
+        g.rows().into_iter().find(|r| r["launcher"].as_obj().is_some() && r["launcher"]["t"].list().len() == 2)
+    });
+    let rows: Vec<Value> = row["launcher"]["t"].list().iter().map(|x| relay::cols(x, &["i", "d", "p"])).collect();
+    assert_eq!(rows, [list![&tid, "~/work", false], list![&tid2, "启动时选项目", true]], "{row}");
+    relay::join_gap();
+    let r = g.run(&["projects", &pid]);
+    let all = obj! {
+        "roots" => list!["~/work"], "dirs" => list!["~/work", "~/work/api", "~/work/网站"], "recent" => 0, "more" => 0, "part" => false
+    };
+    assert_eq!((r.code, relay::parsed(&r.out)), (0, all), "{}", r.err);
+    for (more, code) in [(vec![], "need_dir"), (vec!["--dir", "~"], "bad_dir"), (vec!["--dir", "~/work/没有"], "no_dir")] {
+        relay::join_gap();
+        let mut argv = vec!["launch", &pid, &tid2, "--account", &acct];
+        argv.extend(more);
+        let r = g.run(&argv);
+        assert!(r.code == 1 && r.out.starts_with(&format!("refused {code} ")), "{code}：{} {}", r.out, r.err);
+    }
+    relay::join_gap();
+    let r = g.run(&["launch", &pid, &tid2, "--account", &acct, "--dir", "~/work/网站"]);
+    assert_eq!(r.code, 0, "{} {}", r.out, r.err);
+    let sid3 = r.out.trim().strip_prefix("launched ").unwrap_or_else(|| panic!("{:?}", r.out)).to_string();
+    let row3 = wait_for("手机看到新会话", secs(30), || {
+        g.rows().into_iter().find(|r| r.get("sid").is_some_and(|s| s.str() == sid3))
+    });
+    assert_eq!(row3["cwd"].str(), "~/work/网站", "{row3}");
+    let mut p = g.attach(&pid, &sid3, &["--end"]);
+    assert_eq!(p.wait(), 0, "{}", String::from_utf8_lossy(&p.err()));
+    // 关掉远程启动：手机上没有模板了；它还能操作这台机器，启动器还在（续接以前的会话经它）。改成只能看：启动器自己退出，手机上看不到它了
     a.ok(&["remote-allow", &pid, "launch", "off"]);
+    let row = wait_for("手机上没有模板了", secs(30), || {
+        g.rows().into_iter().find(|r| r["launcher"].as_obj().is_some() && r["launcher"]["t"].list().is_empty())
+    });
+    assert_eq!(relay::cols(&row["launcher"], &["launch", "rs"]), list![false, true], "{row}");
+    a.ok(&["remote-allow", &pid, "view"]);
     assert_eq!(l.wait(secs(20)), 0);
     wait_for("手机上启动器没了", secs(30), || g.rows().iter().all(|r| r["launcher"].is_null()));
 }
 
-/// 续接以前的会话（docs/dev/launch.md「在手机上续接会话」）：box 上打开了「允许续接会话」以后，手机从账号的状态里看到哪些会话能续接、
-/// 用哪个账号，会话用量和评审导图上同一个会话是同一个编号；请 box 接着它、接进去。原来的账号没有了的要先选一个。关掉以后都没了。
+/// 续接以前的会话（docs/dev/launch.md「在手机上续接会话」）：能操作 box 的手机从账号的状态里看到哪些会话能续接、用哪个账号（没有另外的开关），
+/// 会话用量和评审导图上同一个会话是同一个编号；请 box 接着它、接进去。原来的账号没有了的要先选一个。只能看的手机都没有。
 /// 三种工具各自的参数、文件夹、续接不了的那些在 tests/remote_launch.rs 的同名用例里测
 pub fn a_phone_resumes_a_session(t: &mut Ctx, phone: &Phone) {
     let (fx, a) = guest_fx(t);
@@ -1738,11 +1808,12 @@ pub fn a_phone_resumes_a_session(t: &mut Ctx, phone: &Phone) {
     };
     let on_map = |st: &Value| relay::only(&st["reviews"]).list()[7].clone();
 
-    // 还没允许：手机知道这台电脑会这一样，哪个都不能续接
+    // 只能看的手机：知道这台电脑会这一样，哪个都不能续接。能操作的都能
+    a.ok(&["remote-allow", &pid, "view"]);
     let st = status(false);
     assert_eq!(st["resume_launch"], Value::Bool(true), "{st}");
     assert!(past(&st, "修登录页").is_null() && past(&st, "删掉的账号的").is_null() && on_map(&st).is_null(), "{st}");
-    a.ok(&["remote-allow", &pid, "resume", "on"]);
+    a.ok(&["remote-allow", &pid, "control"]);
     let st = status(true);
     let acct = |name: &str| {
         let found = st["accounts"].list().iter().find(|x| x["name"].str() == name).map(|x| x["id"].str().to_string());
@@ -1781,8 +1852,8 @@ pub fn a_phone_resumes_a_session(t: &mut Ctx, phone: &Phone) {
     assert!(r.code == 1 && r.out.starts_with("refused need_account "), "{} {}", r.out, r.err);
     resumed(&[two, "--account", &acct("dave")], "dave(dave@example.com)", left);
 
-    // 关掉：启动器自己退出，手机上编号都没了
-    a.ok(&["remote-allow", &pid, "resume", "off"]);
+    // 改成只能看：启动器自己退出，手机上编号都没了
+    a.ok(&["remote-allow", &pid, "view"]);
     assert_eq!(l.wait(secs(20)), 0);
     let st = status(false);
     assert!(past(&st, "修登录页").is_null() && on_map(&st).is_null(), "{st}");
@@ -2136,7 +2207,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     let r = g.run(&["manage", &pid, "cost"]);
     assert!(r.code == 1 && r.out.starts_with("refused denied "), "{} {}", r.out, r.err);
     assert!(!said().contains("cost sync"), "{}", said());
-    a.ok(&["remote-allow", &pid, "launch", "off"]);
+    a.ok(&["remote-allow", &pid, "view"]);
     assert_eq!(l.wait(secs(20)), 0);
 }
 
@@ -2834,6 +2905,65 @@ impl<'a> SharedOut<'a> {
     }
 }
 
+/// 在模拟器里开真的 App、照没写文件夹的模板起一个会话的那一条（docs/dev/launch.md「在哪个文件夹里启动」；ios_kit、android_kit 各有一条，
+/// App 那一半各写各的）：box 这一头两边一样。授权 ~/work（里面有 api、网站），加一个启动时选项目的模板。启动器照平时那样隔 3 秒才再接待
+/// 同一台手机（不用 [`relay::quick_joins`]）：App 问完能选哪些项目接着就启动，两次之间要它自己等够
+pub struct ProjectOut<'a> {
+    a: &'a Device,
+    /// 模板的编号
+    pub tid: String,
+    launcher: Option<Popen>,
+}
+
+impl<'a> ProjectOut<'a> {
+    /// App 选的项目，写成手机上列的那样
+    pub const DIR: &'static str = "~/work/网站";
+    /// App 接上以后敲的那一行：假客户端照它把自己在哪个文件夹写进那里的 pwd.txt
+    pub const SAY: &'static str = "run /bin/sh -c pwd>pwd.txt";
+
+    pub fn new(a: &'a Device) -> ProjectOut<'a> {
+        let work = relay::work(a);
+        for sub in ["api", "网站"] {
+            std::fs::create_dir_all(work.join(sub)).expect("建文件夹");
+        }
+        a.ok(&["remote-dirs", "add", &text(&work)]);
+        let added = a.ok(&["remote-template", "add", "选项目", "claude", "", "--"]);
+        let tid = added.split('\t').next().expect("编号").to_string();
+        ProjectOut { a, tid, launcher: None }
+    }
+
+    /// App 配好了：让这个配对远程启动，开启动器
+    pub fn allow(&mut self, pid: &str) {
+        self.a.ok(&["remote-allow", pid, "launch", "on"]);
+        let mut cmd = relay::helper_cmd(self.a, &["remote-launcher", "serve"]);
+        cmd.env("CCA_SELF", relay::client(self.a));
+        self.launcher = Some(Popen::spawn(&mut cmd));
+    }
+
+    /// App 说起来了、敲过 [`ProjectOut::SAY`] 以后：敲的到了那个会话，它开在选的那个项目里
+    pub fn started(&self, sid: &str) {
+        let said = relay::work(self.a).join("网站").join("pwd.txt");
+        let at = wait_for("会话说自己在哪个文件夹", secs(20), || {
+            std::fs::read_to_string(&said).ok().filter(|s| s.ends_with('\n'))
+        });
+        assert!(at.trim_end().ends_with("/work/网站"), "{at}");
+        let doc = relay::parsed(&self.a.ok(&["remote-list", "--json", "--local"]));
+        let row = doc["sessions"].list().iter().find(|s| s["id"].str() == sid).unwrap_or_else(|| panic!("没有 {sid}：{doc}"));
+        assert_eq!(relay::cols(row, &["tool", "cwd"]), list!["claude", ProjectOut::DIR], "{row}");
+    }
+
+    /// box 上结束那个会话（App 那头接着该说它结束了）
+    pub fn stop(&self, sid: &str) {
+        self.a.ok(&["remote-end", sid]);
+    }
+
+    /// 手机改成只能看：启动器自己退出
+    pub fn end(mut self, pid: &str) {
+        self.a.ok(&["remote-allow", pid, "view"]);
+        assert_eq!(self.launcher.take().expect("开着").wait(secs(20)), 0);
+    }
+}
+
 pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {
     let gw = Gateway::start(&t.tmp("cca-push-"), Knobs::default());
     let push = vec!["--push".to_string(), gw.url(), "--push-pin".to_string(), gw.pin.clone()];
@@ -2878,8 +3008,8 @@ pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {
     assert_eq!((st["inline"].clone(), st["lan"].clone()), (Value::Bool(false), Value::Bool(true)), "{st}");
     // 这一版的并行评审启动会话时才打开（host_of 的 review_launch）：选了评审账号的说法照它分
     assert_eq!(st["review_launch"].as_bool(), Some(true), "{st}");
-    // 能让手机续接以前的会话（resume_launch）；这台手机还没允许（resume）
-    assert_eq!((st["resume_launch"].as_bool(), st["resume"].as_bool()), (Some(true), Some(false)), "{st}");
+    // 能让手机续接以前的会话（resume_launch）；这台手机能操作它，就能续接（resume）
+    assert_eq!((st["resume_launch"].as_bool(), st["resume"].as_bool()), (Some(true), Some(true)), "{st}");
     // 「状态栏里显示本次金额」的开关（config.json 里没写：开着，host_of）；alice 没在用，没有本次金额（row_of）
     assert_eq!((st["cost_line"].clone(), acct["usd"].clone(), acct["usd_n"].f64()), (Value::Bool(true), Value::Null, 0.0), "{st}");
     // 自动审查的等效模型（config.json 里没写：默认的 gpt-6-luna；能选的照 cca 的价格表，名字是 cca 给的）

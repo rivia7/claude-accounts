@@ -1630,6 +1630,10 @@ func genericRemote(_ name: String, _ d: Data) -> RemoteDoc? {
             // 远程管理（9.2）：只给手机，能看和操作的才开得了
             check("\(name) \(p.short) 的 manage 是布尔，开着的是能看和操作的手机", isBool(g) && (!p.manage || (p.incoming == .control && p.web)))
         }
+        if let g = r["resume"] {
+            // 续接会话（9.1）：能看和操作的手机都能（4.2.6、4.2.7 要另外打开；App 不读它）
+            check("\(name) \(p.short) 的 resume 是布尔：能看和操作的手机是 true，别的是 false", (g as? Bool) == (p.incoming == .control && p.web))
+        }
     }
     if let l = raw["launcher"] as? [String: Any] {
         check("\(name) launcher：running 是布尔，模板个数是数字，能远程启动的就是 launch 开着的那几台",
@@ -1647,6 +1651,10 @@ func genericRemote(_ name: String, _ d: Data) -> RemoteDoc? {
             check("\(name) peer_launchers[\(l.machine)]：state 是 ok 或 offline，more 不是负的，模板的编号、摘要对、编号不重复，有名字",
                   (l.state == .ok || l.state == .offline) && l.more >= 0 && l.templates.allSatisfy { hex($0.id, 8) && hex($0.digest, 16) && !$0.name.isEmpty }
                   && Set(l.templates.map(\.id)).count == l.templates.count)
+            // pick（4.2.8 起：启动时要挑一个项目）：要挑的文件夹那一栏是给人看的一句话，不是路径
+            let rt = rows.first { $0["id"] as? String == l.id }?["templates"] as? [[String: Any]] ?? []
+            check("\(name) peer_launchers[\(l.machine)] 的模板：pick 是布尔（旧版 cca 没有），要挑的 dir 不是路径",
+                  rt.allSatisfy { $0["pick"] == nil || isBool($0["pick"]) } && l.templates.allSatisfy { !$0.pick || !($0.dir.hasPrefix("/") || $0.dir.hasPrefix("~")) })
             // accounts（3.7.10 起：起会话时挑的账号）：那台机器上的 cca 是旧版时是 null
             let ra = rows.first { $0["id"] as? String == l.id }?["accounts"]
             if let accts = l.accounts {
@@ -1671,7 +1679,23 @@ func genericRemote(_ name: String, _ d: Data) -> RemoteDoc? {
     return doc
 }
 
-/// `cca remote template list --json`（PROTOCOL 9.4）：模板的编号是 8 个十六进制字符、不重复，名字不空不重复，文件夹是绝对路径，
+/// `cca remote projects <配对的 id> --json`（PROTOCOL 9.5）：至少一个授权目录，都不重复；能挑的都在哪个授权目录里、不重复，授权目录本身也在里面；
+/// 最近用过的不多过列出来的
+func genericRemoteProjects(_ name: String, _ d: Data) {
+    guard let doc = decodeOrFail(RemoteProjectsDoc.self, name, d) else { return }
+    let raw = jsonObject(d) as? [String: Any] ?? [:]
+    check("\(name) version 1、kind remote_projects，哪个配对、机器的名字", doc.version == 1 && doc.kind == "remote_projects"
+          && (raw["peer"] as? String)?.count == 32 && nonEmpty(raw["machine"] as? String) != nil)
+    check("\(name) roots、dirs 都是路径（主目录写成 ~），不重复，都解码了", (doc.roots + doc.dirs).allSatisfy { $0.hasPrefix("/") || $0 == "~" || $0.hasPrefix("~/") }
+          && raw["roots"] is [String] && raw["dirs"] is [String] && Set(doc.roots).count == doc.roots.count && Set(doc.dirs).count == doc.dirs.count
+          && (raw["dirs"] as? [String])?.count == doc.dirs.count)
+    check("\(name) recent、more 是个数，partial 是布尔", wholeCount(raw["recent"]) && doc.recent == raw["recent"] as? Int && wholeCount(raw["more"]) && isBool(raw["partial"]))
+    let groups = doc.groups()
+    check("\(name) 能挑的都在哪个授权目录里；没有列不下的时候授权目录本身都在里面", !doc.roots.isEmpty && !groups.contains { $0.root == "" }
+          && groups.reduce(0) { $0 + $1.dirs.count } == doc.dirs.count && (doc.more > 0 || Set(doc.roots).isSubset(of: doc.dirs)), "\(groups)")
+}
+
+/// `cca remote template list --json`（PROTOCOL 9.4）：模板的编号是 8 个十六进制字符、不重复，名字不空不重复，文件夹是绝对路径（空的是启动时挑），
 /// 参数都是字符串、拼成的那一行（`args_line`）有参数才不空；账号不在模板里（3.7.10 起），给 3.7.9 及以前的 App 看的 `account`、`account_key`、
 /// `account_name` 照旧有；启动器的模板个数就是列出来的这几个
 @discardableResult
@@ -1687,7 +1711,8 @@ func genericRemoteTemplates(_ name: String, _ d: Data) -> RemoteTemplatesDoc? {
     check("\(name) 名字不空、不重复", doc.templates.allSatisfy { !$0.name.isEmpty } && Set(doc.templates.map(\.name)).count == doc.templates.count)
     for (i, t) in doc.templates.enumerated() {
         let r = i < rows.count ? rows[i] : [:]
-        check("\(name) \(t.id) 文件夹是绝对路径", t.dir.hasPrefix("/"))
+        check("\(name) \(t.id) 文件夹是绝对路径，或者空的（启动时挑）；没有授权目录、文件夹不在了各是各的原因", (t.dir.isEmpty || t.dir.hasPrefix("/"))
+              && (t.problem != .noRoots || t.dir.isEmpty) && (t.problem != .noDir || !t.dir.isEmpty), "\(t.dir) \(String(describing: t.problem))")
         check("\(name) \(t.id) 的参数都是字符串，line 是布尔，problem 是 null 或字符串", (r["args"] as? [Any])?.count == t.args.count && r["args"] is [String]
               && isBool(r["line"]) && (isNull(r["problem"]) || r["problem"] is String))
         check("\(name) \(t.id) 给 3.7.9 及以前的 App 看的：account 是字符串，account_key、account_name 是 null 或字符串（3.7.9 及以前的 App 读不到 account_key 就让人重选账号）",
@@ -1716,6 +1741,14 @@ func genericRemoteTemplates(_ name: String, _ d: Data) -> RemoteTemplatesDoc? {
               })
     } else {
         check("\(name) choices 没有（旧版 cca）或是对象", raw["choices"] == nil || isNull(raw["choices"]))
+    }
+    if let ds = raw["dirs"] as? [[String: Any]] {
+        // 授权目录（4.2.8 起）：一个都不在时，没写文件夹的模板用不了
+        check("\(name) dirs：绝对路径、不重复，exists 是布尔", ds.count == doc.dirs.count && doc.dirs.allSatisfy { $0.path.hasPrefix("/") }
+              && Set(doc.dirs.map(\.path)).count == doc.dirs.count && ds.allSatisfy { isBool($0["exists"]) })
+        check("\(name) no_roots：没写文件夹、又没有授权目录的才是", doc.templates.allSatisfy { $0.problem != .noRoots || !doc.dirs.contains(where: \.exists) })
+    } else {
+        check("\(name) dirs 没有（旧版 cca）或是数组", raw["dirs"] == nil)
     }
     // 模板不分 Team：3.7.12～3.9.0 的 cca 给的 teams、team、team_name，现在的总是 null（App 不读）
     check("\(name) teams 是 null（模板不分 Team）", isNull(raw["teams"]) || raw["teams"] == nil)
@@ -1897,7 +1930,7 @@ func wrongTypes(_ x: Any) -> Any {
                                 "sessions", "since_epoch", "last_used_epoch", "seen_epoch", "left_percent", "from_epoch", "until_epoch",
                                 "usd", "requests", "unpriced_requests", "weeks_usd", "days_usd", "synced_epoch", "average_usd", "files"]
     let boolean: Set<String> = ["stale", "pinned", "is_last", "running", "applies", "reset", "reachable", "hook", "cron", "listening", "saved",
-                                "me", "revoked", "partial", "current", "first", "alias_locked", "alias_lock", "launch", "manage"]
+                                "me", "revoked", "partial", "current", "first", "alias_locked", "alias_lock", "launch", "manage", "pick", "exists"]
     let text: Set<String> = ["plan", "plan_tier", "label", "message", "org", "trust_label", "balance", "error", "local_node", "selected",
                              "currency", "prices_date", "date"]
     if var d = x as? [String: Any] {
@@ -2328,7 +2361,10 @@ func runGeneric() -> (hello: [String: HelloDoc], state: [String: StateDoc]) {
             tolerance(SwarmRouteDoc.self, f, d) { [$0.kinds.count, $0.kinds.reduce(0) { $0 + $1.models.count }, $0.choices.count] }
         case "remote_templates":
             genericRemoteTemplates(f, d)
-            tolerance(RemoteTemplatesDoc.self, f, d) { [$0.templates.count, $0.templates.reduce(0) { $0 + $1.args.count }, $0.launcher == nil ? 0 : 1] }
+            tolerance(RemoteTemplatesDoc.self, f, d) { [$0.templates.count, $0.templates.reduce(0) { $0 + $1.args.count }, $0.launcher == nil ? 0 : 1, $0.dirs.count] }
+        case "remote_projects":
+            genericRemoteProjects(f, d)
+            tolerance(RemoteProjectsDoc.self, f, d) { [$0.roots.count, $0.dirs.count] }
         case "mail-list":
             genericMailList(f, d)
             tolerance(MailListDoc.self, f, d) { [$0.rows.count, $0.folders.count] }

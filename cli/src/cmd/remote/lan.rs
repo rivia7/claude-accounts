@@ -401,7 +401,6 @@ mod tests {
             hub: HubKind::Team(TeamTag::new(&"ab".repeat(16)).expect("是个 Team 的编号")),
             launch: false,
             manage: false,
-            resume: false,
         };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let SocketAddr::V4(at) = listener.local_addr().unwrap() else { panic!("不是 IPv4") };

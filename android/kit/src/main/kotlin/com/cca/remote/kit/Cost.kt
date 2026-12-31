@@ -820,7 +820,7 @@ class HostSession(
     val reviewed: SessionReviewed? = null,
     /** 这是评审自己的对话：评的那个会话的内容简介（说不出来的是 ""）；不是评审的对话是 null */
     val reviewOf: String? = null,
-    /** 怎么续接它；那台电脑没让这台手机续接（HostStatus.canResume）、续接不了的（记录没了、评审自己的对话）是 null */
+    /** 怎么续接它；这台手机续接不了那台电脑上的会话（HostStatus.canResume）、这个会话续接不了的（记录没了、评审自己的对话）是 null */
     val resume: HostResume? = null,
     /** 在那台电脑给的列表（sessions 或者 sessions_by_usd）里第几个（宿主排好的先后） */
     val index: Long,

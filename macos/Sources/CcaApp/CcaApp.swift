@@ -181,6 +181,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.hooks.chooseTemplateDirectory = {
             await Platform.chooseDirectory(startingAt: $0, prompt: "选这个文件夹", message: "手机用这个模板启动的会话会在这个文件夹中运行")
         }
+        model.hooks.chooseRemoteDir = {
+            await Platform.chooseDirectory(startingAt: $0, prompt: "授权这个文件夹",
+                                           message: "选择一个授权目录，例如存放项目的文件夹：允许远程启动的设备可以在它和它里面的文件夹中启动会话")
+        }
         model.hooks.chooseSaveFile = { await Platform.chooseSaveFile(suggestedName: $0) }
         model.hooks.chooseOpenFile = { await Platform.chooseOpenFile() }
         model.hooks.chooseBrowserSaveFile = { await Platform.chooseBrowserSaveFile(suggestedName: $0) }

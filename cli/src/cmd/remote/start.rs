@@ -6,7 +6,9 @@
 //! `freshFor`、`freshGap`）。线上的格式见 server/README.md「启动器」。
 //!
 //! - `remote-launch`：列出配对过的机器上能用的模板，一行一个：`机器  编号  名字  工具  账号  文件夹  参数`（账号是起的时候能挑的那几个）
-//! - `remote-launch [机器] 模板 [--account 账号] [--line 开场白] [--review] [--size 列x行]`：起一个、接进去（要在终端里：先查，不在终端里什么都不起）。
+//! - `remote-projects [机器] [--json]`：那台机器的授权目录里能挑哪些项目（dirs.rs；最近用过的在前），一行一个
+//! - `remote-launch [机器] 模板 [--dir 项目] [--account 账号] [--line 开场白] [--review] [--size 列x行]`：起一个、接进去（要在终端里：先查，
+//!   不在终端里什么都不起）。没写文件夹的模板要挑一个项目：`--dir` 写路径（`~/…` 是那台机器的主目录）或者名字，没写的在终端里问。
 //!   机器认配对的名字、配对编号的前几位（同 `cca remote allow`）；模板认编号、名字；只有一台机器上有这个模板时不用写机器。账号认名字
 //!   （这台机器上的别名、那台机器说的名字）、编号（`--json` 里的 `accounts[].id`）；那台机器上能挑的只有一个时不用写。`--review`：这个会话打开
 //!   并行评审（由谁评审是那台机器上选的：`FarLauncher::reviewer`）
@@ -29,10 +31,12 @@ use super::manage::far_entry;
 use super::peers::{self, Peer};
 use super::pty::{self, Size};
 use super::relay::{self, Server, Tunnel};
+use crate::cmd::settings::home_tilde;
 use crate::dict;
 use crate::py::io::{flush_err, read_stdin_line};
 use crate::py::json;
 use crate::py::obj::{Dict, List, V};
+use crate::py::path;
 use crate::py::proc::getenv;
 use crate::py::time::{monotonic, sleep};
 use crate::py::{exit, R};
@@ -42,7 +46,7 @@ pub const EXIT_REFUSED: i32 = 67;
 /// 那台机器发现了可以照样启动的风险：终端里问了、不启动，`--json` 的要 App 先问用户
 const EXIT_DECLINED: i32 = 1;
 const EXIT_CONSENT: i32 = 2;
-/// 发了 LAUNCH 以后最多等这么久回话（启动器自己等 LAUNCH 20 秒、起会话最多 4 秒）
+/// 发了 LAUNCH 以后最多等这么久回话（启动器自己等 LAUNCH 20 秒、起会话最多 4 秒，读有哪些项目最多 8 秒）
 const ANSWER_WAIT: f64 = 25.0;
 /// 起来的会话最多等这么久在服务器上登记好（iOS 的 `Attachment.freshFor`）
 const FRESH_FOR: f64 = 45.0;
@@ -54,9 +58,14 @@ const ROWS: std::ops::RangeInclusive<u16> = 5..=300;
 const DEFAULT_SIZE: Size = Size { cols: 120, rows: 36 };
 /// 开场白最多几个字（同 launch.rs 的 LINE_MAX）
 const LINE_MAX: usize = 500;
+/// 那台机器说的项目最多认这么多个（它自己最多列 400 个），一个的路径最多多少字节（dirs.rs 的 PATH_MAX）
+const PROJECTS_MAX: usize = 1000;
+const PATH_MAX: usize = 1024;
+/// 终端里挑项目时一次列几个
+const PROJECTS_SHOW: usize = 20;
 
 const USAGE: &str =
-    "用法：cca remote launch [机器] [模板] [--account 账号] [--line 开场白] [--review]（不写模板是列出能用的；起好以后接进去）";
+    "用法：cca remote launch [机器] [模板] [--dir 项目] [--account 账号] [--line 开场白] [--review]（不写模板是列出能用的；起好以后接进去）";
 
 fn usage() -> R<()> {
     crate::err!("{USAGE}");
@@ -177,7 +186,10 @@ fn refused_text(code: &str, text: &str) -> String {
         "changed" => "模板在那台机器上改过了：刷新一下再起",
         "no_account" => "选的账号在那台机器的账号表里没有了（cca remote launch 看现在能挑哪些）",
         "need_account" => "那台机器要知道用哪个账号：加上 --account 账号（cca remote launch 看能挑哪些）",
-        "no_dir" => "模板的文件夹在那台机器上没有了",
+        "no_dir" => "要启动的文件夹在那台机器上没有了",
+        "need_dir" => "那台机器要知道在哪个项目里启动：加上 --dir 项目（cca remote projects 看能选哪些）",
+        "bad_dir" => "选的文件夹不在那台机器的授权目录里（cca remote projects 看能选哪些）",
+        "no_roots" => "那台机器上还没有授权目录：先在那台机器上加一个（cca remote dirs add 文件夹）",
         "bad_args" => "模板的参数在那台机器上用不了（启动前的检查过不了）",
         "other_hub" => "选的账号现在走别的 Team 的服务器：在那个 Team 的配对上起",
         "account_busy" => "选的账号在那台机器上开着的会话已经到上限：先结束几个，或者 --account 换一个账号",
@@ -273,15 +285,19 @@ impl RiskPrompt {
 
 /// LAUNCHED 说不起的：(code, 那台机器写的原因, `risk_confirm` 的问法)
 type LaunchErr = (String, String, Option<RiskPrompt>);
+/// 认 LAUNCHED 的内容：样子不对是 None
+type Read<T> = fn(&[u8]) -> Option<Result<T, LaunchErr>>;
+/// 没成：(退出码, 原因)
+type No = (i32, String);
 
-/// LAUNCHED 的内容：Ok(新会话的编号)，或者 Err(为什么不起)；样子不对是 None
-fn launched(p: &[u8]) -> Option<Result<String, LaunchErr>> {
+/// LAUNCHED 的内容：Ok(那台机器说的那一份)，或者 Err(为什么不行)；样子不对是 None
+fn replied(p: &[u8]) -> Option<Result<Dict, LaunchErr>> {
     let d = json::loads(std::str::from_utf8(p).ok()?).ok()?.as_dict()?;
     if d.get("v").and_then(|v| v.as_int()) != Some(1) {
         return None;
     }
     if d.get("ok")?.as_bool()? {
-        return Some(Ok(d.str("sid").filter(|s| peers::hex32(s))?.to_string()));
+        return Some(Ok(d));
     }
     let code = d.str("code").filter(|c| (1..=32).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))?;
     let text = d.str("text").map(|t| clean(&t, 240)).unwrap_or_default();
@@ -289,14 +305,128 @@ fn launched(p: &[u8]) -> Option<Result<String, LaunchErr>> {
     Some(Err((code.to_string(), text, risk)))
 }
 
-/// 等启动器回话（LAUNCHED；别的帧不理），最多 ANSWER_WAIT 秒。Err：断了、没等到、看不懂（原因）
-fn answer(tun: &mut Tunnel) -> Result<Result<String, LaunchErr>, &'static str> {
+/// 起会话的回话：新会话的编号
+fn launched(p: &[u8]) -> Option<Result<String, LaunchErr>> {
+    Some(match replied(p)? {
+        Ok(d) => Ok(d.str("sid").filter(|s| peers::hex32(s))?.to_string()),
+        Err(no) => Err(no),
+    })
+}
+
+/// 问能挑哪些项目的回话
+fn projects(p: &[u8]) -> Option<Result<FarProjects, LaunchErr>> {
+    Some(match replied(p)? {
+        Ok(d) => Ok(FarProjects::parse(&d)?),
+        Err(no) => Err(no),
+    })
+}
+
+/// 那台机器上能挑的项目（server/README.md「启动器」；那头是 dirs.rs 的 `Projects`），路径写成 `~/…`（那台机器的主目录）
+#[derive(Clone, Debug, PartialEq)]
+struct FarProjects {
+    /// 授权目录
+    roots: Vec<String>,
+    /// 能挑的：最近用过的在前（recent 个）
+    dirs: Vec<String>,
+    recent: usize,
+    /// 太多了没列出来的
+    more: i64,
+    /// 有的授权目录没读到
+    part: bool,
+}
+
+impl FarProjects {
+    /// 不是路径的、有看不见的字符的不要（显示的和说回去的要一样）；没有这两张单子是 None
+    fn parse(d: &Dict) -> Option<FarProjects> {
+        let is_path = |s: &str| s == "~" || s.starts_with("~/") || s.starts_with('/');
+        let ok = |v: &V| Some(v.as_str().filter(|s| is_path(s) && s.len() <= PATH_MAX && clean(s, usize::MAX) == **s)?.to_string());
+        let int = |k: &str| d.get(k).and_then(|v| v.as_int()).unwrap_or(0).clamp(0, 99_999);
+        let all = d.list("dirs")?.items();
+        let kept: Vec<(i64, String)> = (0..).zip(all.iter().take(PROJECTS_MAX)).filter_map(|(i, v)| Some((i, ok(v)?))).collect();
+        Some(FarProjects {
+            roots: d.list("roots")?.items().iter().take(PROJECTS_MAX).filter_map(ok).collect(),
+            recent: kept.iter().filter(|(i, _)| *i < int("recent")).count(),
+            dirs: kept.into_iter().map(|(_, d)| d).collect(),
+            more: int("more"),
+            part: d.get("part").and_then(|v| v.as_bool()) == Some(true),
+        })
+    }
+
+    /// 照名字找（路径的最后一截、几截；没有一模一样的再不分大小写）。Err：(退出码, 原因)
+    fn find(&self, name: &str) -> Result<String, (i32, String)> {
+        let ends = |d: &str, n: &str| d == n || d.strip_suffix(n).is_some_and(|h| h.ends_with('/'));
+        let mut hits: Vec<&String> = self.dirs.iter().filter(|d| ends(d, name)).collect();
+        if hits.is_empty() {
+            let low = name.to_lowercase();
+            hits = self.dirs.iter().filter(|d| ends(&d.to_lowercase(), &low)).collect();
+        }
+        match hits.as_slice() {
+            [one] => Ok((*one).clone()),
+            [] => Err((EXIT_NOT_FOUND, format!("那台机器的授权目录里没有叫「{name}」的项目（cca remote projects 看有哪些）"))),
+            some => {
+                let all: Vec<&str> = some.iter().map(|d| d.as_str()).collect();
+                Err((EXIT_USAGE, format!("有 {} 个项目叫「{name}」，--dir 要写它的路径：{}", some.len(), all.join("、"))))
+            }
+        }
+    }
+
+    /// 名字里带这几个字的（不分大小写）
+    fn with(&self, part: &str) -> Vec<&String> {
+        let low = part.to_lowercase();
+        self.dirs.iter().filter(|d| d.to_lowercase().contains(&low)).collect()
+    }
+
+    /// 没列全的时候说一句
+    fn notes(&self) {
+        if self.more > 0 {
+            crate::err!("另外 {} 个没列出来（太多了）：知道路径的话写 --dir 路径", self.more);
+        }
+        if self.part {
+            crate::err!("有的授权目录没读到：那台机器可能在问要不要允许读它（macOS 的文件夹权限），或者读得太慢");
+        }
+    }
+
+    /// 终端里挑：输入编号，或者名字的一部分（只剩一个就是它，几个的话接着在这几个里挑）。回车、读到头是不启动（None）
+    fn ask(&self, machine: &str) -> Option<String> {
+        crate::err!("在「{machine}」上的哪个项目里启动{}：", if self.recent > 0 { "（最近用过的在前）" } else { "" });
+        let mut shown = self.with("");
+        self.notes();
+        loop {
+            for (i, d) in shown.iter().take(PROJECTS_SHOW).enumerate() {
+                crate::err!("  {:>3}. {d}", i + 1);
+            }
+            if shown.len() > PROJECTS_SHOW {
+                crate::err!("  还有 {} 个：输入名字的一部分来找", shown.len() - PROJECTS_SHOW);
+            }
+            crate::err_raw!("  输入编号，或者名字的一部分（回车不启动）：");
+            flush_err();
+            let said = read_stdin_line();
+            let said = said.trim();
+            if said.is_empty() {
+                return None;
+            }
+            let at = said.parse::<usize>().ok().filter(|n| (1..=PROJECTS_SHOW).contains(n));
+            if let Some(d) = at.and_then(|n| shown.get(n - 1)) {
+                return Some(d.to_string());
+            }
+            let hits = self.with(said);
+            match hits.as_slice() {
+                [] => crate::err!("  没有名字里带「{said}」的"),
+                [one] => return Some(one.to_string()),
+                _ => shown = hits,
+            }
+        }
+    }
+}
+
+/// 等启动器回话（LAUNCHED，read 认它的内容；别的帧不理），最多 ANSWER_WAIT 秒。Err：断了、没等到、看不懂（原因）
+fn answer<T>(tun: &mut Tunnel, read: Read<T>) -> Result<Result<T, LaunchErr>, &'static str> {
     let end = monotonic() + ANSWER_WAIT;
     let mut dec = Decoder::default();
     loop {
         loop {
             match dec.next() {
-                Ok(Some((local::LAUNCHED, p))) => return launched(&p).ok_or("那台机器的启动器回的话看不懂"),
+                Ok(Some((local::LAUNCHED, p))) => return read(&p).ok_or("那台机器的启动器回的话看不懂"),
                 Ok(Some(_)) => {}
                 Ok(None) => break,
                 Err(()) => return Err("那台机器的启动器回的话看不懂"),
@@ -321,6 +451,138 @@ fn answer(tun: &mut Tunnel) -> Result<Result<String, LaunchErr>, &'static str> {
     }
 }
 
+/// 进启动器说一句（ask：LAUNCH 的内容）、等它回话
+fn talk<T>(l: &FarLauncher, way: &far::Way, ask: &Dict, read: Read<T>) -> R<Result<Result<T, LaunchErr>, No>> {
+    let mut tun = match attach::dial(&l.sid, way)? {
+        Ok(tun) => tun,
+        Err(m) if m.code == EXIT_NOT_FOUND && !m.dialed => {
+            let why = format!("「{}」的启动器现在不在（那边刚关掉了远程启动，或者那台机器不在线）", l.peer);
+            return Ok(Err((EXIT_NOT_FOUND, why)));
+        }
+        Err(m) => return Ok(Err((m.code, format!("{}{}", if m.dialed { "没进得了启动器：" } else { "" }, m.why)))),
+    };
+    tun.send(&local::frame(local::LAUNCH, json::dumps(&V::Dict(ask.clone()), json::Fmt::new().utf8().compact()).as_bytes()));
+    let got = answer(&mut tun, read);
+    tun.close();
+    Ok(got.map_err(|why| (EXIT_RELAY, why.to_string())))
+}
+
+/// 进得了那台机器的启动器没有（连着服务器、有回应），和进它要的密钥、服务器
+fn way_to(l: &FarLauncher, all: &[Peer]) -> R<Result<far::Way, No>> {
+    let no = |why: String| Ok(Err((EXIT_RELAY, why)));
+    if !l.online {
+        return no(format!("「{}」暂时没连着服务器：过一会儿再试", l.peer));
+    }
+    if l.busy {
+        return no(format!("「{}」没有回应（可能睡着了）：过一会儿再试", l.peer));
+    }
+    let (Some(peer), Some(secret)) = (all.iter().find(|p| p.pid == l.pid), peers::secret(&l.pid)) else {
+        return no(format!("和「{}」配对的密钥读不到了：两边重新配对（cca remote pair / cca remote join）", l.peer));
+    };
+    match relay::server_of(peer.hub)? {
+        Ok(srv) => Ok(Ok(far::Way { srv, peer: peer.clone(), secret, member: None })),
+        Err(why) => no(why),
+    }
+}
+
+/// 问那台机器能挑哪些项目。离上一次进启动器还不到 JOIN_GAP 秒的（`rate`）等够了再问一次
+fn projects_on(l: &FarLauncher, way: &far::Way) -> R<Result<FarProjects, No>> {
+    let mut waited = false;
+    loop {
+        return Ok(match talk(l, way, &dict! { "v" => 1, "dirs" => true }, projects)? {
+            Ok(Ok(p)) => Ok(p),
+            Ok(Err((code, ..))) if code == "rate" && !waited => {
+                waited = true;
+                sleep(JOIN_GAP + 0.2);
+                continue;
+            }
+            Ok(Err((code, text, _))) => {
+                Err((EXIT_REFUSED, format!("没问到「{}」上有哪些项目：{}", l.peer, refused_text(&code, &text))))
+            }
+            Err(no) => Err(no),
+        });
+    }
+}
+
+/// 让这台机器远程启动的那几台的启动器；who：只要这一台（配对的名字、编号的前几位）
+fn launchers_on<'a>(seen: &'a far::Seen, all: &[Peer], who: Option<&str>) -> Result<Vec<&'a FarLauncher>, No> {
+    let Some(who) = who else { return Ok(seen.launchers.iter().collect()) };
+    let peer = peers::find(all, who).map_err(|why| (EXIT_NOT_FOUND, why))?;
+    let mine: Vec<&FarLauncher> = seen.launchers.iter().filter(|l| l.pid == peer.pid).collect();
+    if !mine.is_empty() {
+        return Ok(mine);
+    }
+    if seen.asked.contains(&peer.pid) {
+        let why = format!(
+            "「{}」现在没让这台机器远程启动会话（那台机器上要运行 cca remote allow 这台机器的名字 launch on，它的启动器也要在运行）",
+            peer.name
+        );
+        return Err((EXIT_NOT_FOUND, why));
+    }
+    Err((EXIT_RELAY, format!("没问到「{}」上有哪些模板", peer.name)))
+}
+
+/// 一台配对过的机器都没有时怎么说
+const NO_PEERS: &str = "还没有配对过的机器：在要远程启动会话的那台上运行 cca remote pair，在这台上运行 cca remote join";
+
+/// 各台机器上的启动器（没问到的说一句）
+fn ask_all(all: &[Peer]) -> R<far::Seen> {
+    let seen = far::fetch_all(all, false, 8)?;
+    for (_, why, asked) in &seen.errors {
+        crate::err!("别的机器上的模板{}：{why}", if asked.is_some() { "没查到" } else { "没查" });
+    }
+    Ok(seen)
+}
+
+/// `remote-projects [机器] [--json]`：那台机器的授权目录里能挑哪些项目，一行一个。只有一台让这台机器远程启动时不用写机器。
+/// --json 是给界面 App 的（PROTOCOL 9.5）
+pub fn cmd_remote_projects(args: &[String]) -> R<()> {
+    let (mut who, mut as_json) = (None, false);
+    for a in args {
+        match a.as_str() {
+            "--json" if !as_json => as_json = true,
+            s if !s.starts_with("--") && who.is_none() => who = Some(s),
+            _ => return fail(EXIT_USAGE, "用法：cca remote projects [机器] [--json]"),
+        }
+    }
+    let all = peers::load();
+    if all.is_empty() {
+        return fail(EXIT_NOT_FOUND, NO_PEERS);
+    }
+    let seen = ask_all(&all)?;
+    let l = match launchers_on(&seen, &all, who).as_deref() {
+        Ok([one]) => *one,
+        Ok([]) => return fail(EXIT_NOT_FOUND, "配对过的机器现在都没让这台机器远程启动会话"),
+        Ok(some) => {
+            let names: Vec<&str> = some.iter().map(|l| l.peer.as_str()).collect();
+            return fail(EXIT_USAGE, &format!("说一下是哪台机器：cca remote projects 机器（{}）", names.join("、")));
+        }
+        Err((code, why)) => return fail(*code, why),
+    };
+    let got = match way_to(l, &all)? {
+        Ok(way) => projects_on(l, &way)?,
+        Err(no) => Err(no),
+    };
+    let p = match got {
+        Ok(p) => p,
+        Err((code, why)) => return fail(code, &why),
+    };
+    if as_json {
+        let list = |v: &[String]| V::from(v.iter().map(|d| V::from(d.as_str())).collect::<Vec<V>>());
+        let doc = dict! {
+            "version" => 1, "kind" => "remote_projects", "peer" => l.pid.as_str(), "machine" => l.peer.as_str(),
+            "roots" => list(&p.roots), "dirs" => list(&p.dirs), "recent" => p.recent, "more" => p.more, "partial" => p.part
+        };
+        crate::out!("{}", json::dumps(&V::Dict(doc), json::LINE));
+        return Ok(());
+    }
+    for d in &p.dirs {
+        crate::out!("{d}");
+    }
+    p.notes();
+    Ok(())
+}
+
 /// 起来的会话等它在服务器上登记好（连着服务器）；FRESH_FOR 秒还没有是 None
 fn fresh(srv: &Server, peer: &Peer, sid: &str) -> Option<Far> {
     let end = monotonic() + FRESH_FOR;
@@ -342,18 +604,19 @@ fn fresh(srv: &Server, peer: &Peer, sid: &str) -> Option<Far> {
 pub fn cmd_remote_launch(args: &[String]) -> R<()> {
     let mut pos: Vec<&str> = Vec::new();
     let (mut line, mut size, mut digest, mut as_json) = (None::<String>, None::<Size>, None::<String>, false);
-    let mut account = None::<String>;
+    let (mut account, mut dir) = (None::<String>, None::<String>);
     let mut review = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--json" if !as_json => as_json = true,
             "--review" => review = true,
-            "--line" | "--size" | "--digest" | "--account" => {
+            "--line" | "--size" | "--digest" | "--account" | "--dir" => {
                 let Some(v) = it.next() else { return usage() };
                 match a.as_str() {
                     "--line" if line.is_none() => line = Some(v.clone()),
                     "--account" if account.is_none() && !v.trim().is_empty() => account = Some(v.clone()),
+                    "--dir" if dir.is_none() && !v.trim_matches('/').trim().is_empty() => dir = Some(v.clone()),
                     "--size" if size.is_none() => match parse_size(v) {
                         Some(s) => size = Some(s),
                         None => return usage(),
@@ -370,23 +633,19 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
             s => pos.push(s),
         }
     }
-    let told = as_json || review || line.is_some() || size.is_some() || digest.is_some() || account.is_some();
+    let told = as_json || review || [&line, &digest, &account, &dir].iter().any(|x| x.is_some()) || size.is_some();
     if pos.len() > 2 || (pos.is_empty() && told) {
         return usage();
     }
     let all = peers::load();
     if all.is_empty() {
-        let why = "还没有配对过的机器：在要远程启动会话的那台上运行 cca remote pair，在这台上运行 cca remote join";
         if pos.is_empty() {
-            crate::err!("{why}");
+            crate::err!("{NO_PEERS}");
             return Ok(());
         }
-        return fail(EXIT_NOT_FOUND, why);
+        return fail(EXIT_NOT_FOUND, NO_PEERS);
     }
-    let seen = far::fetch_all(&all, false, 8)?;
-    for (_, why, asked) in &seen.errors {
-        crate::err!("别的机器上的模板{}：{why}", if asked.is_some() { "没查到" } else { "没查" });
-    }
+    let seen = ask_all(&all)?;
 
     // 不写模板：列出能用的
     if pos.is_empty() {
@@ -394,11 +653,12 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
             crate::err!("配对过的机器上现在都没有能用的模板（那台机器上要先 cca remote template add，再 cca remote allow 这台机器的名字 launch on）");
             return Ok(());
         }
-        let mut pick = false;
+        let (mut pick, mut place) = (false, false);
         for l in &seen.launchers {
             for t in &l.templates {
                 crate::out!("{}", row(l, t));
                 pick = pick || choices(l, t).is_some_and(|c| c.len() > 1);
+                place = place || t.pick;
             }
             if !l.online {
                 crate::err!("「{}」暂时没连着服务器：它上面的模板现在起不了", l.peer);
@@ -408,6 +668,9 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
             if l.more > 0 {
                 crate::err!("「{}」上还有 {} 个模板没列出来（说明里放不下）", l.peer, l.more);
             }
+        }
+        if place {
+            crate::err!("「启动时选项目」的在终端里会问，也能写 --dir 项目（cca remote projects [机器] 看能选哪些）");
         }
         if pick {
             crate::err!("起的时候用 --account 挑账号（能挑的只有一个时不用写）：cca remote launch [机器] 模板 --account 账号");
@@ -421,26 +684,9 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
         [m, t] => (Some(*m), *t),
         _ => return usage(),
     };
-    let launchers: Vec<&FarLauncher> = match who {
-        None => seen.launchers.iter().collect(),
-        Some(m) => {
-            let peer = match peers::find(&all, m) {
-                Ok(p) => p,
-                Err(why) => return fail(EXIT_NOT_FOUND, &why),
-            };
-            let mine: Vec<&FarLauncher> = seen.launchers.iter().filter(|l| l.pid == peer.pid).collect();
-            if mine.is_empty() && seen.asked.contains(&peer.pid) {
-                let why = format!(
-                    "「{}」现在没让这台机器远程启动会话（那台机器上要运行 cca remote allow 这台机器的名字 launch on，它的启动器也要在运行）",
-                    peer.name
-                );
-                return fail(EXIT_NOT_FOUND, &why);
-            }
-            if mine.is_empty() {
-                return fail(EXIT_RELAY, &format!("没问到「{}」上有哪些模板", peer.name));
-            }
-            mine
-        }
+    let launchers = match launchers_on(&seen, &all, who) {
+        Ok(v) => v,
+        Err((code, why)) => return fail(code, &why),
     };
     let low = wanted.to_ascii_lowercase();
     let hits: Vec<(&FarLauncher, &FarTemplate)> = launchers
@@ -480,24 +726,55 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
             return fail(EXIT_USAGE, &why);
         }
     }
-    if !l.online {
-        return fail(EXIT_RELAY, &format!("「{}」暂时没连着服务器：过一会儿再试", l.peer));
-    }
-    if l.busy {
-        return fail(EXIT_RELAY, &format!("「{}」没有回应（可能睡着了）：过一会儿再试", l.peer));
+    match (t.pick, &dir) {
+        (false, Some(_)) => {
+            return fail(EXIT_USAGE, &format!("模板「{}」写好了在哪个文件夹启动（{}），不能 --dir", t.name, t.dir));
+        }
+        (true, None) if as_json => {
+            let why = format!("模板「{}」启动时要选项目：加上 --dir 项目（cca remote projects 看能选哪些）", t.name);
+            return fail(EXIT_USAGE, &why);
+        }
+        _ => {}
     }
     let size = clamp(size.or_else(|| if as_json { None } else { pty::get_size(0) }).unwrap_or(DEFAULT_SIZE));
-    let (Some(peer), Some(secret)) = (all.iter().find(|p| p.pid == l.pid), peers::secret(&l.pid)) else {
-        return fail(EXIT_RELAY, &format!("和「{}」配对的密钥读不到了：两边重新配对（cca remote pair / cca remote join）", l.peer));
+    let way = match way_to(l, &all)? {
+        Ok(w) => w,
+        Err((code, why)) => return fail(code, &why),
     };
-    let srv = match relay::server_of(peer.hub)? {
-        Ok(s) => s,
-        Err(why) => return fail(EXIT_RELAY, &why),
+
+    // 在哪个项目里启动：写了路径的原样交给那台机器核对（这台机器的 shell 把 ~ 换成了自己的主目录：换回来），写了名字的照它列的找，没写的问
+    let mut asked = f64::NEG_INFINITY;
+    let place = match dir.as_deref() {
+        _ if !t.pick => None,
+        Some(d) if d.starts_with('~') || d.starts_with('/') => Some(home_tilde(&path::normpath(d))),
+        name => {
+            let p = match projects_on(l, &way)? {
+                Ok(p) => p,
+                Err((code, why)) => return fail(code, &why),
+            };
+            asked = monotonic();
+            let picked = match name {
+                Some(n) => p.find(&path::normpath(n)),
+                None => p.ask(&l.peer).ok_or((EXIT_DECLINED, String::new())),
+            };
+            match picked {
+                Ok(d) => Some(d),
+                Err((EXIT_DECLINED, _)) => {
+                    crate::err!("没有启动");
+                    return exit(EXIT_DECLINED);
+                }
+                Err((code, why)) => return fail(code, &why),
+            }
+        }
     };
-    let way = far::Way { srv, peer: peer.clone(), secret, member: None };
 
     // 进启动器、说要起哪个、等回话
-    crate::err!("正在「{}」上用模板「{}」新建会话…", l.peer, t.name);
+    crate::err!(
+        "正在「{}」上用模板「{}」{}新建会话…",
+        l.peer,
+        t.name,
+        place.as_ref().map(|d| format!("在 {d} 里")).unwrap_or_default()
+    );
     let ask = dict! {
         "v" => 1, "t" => t.id.as_str(), "h" => digest.as_deref().unwrap_or(&t.digest),
         "c" => i64::from(size.cols), "r" => i64::from(size.rows)
@@ -508,6 +785,9 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
     if let Some(a) = acct {
         ask.set("a", a.id.as_str());
     }
+    if let Some(d) = &place {
+        ask.set("d", d.as_str());
+    }
     if review {
         ask.set("rv", true);
     }
@@ -516,30 +796,22 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
         .map(|s| s.split(',').filter(|g| g.starts_with("risk_conflict")).map(str::to_string).collect())
         .unwrap_or_default();
     let mut waited = false;
+    // 启动器隔 JOIN_GAP 秒才接同一台设备一次：刚问过有哪些项目的等够了再去
+    let soon = asked + JOIN_GAP + 0.2 - monotonic();
+    if soon > 0.0 {
+        sleep(soon);
+    }
     let sid = loop {
-        let mut tun = match attach::dial(&l.sid, &way)? {
-            Ok(tun) => tun,
-            Err(m) if m.code == EXIT_NOT_FOUND && !m.dialed => {
-                return fail(
-                    EXIT_NOT_FOUND,
-                    &format!("「{}」的启动器现在不在（那边刚关掉了远程启动，或者那台机器不在线）", l.peer),
-                );
-            }
-            Err(m) => return fail(m.code, &format!("{}{}", if m.dialed { "没进得了启动器：" } else { "" }, m.why)),
-        };
         if !grants.is_empty() {
             ask.set("g", grants.join(",").as_str());
         }
-        tun.send(&local::frame(local::LAUNCH, json::dumps(&V::Dict(ask.clone()), json::Fmt::new().utf8().compact()).as_bytes()));
-        let got = answer(&mut tun);
-        tun.close();
-        let (code, text, risk) = match got {
+        let (code, text, risk) = match talk(l, &way, &ask, launched)? {
             Ok(Ok(sid)) => break sid,
             Ok(Err(no)) => no,
-            Err(why) => return fail(EXIT_RELAY, why),
+            Err((code, why)) => return fail(code, &why),
         };
-        // 启动器隔 JOIN_GAP 秒才接同一台设备一次：刚答完就再来的等够了再说一次，不算起得太勤
-        if code == "rate" && !grants.is_empty() && !waited {
+        // 刚答完就再来的、App 刚问过有哪些项目的（另一条命令）：也等够了再说一次，不算起得太勤
+        if code == "rate" && (!grants.is_empty() || place.is_some()) && !waited {
             waited = true;
             sleep(JOIN_GAP + 0.2);
             continue;
@@ -563,7 +835,7 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
     if !as_json {
         crate::err!("起好了会话 {}，等它在服务器上登记好…", local::short(&sid));
     }
-    let found = fresh(&way.srv, peer, &sid);
+    let found = fresh(&way.srv, &way.peer, &sid);
     if as_json {
         let session = found.as_ref().map_or(V::None, |f| V::Dict(far_entry(f, &all)));
         let doc = dict! { "version" => 1, "kind" => "remote_launch", "id" => sid.as_str(), "session" => session };
@@ -617,6 +889,9 @@ mod tests {
             "no_account",
             "need_account",
             "no_dir",
+            "need_dir",
+            "bad_dir",
+            "no_roots",
             "bad_args",
             "other_hub",
             "account_busy",
@@ -628,6 +903,31 @@ mod tests {
         ] {
             assert_ne!(refused_text(code, ""), refused_text("bad", ""), "{code}");
         }
+    }
+
+    /// 那台机器说有哪些项目：不是路径的、有看不见的字符的不要，前面几个最近用过的跟着少；照名字找
+    #[test]
+    fn projects_on_the_other_side() {
+        let said = |body: &str| projects(format!(r#"{{"v":1,"ok":true,{body}}}"#).as_bytes());
+        let p = said(
+            r#""roots":["~/Projects","~/work",7],"dirs":["~/Projects/cca","rel","~/a\nb","~/work/Web","~/Projects","~/Projects/web/api","~/work"],"recent":4,"more":3,"part":true"#,
+        );
+        let p = p.expect("看得懂").expect("问到了");
+        assert_eq!(p.roots, ["~/Projects", "~/work"]);
+        assert_eq!(p.dirs, ["~/Projects/cca", "~/work/Web", "~/Projects", "~/Projects/web/api", "~/work"]);
+        assert_eq!((p.recent, p.more, p.part), (2, 3, true));
+        let code = |r: Result<String, No>| r.map_err(|(c, _)| c);
+        assert_eq!(code(p.find("cca")), Ok("~/Projects/cca".to_string()));
+        assert_eq!(code(p.find("web")), Ok("~/work/Web".to_string()), "没有一模一样的：不分大小写");
+        assert_eq!(code(p.find("web/api")), Ok("~/Projects/web/api".to_string()), "写最后几截");
+        assert_eq!(code(p.find("pi")), Err(EXIT_NOT_FOUND), "要整个一截");
+        let twice = FarProjects { dirs: vec!["~/a/x".into(), "~/b/x".into()], ..p.clone() };
+        assert_eq!(code(twice.find("x")), Err(EXIT_USAGE));
+        assert!(twice.find("x").unwrap_err().1.contains("~/a/x、~/b/x"));
+        assert_eq!(p.with("WEB").len(), 2);
+        // 起会话的回话不是这一种；没有那两张单子的看不懂
+        assert_eq!(said(r#""sid":"0123456789abcdef0123456789abcdef""#), None);
+        assert_eq!(projects(br#"{"v":1,"ok":false,"code":"no_roots"}"#), Some(Err(("no_roots".into(), String::new(), None))));
     }
 
     /// 那台机器发现了可以照样启动的风险：照它写的问（清理过），给 App 的事件和 bash 的 consent_choose 记的一个样子，只问还没同意过的
@@ -687,6 +987,7 @@ mod tests {
             host_account: "启动时选账号".into(),
             aid: String::new(),
             dir: "~/work".into(),
+            pick: false,
             args: String::new(),
             line: true,
             model: String::new(),

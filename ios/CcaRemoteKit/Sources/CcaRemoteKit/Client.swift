@@ -643,17 +643,27 @@ public final class RemoteClient: @unchecked Sendable {
 
     /// 请那台机器上的启动器照模板起一个新的会话（Launch.swift）：进启动器（票据、开场白、握手都和接入会话一样），头一帧说要起哪个
     /// （LAUNCH），等它回话（LAUNCHED），从要票据算起最多 20 秒。cols、rows：新会话的大小（LaunchAsk 的范围）；line：开场白（模板
-    /// 能带的才给）；account：挑的账号（LaunchAccount.id；那台电脑上的 cca 是旧版时不给）；review：这个会话打开并行评审（LauncherInfo.reviewer
+    /// 能带的才给）；account：挑的账号（LaunchAccount.id；那台电脑上的 cca 是旧版时不给）；dir：选的项目（要选的模板才给：LaunchTemplate.pick，
+    /// projects 列出来的一个）；review：这个会话打开并行评审（LauncherInfo.reviewer
     /// 说得出由谁评审的才给）；grant：风控冲突确认后带回的授权。起来了回新会话的编号：接着用 Attachment（fresh）接入它
     public func launch(_ peer: Peer, launcher: String, template: LaunchTemplate, cols: Int, rows: Int, line: String? = nil,
-                       account: String? = nil, review: Bool = false, grant: String? = nil) async -> LaunchResult {
+                       account: String? = nil, dir: String? = nil, review: Bool = false, grant: String? = nil) async -> LaunchResult {
         guard let ask = LaunchAsk.frame(id: template.id, digest: template.digest, cols: cols, rows: rows, line: line, account: account,
-                                        review: review, grant: grant) else {
+                                        dir: dir, review: review, grant: grant) else {
             return .failed(RemoteFailure("bad_ask"))
         }
         return await awaitLaunch { events in
             try await self.link(peer, sid: launcher, cols: cols, rows: rows, readOnly: false, first: ask,
                                 queue: DispatchQueue(label: "cca.remote.launch"), events: events)
+        }
+    }
+
+    /// 问那台机器起会话时能选哪些项目（Projects.swift，没写文件夹的模板用）：和 launch 一样进启动器（票据、开场白、握手），头一帧是问的那一句，等它回话
+    /// （LAUNCHED），从要票据算起最多 20 秒。只问，不起会话
+    public func projects(_ peer: Peer, launcher: String) async -> ProjectsResult {
+        await awaitReply(timeout: LaunchWait.timeout, read: ProjectsResult.parse) { events in
+            try await self.link(peer, sid: launcher, cols: 80, rows: 24, readOnly: false, first: LaunchAsk.projects,
+                                queue: DispatchQueue(label: "cca.remote.projects"), events: events)
         }
     }
 

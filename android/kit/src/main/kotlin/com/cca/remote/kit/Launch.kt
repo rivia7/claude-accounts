@@ -1,5 +1,5 @@
-// 远程启动（Launch.swift；docs/dev/ios.md「新建会话（远程启动）」）：允许远程启动的手机挑那台电脑上写好的一个模板（工具、文件夹、参数）和
-// 那台电脑上这个工具的一个账号（3.7.10 起模板不带账号：说明里的 accounts），那台电脑起一个新的会话，手机接着接入它。那台电脑上常驻的
+// 远程启动（Launch.swift；docs/dev/ios.md「新建会话（远程启动）」）：允许远程启动的手机挑那台电脑上写好的一个模板（工具、参数）、在哪个项目里起
+// （模板没写文件夹的：Projects.kt）和那台电脑上这个工具的一个账号（3.7.10 起模板不带账号：说明里的 accounts），那台电脑起一个新的会话，手机接着接入它。那台电脑上常驻的
 // 启动器（cli/src/cmd/remote/launch.rs）在服务器上登记成一个“会话”，它的说明（有哪些模板）用另一把密钥封给这台手机（launchOpen：旧的 App
 // 拿会话说明的密钥解不开，当它不存在）。点了模板：进启动器（和接入会话一样的票据、开场白、握手），头一帧说要起哪个（LAUNCH，不发 HELLO），
 // 等它回话（LAUNCHED）。格式见 server/README.md「启动器」，和辅助程序的 launch.rs、template.rs、crypto.rs 的 launch_seal，
@@ -27,7 +27,7 @@ data class LaunchTemplate(
     val account: String,
     /** 账号摘要（和账号的状态、会话的说明里的一样；那台电脑不在 Team 里时、3.7.10 起能挑的不止一个时是空的） */
     val aid: String = "",
-    /** 文件夹（~/… 的样子） */
+    /** 文件夹（~/… 的样子）；要选项目的（pick）是那台电脑写的一句话（「启动时选项目」） */
     val dir: String,
     /** 参数（照 shell 的写法引起来、空格隔开；太长的截断了，最后是 …） */
     val args: String,
@@ -39,6 +39,8 @@ data class LaunchTemplate(
     val fast: Boolean? = null,
     /** 带着「协作」的模板（说明里的 sw）：起的会话当多账号协作的领队；普通的模板、那台电脑上的 cca 是旧版的是 null */
     val swarm: LaunchSwarm? = null,
+    /** 模板没写文件夹，起的时候要选一个项目（说明里的 p，4.2.8 起）：先 RemoteClient.projects 问那台电脑能选哪些，选的带回去（LAUNCH 的 d） */
+    val pick: Boolean = false,
 ) {
     companion object {
         /** 模板的工具只能是这几个 */
@@ -112,7 +114,10 @@ data class LauncherInfo(
     val canLaunch: Boolean = true,
     /** 这台手机能管理那台电脑（说明里的 m，3.8.0 起；Manage.kt） */
     val canManage: Boolean = false,
-    /** 这台手机能续接那台电脑上以前的会话（说明里的 rs；旧版的 cca 没有这一项）：LaunchAsk 的 session，和远程启动分开允许 */
+    /**
+     * 这台手机能续接那台电脑上以前的会话（说明里的 rs；旧版的 cca 没有这一项）：LaunchAsk 的 session。能操作那台电脑的手机都能，不用另外允许
+     * （4.2.6、4.2.7 的 cca 要另外打开）
+     */
     val canResume: Boolean = false,
 ) {
     /** 用这个模板起会话时能挑的账号（模板的那个工具的）；那台电脑上的 cca 是旧版时是 null（Swift 的 accounts(for:)） */
@@ -154,7 +159,7 @@ fun launchKeys(p: ByteArray): SealKeys = SealKeys(Mac(hmac(p, utf8("cca-remote/v
 /**
  * 解开启动器的说明：认证带着配对编号、启动器的编号（别的配对的、别的密钥封的、会话的说明都解不开）；不是 v1 的是 null。
  * 模板：编号、摘要、工具不是那个样子的不要，编号和前面留下的重复的不要（留头一个）；字照会话的说明那样清理、限长度。另外设的
- * 模型、思考强度、快速模式（mo、ef、fa，3.9.5 起）：不是字的、不是真假的当没设。
+ * 模型、思考强度、快速模式（mo、ef、fa，3.9.5 起）：不是字的、不是真假的当没设。要选项目的（p）只认 true。
  * 能挑的账号（accounts）同样：编号、工具不是那个样子的、编号重复的不要；没有这一项（旧版的 cca）是 null，不是列表的当作空的
  * （和辅助程序 far.rs 的 launcher_of 一样）。能打开并行评审的工具（rv）：不认识的工具、自己评自己的不要；没有这一项是 null，不是对象的当作空的。
  * launch 是 false 的不能起会话（只让远程管理、续接会话），m 是 true 的能管理那台电脑，rs 是 true 的能续接那台电脑上以前的会话
@@ -177,7 +182,7 @@ fun launchOpen(keys: SealKeys, pid: String, sid: String, blob: Any?): LauncherIn
                 id = id, digest = h, name = clean(t["n"], 40), tool = k, account = clean(t["a"], 64), aid = aid,
                 dir = clean(t["d"], 200), args = clean(t["x"], 300), line = jsonBool(t["l"]) == true,
                 model = clean(t["mo"], 64), effort = clean(t["ef"], 16), fast = jsonBool(t["fa"]),
-                swarm = LaunchSwarm.fromJson(t["sw"]),
+                swarm = LaunchSwarm.fromJson(t["sw"]), pick = jsonBool(t["p"]) == true,
             ),
         )
     }
@@ -212,9 +217,9 @@ fun launchOpen(keys: SealKeys, pid: String, sid: String, blob: Any?): LauncherIn
 }
 
 /**
- * 要起哪个（LAUNCH 帧的内容）：{"v":1,"t":编号,"h":摘要,"c":列,"r":行,"l":开场白,"a":账号,"rv":true}，紧凑的 JSON、非 ASCII 原样、键照这个
- * 先后，没有开场白时不带 l，不说用哪个账号（那台电脑上的 cca 是旧版）时不带 a，不打开并行评审时不带 rv。续接以前的会话时没有 t、h、l，换成
- * "s":会话的编号，不带 a 是用它原来的账号。和辅助程序 launch.rs 的 Ask::parse 是一对：它不认的这里就不发
+ * 要起哪个（LAUNCH 帧的内容）：{"v":1,"t":编号,"h":摘要,"c":列,"r":行,"l":开场白,"a":账号,"d":文件夹,"rv":true}，紧凑的 JSON、非 ASCII 原样、键照这个
+ * 先后，没有开场白时不带 l，不说用哪个账号（那台电脑上的 cca 是旧版）时不带 a，模板写了文件夹的不带 d，不打开并行评审时不带 rv。续接以前的会话时
+ * 没有 t、h、l、d，换成 "s":会话的编号，不带 a 是用它原来的账号。和辅助程序 launch.rs 的 Ask::parse 是一对：它不认的这里就不发
  */
 object LaunchAsk {
     /** 新会话的大小（列、行）的范围 */
@@ -224,6 +229,9 @@ object LaunchAsk {
     /** 开场白最多几个字（按 Unicode 码位数，和辅助程序的 chars().count() 一样） */
     const val lineMax = 500
 
+    /** 选的文件夹的路径最多多少个字节（辅助程序 dirs.rs 的 PATH_MAX） */
+    const val dirMax = 1024
+
     /** LAUNCH 的内容最长多少个字节 */
     const val payloadMax = 4096
 
@@ -232,6 +240,12 @@ object LaunchAsk {
         val u = scalars(s)
         return u.size <= lineMax && !u.all { isWhite(it) } && u.none { Character.getType(it) == Character.CONTROL.toInt() }
     }
+
+    /** 选的文件夹能不能发：有字，不太长，没有控制字符这些看不见的（那台电脑列出来的都是这样的） */
+    fun dirOK(s: String): Boolean = s.isNotEmpty() && utf8(s).size <= dirMax && clean(s, Int.MAX_VALUE) == s
+
+    /** 问那台电脑能选哪些项目的那一帧（不是要起会话） */
+    val projects: ByteArray get() = Frame.make(Frame.launch, utf8("{\"v\":1,\"dirs\":true}"))
 
     /** 远程启动的风控一次性授权能不能发（和辅助程序 launch.rs 的 Ask::parse 一样）：risk_conflict 开头，1～160 个可见 ASCII 字节（0x21～0x7E） */
     fun grantOK(s: String): Boolean {
@@ -243,7 +257,10 @@ object LaunchAsk {
     fun clamp(cols: Int, rows: Int): Pair<Int, Int> =
         minOf(maxOf(cols, this.cols.first), this.cols.last) to minOf(maxOf(rows, this.rows.first), this.rows.last)
 
-    /** LAUNCH 的内容。编号、摘要、账号（LaunchAccount.id）不是那个样子，大小不在范围里，开场白不能发（空的、空白、太长、有控制字符），或者风控授权不像样：null */
+    /**
+     * LAUNCH 的内容。dir：选的文件夹（LaunchProjects.dirs 里的一个；模板写了文件夹的不给）。编号、摘要、账号（LaunchAccount.id）不是那个样子，大小不在
+     * 范围里，开场白不能发（空的、空白、太长、有控制字符），文件夹不能发，或者风控授权不像样：null
+     */
     fun payload(
         id: String,
         digest: String,
@@ -251,11 +268,12 @@ object LaunchAsk {
         rows: Int,
         line: String? = null,
         account: String? = null,
+        dir: String? = null,
         review: Boolean = false,
         grant: String? = null,
     ): ByteArray? {
         if (!lowerHex(id, 8) || !lowerHex(digest, 16)) return null
-        return payload("\"t\":\"$id\",\"h\":\"$digest\"", cols, rows, line, account, review, grant)
+        return payload("\"t\":\"$id\",\"h\":\"$digest\"", cols, rows, line, account, dir, review, grant)
     }
 
     /** 续接以前的一个会话：session 是它的编号（HostResume.id），account 是换成哪个账号（AccountStatus.id；null：用它原来的）。不能发是 null（同上） */
@@ -266,7 +284,7 @@ object LaunchAsk {
         account: String? = null,
         review: Boolean = false,
         grant: String? = null,
-    ): ByteArray? = if (lowerHex(session, 16)) payload("\"s\":\"$session\"", cols, rows, null, account, review, grant) else null
+    ): ByteArray? = if (lowerHex(session, 16)) payload("\"s\":\"$session\"", cols, rows, null, account, null, review, grant) else null
 
     private fun payload(
         what: String,
@@ -274,6 +292,7 @@ object LaunchAsk {
         rows: Int,
         line: String?,
         account: String?,
+        dir: String?,
         review: Boolean,
         grant: String?,
     ): ByteArray? {
@@ -286,6 +305,10 @@ object LaunchAsk {
         if (account != null) {
             if (!lowerHex(account, 16)) return null
             s.append(",\"a\":\"$account\"")
+        }
+        if (dir != null) {
+            if (!dirOK(dir)) return null
+            s.append(",\"d\":").append(quoted(dir))
         }
         if (review) s.append(",\"rv\":true")
         if (grant != null) {
@@ -304,10 +327,11 @@ object LaunchAsk {
         rows: Int,
         line: String? = null,
         account: String? = null,
+        dir: String? = null,
         review: Boolean = false,
         grant: String? = null,
     ): ByteArray? =
-        payload(id, digest, cols, rows, line, account, review, grant)?.let { Frame.make(Frame.launch, it) }
+        payload(id, digest, cols, rows, line, account, dir, review, grant)?.let { Frame.make(Frame.launch, it) }
 
     /** 续接以前的一个会话的那一帧（Swift 的 frame(session:)） */
     fun resumeFrame(
@@ -391,14 +415,14 @@ sealed class LaunchResult {
     data class RiskConfirm(val prompt: LaunchRiskPrompt) : LaunchResult()
 
     /**
-     * 启动器说不起：原因码（denied、changed、need_account、risk_blocked……，续接会话的另有 no_record、running，App 的说法照它说）、那台电脑写的
+     * 启动器说不起：原因码（denied、changed、need_account、bad_dir、risk_blocked……，续接会话的另有 no_record、running，App 的说法照它说）、那台电脑写的
      * 原因（清理过，可能是空的）
      */
     data class Refused(val code: String, val text: String) : LaunchResult()
 
     /**
      * 没等到启动器回话。原因是服务器、这一头的（RemoteFailure 的那些：unreachable、no_session……）、连接关掉的那几个词（Link：
-     * nohost、lost、refused……），另有 timeout（20 秒没回话）、cancelled（调用方不等了）、bad_ask（大小、开场白不能发）
+     * nohost、lost、refused……），另有 timeout（20 秒没回话）、cancelled（调用方不等了）、bad_ask（大小、开场白、选的文件夹不能发）
      */
     data class Failed(val failure: RemoteFailure) : LaunchResult()
 
@@ -462,7 +486,7 @@ fun awaitLaunch(timeout: Double = LaunchWait.timeout, open: (Link.Events) -> Lin
     awaitReply(timeout, LaunchResult::parse, { LaunchResult.Failed(it) }, open)
 
 object LaunchWait {
-    /** 起会话：从要票据算起，最多等这么久（秒） */
+    /** 起会话、问能选哪些项目：从要票据算起，最多等这么久（秒）。那台电脑读一遍授权目录最多 8 秒（dirs.rs 的 LIST_WAIT） */
     const val timeout = 20.0
 }
 

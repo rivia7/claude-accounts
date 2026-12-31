@@ -47,12 +47,15 @@ struct HelloDoc: CcaDocument, Equatable {
     /// 新建会话（`remote list --json` 的 `peer_launchers`、`cca remote launch … --json`，PROTOCOL 9.5）。旧版 cca 没有这个字段：
     /// 只有手机能打开，App 不给「新建会话…」
     var remoteLaunchMachines: Int?
+    /// 模板可以不写文件夹（4.2.8 起）：启动的那一头从授权目录里挑一个项目（`cca remote dirs`、`remote template list --json` 的 `dirs`、
+    /// `cca remote projects`、`cca remote launch … --dir`，PROTOCOL 9.4、9.5）。旧版 cca 没有这个字段：模板必须写文件夹
+    var remoteDirs: Int?
     /// 有远程管理（2026-11-28 起：手机上让这台 Mac 马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转，
     /// `cca remote allow <配对的 id> manage on|off`，`remote list --json` 的 `peers[].manage`，PROTOCOL 9.2）。旧版 cca 没有这个字段：
     /// App 不给「允许远程管理」
     var remoteManage: Int?
-    /// 能续接以前的会话（`cca resume <会话的 id> [@账号] [--review]`，`cost_sessions[]`、`reviews[]` 的 `resume`，手机上续接的开关 `peers[].resume`，
-    /// PROTOCOL 2.1、6、9.2）。旧版 cca 没有这个字段：App 不给「续接」和「允许续接会话」（旧版会把 `resume` 当成启动账号的参数）
+    /// 能续接以前的会话（`cca resume <会话的 id> [@账号] [--review]`，`cost_sessions[]`、`reviews[]` 的 `resume`，PROTOCOL 2.1、6）。
+    /// 旧版 cca 没有这个字段：App 不给「续接」（旧版会把 `resume` 当成启动账号的参数）
     var resume: Int?
     /// 全屏显示的终端能叫会话照它排（3.9.3 起：`cca remote attach` 认 App 写进终端的 `ESC _ cca;fill=1 ESC \`，PROTOCOL 9.3）。
     /// 旧版 cca 没有这个字段：App 不写（旧的接入端会把这一句当成按键送给会话），全屏时会话照旧取各处都画得下的大小
@@ -126,6 +129,7 @@ struct HelloDoc: CcaDocument, Equatable {
         case remoteWeb = "remote_web"
         case remoteLaunch = "remote_launch"
         case remoteLaunchMachines = "remote_launch_machines"
+        case remoteDirs = "remote_dirs"
         case remoteManage = "remote_manage"
         case remoteFill = "remote_fill"
         case remoteRename = "remote_rename"
@@ -170,6 +174,7 @@ struct HelloDoc: CcaDocument, Equatable {
         remoteWeb = c.int(.remoteWeb)
         remoteLaunch = c.int(.remoteLaunch)
         remoteLaunchMachines = c.int(.remoteLaunchMachines)
+        remoteDirs = c.int(.remoteDirs)
         remoteManage = c.int(.remoteManage)
         resume = c.int(.resume)
         remoteFill = c.int(.remoteFill)

@@ -209,8 +209,10 @@ pub struct FarTemplate {
     pub host_account: String,
     /// 账号摘要（同会话的说明；那台机器不在 Team 里时是空的）
     pub aid: String,
-    /// 文件夹（`~/…` 的样子）
+    /// 文件夹（`~/…` 的样子）；启动时要挑的（pick）是那台机器写的一句话
     pub dir: String,
+    /// 在哪个文件夹启动要挑（说明的 `p`，4.2.8 起）：先问那台机器有哪些项目，起的时候说一个（LAUNCH 的 `d`）
+    pub pick: bool,
     /// 参数（给人看的一行，太长的截断了）
     pub args: String,
     /// 能不能带开场白
@@ -557,6 +559,7 @@ fn launcher_of(doc: &Dict) -> Option<Opened> {
             account,
             aid: t.str("aid").filter(|a| peers::hex32(a)).map(|a| a.to_string()).unwrap_or_default(),
             dir: text("d", 200),
+            pick: t.get("p").and_then(|v| v.as_bool()) == Some(true),
             args: text("x", 300),
             line: t.get("l").and_then(|v| v.as_bool()) == Some(true),
             model: text("mo", 64),
@@ -922,7 +925,8 @@ mod tests {
             {{"i":"0A1B2C3D","h":"0011223344556677","n":"大写的编号","k":"claude"}},
             {{"i":"1a1b1c1d","h":"00112233","n":"摘要太短","k":"claude"}},
             {{"i":"2a2b2c2d","h":"0011223344556677","n":"不认识的工具","k":"vim"}},
-            {{"i":"3a3b3c3d","h":"0011223344556677","n":"{long}","k":"agy","aid":"not-hex","l":"yes","mo":7,"fa":"on"}},
+            {{"i":"3a3b3c3d","h":"0011223344556677","n":"{long}","k":"agy","aid":"not-hex","l":"yes","mo":7,"fa":"on","p":1}},
+            {{"i":"4a4b4c4d","h":"0011223344556677","n":"要挑项目","k":"codex","d":"启动时选项目","p":true}},
             "不是对象"]}}"#
         );
         let opened = launcher_of(&doc(&good)).expect("认得");
@@ -931,7 +935,7 @@ mod tests {
         assert_eq!(opened.accounts, None, "旧版的 cca 写的：没有能挑的账号（模板用它自己的）");
         assert_eq!(
             rows.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
-            ["0a1b2c3d", "3a3b3c3d"],
+            ["0a1b2c3d", "3a3b3c3d", "4a4b4c4d"],
             "编号重复的、样子不对的、不认识的工具不要"
         );
         let (a, b) = (&rows[0], &rows[1]);
@@ -944,6 +948,7 @@ mod tests {
         assert_eq!((a.dir.as_str(), a.args.as_str(), a.line), ("~/work", "--model opus", true));
         assert_eq!((a.model.as_str(), a.effort.as_str(), a.fast), ("opus[1m]", "high", Some(false)), "另外设的模型这些照样清理");
         assert_eq!((b.model.as_str(), b.effort.as_str(), b.fast), ("", "", None), "不是字、不是真假的当没设");
+        assert_eq!((a.pick, b.pick, rows[2].pick), (false, false, true), "旧版的都写着文件夹；不是真假的当没有");
         assert_eq!(b.name.chars().count(), 40, "名字最多 40 个字");
         assert_eq!(
             (b.account.as_str(), b.aid.as_str(), b.dir.as_str(), b.args.as_str(), b.line),

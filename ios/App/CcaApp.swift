@@ -3,7 +3,7 @@ import SwiftUI
 
 /// iOS 上的 cca：接入电脑上开着的远程会话（docs/dev/ios.md）。
 /// 启动参数（截图、界面测试用，ios/test.sh）：`-demo` 进演示模式；
-/// `-screen list|accounts|account|stats|cost|cost-sessions|cost-sessions-usd|review-map|account-cost|sharing|terminal|terminal-full|terminal-keys|pair|settings|launch|launch-pick|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|deck-full|deck-keys|widgets|widgets-more|account-fp|account-actual|swarm-board|swarm-route|share|share-control|share-link|shared-only|shared-ask` 直接打开那一页
+/// `-screen list|accounts|account|stats|cost|cost-sessions|cost-sessions-usd|review-map|account-cost|sharing|terminal|terminal-full|terminal-keys|pair|settings|launch|launch-pick|launch-project|launch-projects|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|deck-full|deck-keys|widgets|widgets-more|account-fp|account-actual|swarm-board|swarm-route|share|share-control|share-link|shared-only|shared-ask` 直接打开那一页
 /// （演示模式里；list 是远程会话，accounts 是总览，account 是总览里第一个账号的那一页，account-cost 是从折合金额页点进去的那一页，
 /// account-fp 是同一页滚到「模型检测」，account-actual 是滚到「实际模型」（Gemini 的账号才有这一节），
 /// cost-sessions 是折合金额页上点进去的「会话与评审」、展开一个，cost-sessions-usd 是同一页按金额排，review-map 是同一页的「评审导图」、展开一个评审；
@@ -186,12 +186,13 @@ struct CcaApp: App {
                 try? await Task.sleep(for: .seconds(2))
                 model.terminal?.hideKeyboard()
             }
-        case "launch", "launch-pick":
+        case "launch", "launch-pick", "launch-project", "launch-projects":
             // 新建会话：头一台有启动器的电脑。launch-pick 是从它的 ChatGPT 账号那一页点进来的（能用的模板只有一个，先选上了）：多出「用哪个账号」、
-            // 「并行评审」的开关、开场白
+            // 「并行评审」的开关、开场白。launch-project 是选了一个没写文件夹的模板（多出「在哪个项目里启动」），launch-projects 是点进去的「选择项目」
             if let p = model.peers.first(where: { model.launcher($0) != nil }) {
                 let a = screen == "launch-pick" ? model.status(p)?.accounts.first { $0.tool == "codex" } : nil
-                model.launchFor = LaunchTarget(peer: p, account: a?.id)
+                let t = screen.hasPrefix("launch-project") ? model.launcher(p)?.info.templates.first { $0.pick } : nil
+                model.launchFor = LaunchTarget(peer: p, account: a?.id, template: t?.id, choosing: screen == "launch-projects")
             }
         case "sort":
             // 会话列表在「排序」

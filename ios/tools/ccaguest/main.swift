@@ -3,7 +3,7 @@
 //   pair <链接>             配对；stdout：peer 配对编号 名字，没成是 fail 原因（退出码 1）。共享一个会话的链接（cca-remote://share）也是它：
 //                           stdout：share 编号 会话编号 名字
 //   list                    一行一个 JSON：配对过的机器（没有 sid；served：服务器转不转账号的状态，status：那台机器放上来的账号的状态，
-//                           没有是 null；launcher：那台机器的启动器 {sid, online, machine, more, t: [模板 {i, h, n, k, a, aid, d, x, l}],
+//                           没有是 null；launcher：那台机器的启动器 {sid, online, machine, more, t: [模板 {i, h, n, k, a, aid, d, x, l, p}],
 //                           accounts: [能挑的账号 {i, k, n, aid}]（旧版的 cca 没有：null）}，没有是 null）、它上面的会话（有 sid；
 //                           end：这台手机结束得了它；alias：别名；rename、image：这台手机改得了名、贴得了图片；lan：宿主在局域网里的地址；
 //                           review：并行评审等着定的意见、谁在评，同 attach 说的那个 JSON，没有是 null；can_share、shared：这台手机共享得了它、现在
@@ -23,10 +23,13 @@
 //                           （Attachment.restartReview）。stderr 说 reviewed 结果（ok|stale|off|offline：ReviewDecision 的名字；没回话以前 stdin
 //                           读到头断开了的是 off）。--review 后面不是 pass、decline、new 的：stdout fail usage（退出码 1）
 //   rename 配对编号 会话编号 别名   给会话起别名（RemoteClient.rename；空的是去掉）：stdout renamed 宿主回的别名，没成是 fail 原因（退出码 1）
-//   launch 配对编号 模板编号 [--size 列x行] [--line 开场白] [--account 账号的编号] [--review]   远程启动（大小默认 80x24）：先列一遍找
-//                           那台机器的启动器；--account、--review（这个会话打开并行评审）原样放进 LAUNCH（不查是不是能挑的、打不打得开）。
+//   launch 配对编号 模板编号 [--size 列x行] [--line 开场白] [--account 账号的编号] [--dir 文件夹] [--review]   远程启动（大小默认 80x24）：
+//                           先列一遍找那台机器的启动器；--account、--dir（选的项目）、--review（这个会话打开并行评审）原样放进 LAUNCH（不查是不是
+//                           能挑的、能选的、打不打得开）。
 //                           stdout：launched 新会话的编号，没起是 refused 原因码
 //                           原因、没问到是 fail 原因（退出码 1）
+//   projects 配对编号        问那台机器起会话时能选哪些项目（RemoteClient.projects）：stdout 一行 JSON：{roots: [授权目录], dirs: [能选的文件夹],
+//                           recent, more, part}，没让、没有是 refused 原因码 原因，没问到是 fail 原因（退出码 1）
 //   resume 配对编号 会话的编号 [--size 列x行] [--account 账号的编号] [--review] [--grant 授权]   续接那台机器上以前的一个会话（会话的编号是 list 里
 //                           sessions、reviews 每一项的 resume 给的）：参数、stdout 同 launch
 //   share 配对编号 list 会话编号 | to 会话编号 设备编号,… 多久 [--control] [--granted] | link 会话编号 多久 [--granted] | stop 共享编号
@@ -399,7 +402,7 @@ let client = RemoteClient(store: DirStore(URL(fileURLWithPath: store)), deviceNa
 func launcherJSON(_ l: HostLauncher) -> [String: Any] {
     let t: [[String: Any]] = l.info.templates.map { x in
         ["i": x.id, "h": x.digest, "n": x.name, "k": x.tool, "a": x.account, "aid": x.aid, "d": x.dir, "x": x.args, "l": x.line,
-         "mo": x.model, "ef": x.effort, "fa": x.fast.map { $0 as Any } ?? NSNull(), "sw": x.swarm.map(swarmJSON) ?? NSNull()]
+         "mo": x.model, "ef": x.effort, "fa": x.fast.map { $0 as Any } ?? NSNull(), "sw": x.swarm.map(swarmJSON) ?? NSNull(), "p": x.pick]
     }
     let accounts: Any = l.info.accounts.map { list in
         list.map { a -> [String: Any] in ["i": a.id, "k": a.tool, "n": a.name, "aid": a.aid] }
@@ -661,6 +664,7 @@ case "launch", "resume":
     let line = args.firstIndex(of: "--line").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
     let account = args.firstIndex(of: "--account").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
     let grant = args.firstIndex(of: "--grant").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+    let dir = args.firstIndex(of: "--dir").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
     Task {
         guard let l = await client.list().first(where: { $0.peer.pid == peer.pid })?.launcher else {
             print("fail no_launcher")
@@ -675,7 +679,8 @@ case "launch", "resume":
                 print("fail no_template")
                 finish(1)
             }
-            got = await client.launch(peer, launcher: l.sid, template: t, cols: cols, rows: rows, line: line, account: account, review: review, grant: grant)
+            got = await client.launch(peer, launcher: l.sid, template: t, cols: cols, rows: rows, line: line, account: account, dir: dir,
+                                      review: review, grant: grant)
         }
         switch got {
         case .launched(let sid):
@@ -685,6 +690,29 @@ case "launch", "resume":
             let cs = p.choices.map { "\($0.grant)=\($0.label)" }.joined(separator: ",")
             print("risk_confirm \(p.scope)\t\(p.title)\t\(p.text)\t\(p.how)\t\(cs)")
             finish(2)
+        case .refused(let code, let text):
+            print("refused \(code) \(text)")
+            finish(1)
+        case .failed(let f):
+            print("fail \(f.code)")
+            finish(1)
+        }
+    }
+case "projects":
+    guard args.count == 2, let peer = client.peers().first(where: { $0.pid == args[1] }) else {
+        print("fail no_peer")
+        finish(1)
+    }
+    Task {
+        guard let l = await client.list().first(where: { $0.peer.pid == peer.pid })?.launcher else {
+            print("fail no_launcher")
+            finish(1)
+        }
+        switch await client.projects(peer, launcher: l.sid) {
+        case .listed(let p):
+            let j: [String: Any] = ["roots": p.roots, "dirs": p.dirs, "recent": p.recent, "more": p.more, "part": p.partial]
+            print(String(decoding: try! JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]), as: UTF8.self))
+            finish(0)
         case .refused(let code, let text):
             print("refused \(code) \(text)")
             finish(1)

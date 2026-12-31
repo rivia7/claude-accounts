@@ -6222,6 +6222,13 @@ ok "界面 App 里显示配对码：同意当场问，配对码在一页只显�
 # 先把上一个配对的结果留着（dj），这一段用自己的变量。服务器按设备限流（每秒 0.5 个、最多攒 30 个），上面配对的那些把这台 Mac 的
 # 配额用得差不多了：先重启它（状态文件留着，记下的配对都在），配额从头算
 gl_down; gl_upr
+# 等手机、别的电脑来新建、续接会话的后台进程（macOS 上是用户的 LaunchAgent：假的 launchctl 照 launchd 那样起它，它连着阁楼组的服务器）。
+# lal：这台机器上的配对、启动器（--local：不问服务器，它按设备限流）
+LAF="$H/Library/LaunchAgents/local.cca.remote-launcher.plist"; LAG="gui/$(id -u)/local.cca.remote-launcher"; LAP="$T/launchd/gui.local.cca.remote-launcher.pid"
+DPID="${dj%% *}"
+lal() { run cca remote list --local --json 2>/dev/null </dev/null; }
+la_up() { local i; for i in $(seq 1 100); do run cca remote launcher 2>/dev/null | grep -q "后台进程：在运行" && return 0; sleep 0.1; done; return 1; }
+la_old=no; [ ! -e "$LAF" ] || la_old=yes; : > "$T/launchctl.log"   # 只和电脑（dan-air）配对的时候没装
 ssh-keygen -q -t ed25519 -N '' -C phone -f "$T/phone" >/dev/null 2>&1
 out=$(run CCA_TTY="$(ans y)" cca remote pair --phone 2>&1); rc3=$?
 sess '{"consent.remote_pair":[{"v":"y"}],"remote.pair_web":[null]}' -- cca remote pair --web > "$T/rpw.out" 2>&1 & RPP=$!
@@ -6230,7 +6237,7 @@ WCODE=""; for i in $(seq 1 150); do WCODE=$("$TESTBIN" run -s "a1=$T/ev.jsonl" '
 wj=$(DPAIR_KEY="$T/phone" dpair web "$WCODE" 2>&1); rc2=$?; wait "$RPP"; rc=$?
 cp "$T/ev.jsonl" "$T/guifx3/prompts_remote_pair_web.jsonl"
 out2=$(run cca remote list --json 2>/dev/null </dev/null); printf '%s' "$out2" > "$T/guifx3/remote_list_web.json"
-ok "界面 App 里和手机配对（cca remote pair --web）：同意的范围是 web；一页里是给 iPhone 上的 App 扫的链接（kind 是 qr，cca-remote://，带着服务器的地址、配对码和 Team 的名字）和配对码，都不用回答；不在 Team 的名单里的密钥输入配对码后配好，配对表里记着它是手机、让它看和操作；参数写错给用法" '[ $rc -eq 0 ] && [ $rc2 -eq 0 ] && [ $rc3 -ne 0 ] && printf "%s" "$out" | grep -q "用法：cca remote pair \[--web\]" && [ "$(asks)" = "consent.remote_pair remote.pair_web" ] && evq "e.get(\"q\") == \"consent.remote_pair\" and \"那台手机可以看和操作\" in e[\"fields\"][0][\"detail\"]" && evq "e.get(\"q\") == \"remote.pair_web\" and [(f[\"id\"], f[\"kind\"]) for f in e[\"fields\"]] == [(\"url\", \"qr\"), (\"code\", \"code\")] and e[\"fields\"][0][\"value\"].startswith(\"cca-remote://pair?v=1&u=https%3A%2F%2F127.0.0.1%3A\") and (\"&c=\" + e[\"fields\"][1][\"value\"].replace(\"-\", \"\") + \"&\") in e[\"fields\"][0][\"value\"] and e[\"fields\"][0][\"value\"].endswith(\"&t=%E9%98%81%E6%A5%BC%E7%BB%84\")" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"remote_paired\" and \"「phone」\" in e[\"message\"]" && printf "%s" "$out2" | "$TESTBIN" check -f d=- "p = [x for x in d[\"peers\"] if x[\"name\"] == \"phone\"]; len(p) == 1 and p[0][\"web\"] is True and p[0][\"incoming\"] == \"control\" and p[0][\"state\"] == \"ok\"" && grep -q "\"guests\"" "$GLD/remote.json" && [ -e "$T/keychain/cca-remote-${wj%% *}" ]'
+ok "界面 App 里和手机配对（cca remote pair --web）：同意的范围是 web；一页里是给 iPhone 上的 App 扫的链接（kind 是 qr，cca-remote://，带着服务器的地址、配对码和 Team 的名字）和配对码，都不用回答；不在 Team 的名单里的密钥输入配对码后配好，配对表里记着它是手机、让它看和操作；参数写错给用法" '[ $rc -eq 0 ] && [ $rc2 -eq 0 ] && [ $rc3 -ne 0 ] && printf "%s" "$out" | grep -q "用法：cca remote pair \[--web\]" && [ "$(asks)" = "consent.remote_pair remote.pair_web" ] && evq "e.get(\"q\") == \"consent.remote_pair\" and \"那台手机可以看和操作\" in e[\"fields\"][0][\"detail\"] and \"也能续接以前的会话\" in e[\"fields\"][0][\"detail\"] and \"后台进程\" in e[\"fields\"][0][\"detail\"]" && evq "e.get(\"q\") == \"remote.pair_web\" and [(f[\"id\"], f[\"kind\"]) for f in e[\"fields\"]] == [(\"url\", \"qr\"), (\"code\", \"code\")] and e[\"fields\"][0][\"value\"].startswith(\"cca-remote://pair?v=1&u=https%3A%2F%2F127.0.0.1%3A\") and (\"&c=\" + e[\"fields\"][1][\"value\"].replace(\"-\", \"\") + \"&\") in e[\"fields\"][0][\"value\"] and e[\"fields\"][0][\"value\"].endswith(\"&t=%E9%98%81%E6%A5%BC%E7%BB%84\")" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"remote_paired\" and \"「phone」\" in e[\"message\"]" && printf "%s" "$out2" | "$TESTBIN" check -f d=- "p = [x for x in d[\"peers\"] if x[\"name\"] == \"phone\"]; len(p) == 1 and p[0][\"web\"] is True and p[0][\"incoming\"] == \"control\" and p[0][\"state\"] == \"ok\"" && grep -q "\"guests\"" "$GLD/remote.json" && [ -e "$T/keychain/cca-remote-${wj%% *}" ]'
 # 配好了手机就在后台放一轮这台 Mac 上账号的状态（cca _remote-status，docs/dev/remote.md「手机上的账号」）：它也在问服务器，等它放完再往下
 WPID="${wj%% *}"; for i in $(seq 1 100); do grep -q '"put"' "$H/.cca/remote/status.json" 2>/dev/null && break; sleep 0.1; done
 ok "配好了手机：在后台给它放一轮这台 Mac 上账号的状态（cca _remote-status），服务器收下了；这台 Mac 记着的（remote/status.json，600）只有摘要和时间，没有邮箱" '"$TESTBIN" check -f "j=$H/.cca/remote/status.json" "j[\"pids\"][\"$WPID\"][\"put\"] > 0" && [ "$(stat -f %Lp "$H/.cca/remote/status.json")" = 600 ] && ! grep -q "example.com" "$H/.cca/remote/status.json"'
@@ -6238,19 +6245,20 @@ ok "配好了手机：在后台给它放一轮这台 Mac 上账号的状态（cc
 # 手机上说那台电脑没装 Claude App、没装命令。手机那一头照 server/README.md 自己解开（cca-test spec dstatus）
 out=$("$TESTBIN" spec dstatus "$T/phone" "$GLPORT" "$WPID" "${wj#* }" 2>&1); rc=$?
 ok "放给手机的账号状态照这台 Mac 找到的说装没装：Claude 账号不说没装 Claude App、没装 claude 命令（后台的 _remote-status 经 gui_env 带上 bash 找到的）" '[ $rc -eq 0 ] && printf "%s" "$out" | "$TESTBIN" check -f d=- "a = [x for x in d[\"accounts\"] if x[\"tool\"] == \"claude\" and x[\"kind\"] == \"oauth\"]; len(a) > 0 and all(x.get(\"why\", {}).get(\"app\") != \"app_missing\" and x.get(\"why\", {}).get(\"cli\") != \"tool_missing\" for x in a)"'
-# 远程启动（docs/dev/launch.md）：模板（cca remote template）、让配对的设备能用模板新建会话（cca remote allow 名字 launch on，先同意）、等它来的
-# 后台进程（macOS 上是用户的 LaunchAgent：假的 launchctl 照 launchd 那样起它，它连着阁楼组的服务器）。手机怎么起会话、启动器拒绝什么在
-# tests/remote_launch.rs、tests/ios_kit.rs（unit 一节）；这里测命令行这一层。lal：这台机器上的配对、启动器（--local：不问服务器，它按设备限流）
-LAF="$H/Library/LaunchAgents/local.cca.remote-launcher.plist"; LAG="gui/$(id -u)/local.cca.remote-launcher"; LAP="$T/launchd/gui.local.cca.remote-launcher.pid"
-DPID="${dj%% *}"
-lal() { run cca remote list --local --json 2>/dev/null </dev/null; }
-la_up() { local i; for i in $(seq 1 100); do run cca remote launcher 2>/dev/null | grep -q "后台进程：在运行" && return 0; sleep 0.1; done; return 1; }
+# 手机上续接以前的会话（docs/dev/launch.md「在手机上续接会话」）：能操作这台机器的手机都能，配好就是，没有另外的开关；经后台进程（手机那头怎么续接在
+# tests/remote_launch.rs）
+la_up; la_rc=$?; out=$(run cca remote launcher 2>&1); out2=$(run cca remote peers 2>&1); out3=$(lal); printf '%s' "$out3" > "$T/guifx3/remote_list_resume.json"
+ok "配好了手机：装上用户的 LaunchAgent（~/Library/LaunchAgents，launchctl bootstrap gui/<uid>、kickstart），launchd 起的后台进程在运行（只和电脑配对时没装）" '[ "$la_old" = no ] && [ -f "$LAF" ] && grep -qx "LAUNCHCTL bootstrap gui/$(id -u) $LAF" "$T/launchctl.log" && grep -qx "LAUNCHCTL kickstart $LAG" "$T/launchctl.log" && [ "$(grep -c "^START local.cca.remote-launcher$" "$T/launchctl.log")" = 1 ] && [ $la_rc -eq 0 ]'
+ok "它能续接这台机器上以前的会话：cca remote launcher、cca remote peers 说得出是哪台手机；cca remote list --json 里它那一行 resume 是 true、launch 和 manage 不跟着开，dan-air（电脑）的 resume 是 false，launcher 的 peers 只算远程启动的；hello 说能续接（没有这个字段的旧版 cca，App 不给「续接」）" 'printf "%s" "$out" | grep -q "续接会话：1 台能操作这台电脑的手机可以续接以前的会话（phone）" && printf "%s" "$out2" | grep "phone" | grep -q "能续接以前的会话" && ! printf "%s" "$out2" | grep "dan-air" | grep -q "能续接" && printf "%s" "$out3" | jok "[[p[\"launch\"], p[\"manage\"], p[\"resume\"]] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [[False, False, True]] and [p[\"resume\"] for p in d[\"peers\"] if p[\"id\"] == \"$DPID\"] == [False] and has(d[\"launcher\"], {\"running\": True, \"peers\": 0})" && gj hello | jok "d[\"resume\"] == 1"'
+# 远程启动（docs/dev/launch.md）：模板（cca remote template）、授权目录（cca remote dirs）、让配对的设备能用模板新建会话（cca remote allow 名字
+# launch on，先同意），经同一个后台进程。手机怎么起会话、启动器拒绝什么在 tests/remote_launch.rs、tests/ios_kit.rs（unit 一节）；这里测命令行这一层
 out=$(run cca remote template 2>&1); rc=$?
 ok "cca remote template：还没有模板时说怎么加" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "还没有模板（加一个：cca remote template add）"'
 mkdir -p "$H/work"
+out0=$(run cca remote dirs 2>&1)
 out=$(run CCA_TTY="$(ans "修 bug" "" "$H/work")" cca remote template add -- --model opus 2>&1); rc=$?
 LT1=$(printf '%s' "$out" | sed -n 's/.*（编号 \([0-9a-f]\{8\}\)）.*/\1/p')
-ok "cca remote template add：没写的在终端里问（名字、工具——默认 claude、文件夹；账号不问：起会话时挑；Team 不问：模板不分 Team），-- 后面的是模板的参数；说编号，还没有配对的设备能用时说怎么打开；存在 remote/templates.json（600）" '[ $rc -eq 0 ] && [ -n "$LT1" ] && printf "%s" "$out" | grep -q "已存好模板「修 bug」（编号 ${LT1}）" && ! printf "%s" "$out" | grep -q "归属" && printf "%s" "$out" | grep -q "cca remote allow 配对的名字 launch on" && [ "$(stat -f %Lp "$H/.cca/remote/templates.json")" = 600 ] && "$TESTBIN" check -f "j=$H/.cca/remote/templates.json" "[\"team\" in t for t in j[\"templates\"]] == [False]"'
+ok "cca remote template add：没写的在终端里问（名字、工具——默认 claude；文件夹不问：启动的时候从授权目录里挑项目；账号不问：起会话时挑；Team 不问：模板不分 Team），-- 后面的是模板的参数；说编号，还没有配对的设备能用时说怎么打开；存在 remote/templates.json（600）。一个授权目录都没有的顺带问一个（存在 remote/dirs.json，600）" '[ $rc -eq 0 ] && [ -n "$LT1" ] && printf "%s" "$out0" | grep -q "还没有授权目录" && printf "%s" "$out" | grep -q "启动的时候从授权目录里挑一个项目" && printf "%s" "$out" | grep -q "~/work 是授权目录了" && [ "$(run cca remote dirs 2>/dev/null)" = "~/work" ] && [ "$(stat -f %Lp "$H/.cca/remote/dirs.json")" = 600 ] && printf "%s" "$out" | grep -q "已存好模板「修 bug」（编号 ${LT1}）" && ! printf "%s" "$out" | grep -q "归属" && printf "%s" "$out" | grep -q "cca remote allow 配对的名字 launch on" && [ "$(stat -f %Lp "$H/.cca/remote/templates.json")" = 600 ] && "$TESTBIN" check -f "j=$H/.cca/remote/templates.json" "[\"team\" in t for t in j[\"templates\"]] == [False]"'
 out=$(runev cca remote template add --name 审代码 --tool claude --account alice@example.com --dir "$H/work" --team 没有这个组 -- --permission-mode plan 2>&1); rc=$?
 LT2=$(run cca remote template list --json 2>/dev/null </dev/null | "$TESTBIN" val -f d=- '[t["id"] for t in d["templates"] if t["name"] == "审代码"][0]' 2>/dev/null)
 ok "界面 App 存模板（都给全，不问）：result 事件 remote_updated；3.7.9 及以前的 App 还给 --account、3.7.12～3.9.0 的还给 --team（这台机器不在的也一样）：收下、不存（账号起会话时挑，模板不分 Team）" '[ $rc -eq 0 ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"remote_updated\" and \"审代码\" in e[\"message\"]" && [ -n "$LT2" ] && [ "$LT2" != "$LT1" ] && ! grep -q "alice" "$H/.cca/remote/templates.json" && ! grep -q "\"team\"" "$H/.cca/remote/templates.json"'
@@ -6260,7 +6268,7 @@ out3=$(runev cca remote template add --name 别的 --tool claude --dir "$H/no-su
 ok "模板只能起交互的会话（-p 这类跑完就退出的不行）、工具只能是 claude / codex / agy、文件夹要已经在：说原因，什么都不存" '[ $rc -ne 0 ] && [ $rc2 -ne 0 ] && [ $rc3 -ne 0 ] && printf "%s" "$out" | grep -q "模板只能起交互的会话" && printf "%s" "$out2" | grep -q "工具只能是 claude、codex、agy" && printf "%s" "$out3" | grep -q "没有这个文件夹" && [ "$(run cca remote template list 2>/dev/null | grep -c .)" = 2 ]'
 out=$(runev cca remote template add --name 审代码 --tool claude --dir "$H/work" --replace "$LT2" --effort high --fast off -- --permission-mode plan --model sonnet 2>&1); rc=$?
 out2=$(run cca remote template 2>&1)
-ok "--replace 编号：改那一个（编号、位置不变）；cca remote template 一行一个（编号、名字、工具、文件夹、参数、另外设的思考强度这些——3.9.5 起），还没有配对的设备能用时说怎么打开" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "已存好模板「审代码」（编号 ${LT2}）" && printf "%s" "$out2" | sed -n 1p | grep -q "^${LT1}  修 bug  Claude Code  ~/work  --model opus$" && printf "%s" "$out2" | sed -n 2p | grep -q "^${LT2}  审代码  Claude Code  ~/work  --permission-mode plan --model sonnet  思考强度 high · 快速模式 关$" && printf "%s" "$out2" | grep -q "还没有配对的设备能用它们"'
+ok "--replace 编号：改那一个（编号、位置不变）；cca remote template 一行一个（编号、名字、工具、文件夹——没写的是「启动时选项目」、参数、另外设的思考强度这些——3.9.5 起），还没有配对的设备能用时说怎么打开" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "已存好模板「审代码」（编号 ${LT2}）" && ! printf "%s" "$out" | grep -q "授权目录" && printf "%s" "$out2" | sed -n 1p | grep -q "^${LT1}  修 bug  Claude Code  启动时选项目  --model opus$" && printf "%s" "$out2" | sed -n 2p | grep -q "^${LT2}  审代码  Claude Code  ~/work  --permission-mode plan --model sonnet  思考强度 high · 快速模式 关$" && printf "%s" "$out2" | grep -q "还没有配对的设备能用它们"'
 want="--model opus --append-system-prompt '说中文，别改测试' ''"
 out=$(runev cca remote template add --name 一行 --tool claude --dir "$H/work" --args-line "$want" 2>&1); rc=$?
 LT3=$(run cca remote template list --json 2>/dev/null </dev/null | "$TESTBIN" val -f d=- '[t["id"] for t in d["templates"] if t["name"] == "一行"][0]' 2>/dev/null)
@@ -6274,7 +6282,22 @@ out3=$(runev cca remote template add --name 快 --tool codex --dir "$H/work" --m
 ok "模板另外设的模型、思考强度、快速模式（3.9.5 起）不对的：说原因，什么都不存（Antigravity 没有快速模式，思考强度只认那几档，和参数里已经写了的重复）" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "Antigravity 没有快速模式" && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "思考强度只能是 low、medium、high、xhigh、max" && [ $rc3 -ne 0 ] && printf "%s" "$out3" | grep -q "参数里已经设了模型" && [ "$(run cca remote template list 2>/dev/null | grep -c .)" = 3 ]'
 run cca remote template rm "$LT3" >/dev/null 2>&1
 out=$(run cca remote template list --json 2>/dev/null </dev/null); rc=$?; printf '%s' "$out" > "$T/guifx3/remote_templates.json"
-ok "cca remote template list --json（给界面 App，PROTOCOL 9.4）：模板的编号、名字、工具、文件夹（绝对路径）、参数（一项一项的、拼成的那一行）、能不能带开场白、摘要、用得了、另外设的模型、思考强度、快速模式（没设是 null，3.9.5 起）和各个工具能设的（choices：Antigravity 没有快速模式）；不分 Team（team、team_name、teams 总是 null）；账号不在模板里（account 是空的、account_key / account_name 是 null：给 3.7.9 及以前的 App）；还没有配对的设备能用：后台进程没在跑、0 台" '[ $rc -eq 0 ] && printf "%s" "$out" | jok "d[\"kind\"] == \"remote_templates\" and [t[\"id\"] for t in d[\"templates\"]] == [\"$LT1\", \"$LT2\"] and (lambda a, b: a[\"name\"] == \"修 bug\" and a[\"tool\"] == \"claude\" and a[\"account\"] == \"\" and a[\"account_key\"] is None and a[\"account_name\"] is None and a[\"dir\"] == \"$H/work\" and a[\"args\"] == [\"--model\", \"opus\"] and a[\"args_line\"] == \"--model opus\" and a[\"line\"] is True and a[\"problem\"] is None and len(a[\"digest\"]) == 16 and b[\"args\"] == [\"--permission-mode\", \"plan\", \"--model\", \"sonnet\"] and b[\"args_line\"] == \"--permission-mode plan --model sonnet\" and b[\"digest\"] != a[\"digest\"] and (a[\"model\"], a[\"effort\"], a[\"fast\"]) == (None, None, None) and (b[\"model\"], b[\"effort\"], b[\"fast\"]) == (None, \"high\", False) and a[\"team\"] is None and b[\"team\"] is None and a[\"team_name\"] is None)(d[\"templates\"][0], d[\"templates\"][1]) and d[\"teams\"] is None and has(d[\"launcher\"], {\"running\": False, \"templates\": 2, \"peers\": 0}) and list(d[\"choices\"]) == [\"claude\", \"codex\", \"agy\"] and [d[\"choices\"][k][\"fast\"] for k in d[\"choices\"]] == [True, True, False] and d[\"choices\"][\"claude\"][\"efforts\"] == [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"] and \"opus\" in d[\"choices\"][\"claude\"][\"models\"]"'
+ok "cca remote template list --json（给界面 App，PROTOCOL 9.4）：模板的编号、名字、工具、文件夹（绝对路径，启动时选的是空的）、授权目录（dirs：4.2.8 起）、参数（一项一项的、拼成的那一行）、能不能带开场白、摘要、用得了、另外设的模型、思考强度、快速模式（没设是 null，3.9.5 起）和各个工具能设的（choices：Antigravity 没有快速模式）；不分 Team（team、team_name、teams 总是 null）；账号不在模板里（account 是空的、account_key / account_name 是 null：给 3.7.9 及以前的 App）；还没有配对的设备能用：0 台（后台进程在跑：手机能续接会话）" '[ $rc -eq 0 ] && printf "%s" "$out" | jok "d[\"kind\"] == \"remote_templates\" and [t[\"id\"] for t in d[\"templates\"]] == [\"$LT1\", \"$LT2\"] and (lambda a, b: a[\"name\"] == \"修 bug\" and a[\"tool\"] == \"claude\" and a[\"account\"] == \"\" and a[\"account_key\"] is None and a[\"account_name\"] is None and a[\"dir\"] == \"\" and b[\"dir\"] == \"$H/work\" and a[\"args\"] == [\"--model\", \"opus\"] and a[\"args_line\"] == \"--model opus\" and a[\"line\"] is True and a[\"problem\"] is None and len(a[\"digest\"]) == 16 and b[\"args\"] == [\"--permission-mode\", \"plan\", \"--model\", \"sonnet\"] and b[\"args_line\"] == \"--permission-mode plan --model sonnet\" and b[\"digest\"] != a[\"digest\"] and (a[\"model\"], a[\"effort\"], a[\"fast\"]) == (None, None, None) and (b[\"model\"], b[\"effort\"], b[\"fast\"]) == (None, \"high\", False) and a[\"team\"] is None and b[\"team\"] is None and a[\"team_name\"] is None)(d[\"templates\"][0], d[\"templates\"][1]) and d[\"teams\"] is None and d[\"dirs\"] == [{\"path\": \"$H/work\", \"exists\": True}] and has(d[\"launcher\"], {\"running\": True, \"templates\": 2, \"peers\": 0}) and list(d[\"choices\"]) == [\"claude\", \"codex\", \"agy\"] and [d[\"choices\"][k][\"fast\"] for k in d[\"choices\"]] == [True, True, False] and d[\"choices\"][\"claude\"][\"efforts\"] == [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"] and \"opus\" in d[\"choices\"][\"claude\"][\"models\"]"'
+# 授权目录（docs/dev/launch.md「在哪个文件夹里启动」）：配对的设备起会话时从里面挑项目。只在这台机器上加、去掉
+mkdir -p "$H/p2"
+out=$(runev cca remote dirs add "$H/p2/../p2/" 2>&1); rc=$?; evq 'e["ev"] == "result" and e["code"] == "remote_updated" and "~/p2 是授权目录了" in e["message"]'; ev=$?
+out2=$(run cca remote dirs 2>&1)
+ok "cca remote dirs add 文件夹：整理好写法存着，一行一个（照加的先后）；界面 App 的是 result 事件 remote_updated；还没有允许了远程启动的设备时说怎么打开；hello 说有授权目录（没有这个字段的旧版 cca，App 不显示）" '[ $rc -eq 0 ] && [ $ev -eq 0 ] && printf "%s" "$out" | grep -q "launch on" && [ "$out2" = "$(printf "~/work\n~/p2")" ] && gj hello | jok "d[\"remote_dirs\"] == 1"'
+out=$(runev cca remote dirs add "$H/p2" 2>&1); rc=$?; out2=$(runev cca remote dirs add "$H/no-such-dir" 2>&1); rc2=$?; out3=$(runev cca remote dirs add / 2>&1); rc3=$?
+ok "加不了的说原因、什么都不改：已经是了、没有这个文件夹、根目录" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "~/p2 已经是授权目录了" && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "没有这个文件夹" && [ $rc3 -ne 0 ] && printf "%s" "$out3" | grep -q "根目录不能当授权目录" && [ "$(run cca remote dirs 2>/dev/null | grep -c .)" = 2 ]'
+rmdir "$H/p2"; out0=$(run cca remote dirs 2>&1)
+out=$(runev cca remote dirs rm "$H/p2" 2>&1); rc=$?; evq 'e["ev"] == "result" and e["code"] == "remote_updated" and "~/p2 不是授权目录了" in e["message"]'; ev=$?
+out2=$(runev cca remote dirs rm "$H/p2" 2>&1); rc2=$?
+ok "文件夹不在了的：列着、说不在了，照样去得掉；去掉没有的说原因" 'printf "%s" "$out0" | grep -q "^~/p2  （文件夹不在了）$" && [ $rc -eq 0 ] && [ $ev -eq 0 ] && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "授权目录里没有 ~/p2" && [ "$(run cca remote dirs 2>/dev/null)" = "~/work" ]'
+run cca remote dirs rm "$H/work" >/dev/null 2>&1
+out=$(run cca remote template 2>&1); out2=$(run CCA_TTY="$(ans "")" cca remote template add --name 等授权 --tool codex -- 2>&1); rc2=$?
+run cca remote template rm 等授权 >/dev/null 2>&1; run cca remote dirs add "$H/work" >/dev/null 2>&1; rc3=$?
+ok "一个授权目录都没有：启动时选项目的模板用不了，cca remote template 说怎么加（写了文件夹的不受影响）；加模板时回车不授权，照样存好、说加了才起得了" 'printf "%s" "$out" | sed -n 1p | grep -q "^${LT1}  修 bug .*还没有授权目录（加一个：cca remote dirs add 文件夹）" && ! printf "%s" "$out" | sed -n 2p | grep -q "授权目录" && [ $rc2 -eq 0 ] && printf "%s" "$out2" | grep -q "加了授权目录才起得了：cca remote dirs add 文件夹" && [ $rc3 -eq 0 ]'
 # 带着「协作」的模板（docs/dev/swarm.md「从模板开」）：圈的账号存成「工具:账号的编号」、排好，摘要连协作也算；Antigravity 的模板带不了。
 # 存一份给 App 的契约测试解码，再删掉（后面照两个模板写）
 swdv=$(basename "$(ls -d "$H"/.cca/codex/accounts/dave-example-com-* 2>/dev/null | head -n 1)")
@@ -6286,20 +6309,20 @@ out2=$(runev cca remote template add --name 协作二 --tool agy --dir "$H/work"
 run cca remote template rm "$LT4" >/dev/null 2>&1
 ok "带着「协作」的模板（--swarm-allow、--swarm-max）：list --json 的 swarm 是圈的账号（工具:账号的编号）和上限，没带的是 null；参数一样时摘要也不一样（连协作也算）；cca remote template 那一行说协作；Antigravity 的模板带不了" '[ $rc -eq 0 ] && [ -n "$LT4" ] && [ -n "$swdv" ] && printf "%s" "$swtl" | jok "(lambda a, s: s[\"swarm\"] == {\"allow\": [\"codex:${swdv}\"], \"max\": 2} and s[\"problem\"] is None and a[\"swarm\"] is None and s[\"args\"] == a[\"args\"] and s[\"digest\"] != a[\"digest\"])(d[\"templates\"][0], [t for t in d[\"templates\"] if t[\"name\"] == \"协作\"][0])" && printf "%s" "$swtt" | grep -q "^${LT4}  协作  Claude Code  ~/work  --model opus  协作：队员用 ChatGPT .*（最多 2 个）$" && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "Antigravity 当不了协作的领队" && [ "$(run cca remote template list 2>/dev/null | grep -c "协作")" = 0 ]'
 out=$(runev cca remote allow "$DPID" launch on 2>&1); rc=$?
-ok "cca remote allow … launch on：另一台机器（dan-air）也能打开（2026-11-27 起；3.7.6 只给手机）：一样先发同意事件（对着它的配对编号），没同意不打开" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"remote_launch\" and e[\"scope\"] == \"$DPID\" and \"「dan-air」可以用这台机器上的模板新建会话\" in e[\"detail\"] and \"用它挑的账号\" in e[\"detail\"] and \"它起的会话也不问就执行命令\" in e[\"detail\"]" && lal | jok "[p[\"launch\"] for p in d[\"peers\"] if p[\"id\"] == \"$DPID\"] == [False]" && [ ! -e "$LAF" ]'
+ok "cca remote allow … launch on：另一台机器（dan-air）也能打开（2026-11-27 起；3.7.6 只给手机）：一样先发同意事件（对着它的配对编号），没同意不打开" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"remote_launch\" and e[\"scope\"] == \"$DPID\" and \"「dan-air」可以用这台机器上的模板新建会话\" in e[\"detail\"] and \"用它挑的账号\" in e[\"detail\"] and \"它起的会话也不问就执行命令\" in e[\"detail\"]" && lal | jok "[p[\"launch\"] for p in d[\"peers\"] if p[\"id\"] == \"$DPID\"] == [False]"'
 out=$(runev cca remote allow "$WPID" launch on 2>&1); rc=$?
-ok "界面 App 打开远程启动：先不打开，发一条同意事件（对着这台手机的配对编号，默认不同意；说明里是能做什么、几个模板、--dangerously-skip-permissions 这类参数也照带、要装一个后台进程）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"remote_launch\" and e[\"scope\"] == \"$WPID\" and e[\"grant\"] == \"remote_launch:$WPID\" and e[\"default\"] == \"no\" and \"现在有 2 个\" in e[\"detail\"] and \"--dangerously-skip-permissions\" in e[\"detail\"] and \"后台进程\" in e[\"detail\"]" && lal | jok "[p[\"launch\"] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [False]" && [ ! -e "$LAF" ]'
+ok "界面 App 打开远程启动：先不打开，发一条同意事件（对着这台手机的配对编号，默认不同意；说明里是能做什么、几个模板、没写文件夹的从哪几个授权目录里挑、--dangerously-skip-permissions 这类参数也照带、要装一个后台进程）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"remote_launch\" and e[\"scope\"] == \"$WPID\" and e[\"grant\"] == \"remote_launch:$WPID\" and e[\"default\"] == \"no\" and \"现在有 2 个\" in e[\"detail\"] and \"现在是 ~/work，\" in e[\"detail\"] and \"--dangerously-skip-permissions\" in e[\"detail\"] and \"后台进程\" in e[\"detail\"]" && lal | jok "[p[\"launch\"] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [False]"'
 out=$(run CCA_TTY="$(ans n)" cca remote allow phone launch on 2>&1); rc=$?
-ok "终端里：先说清楚再问（按名字），答否不打开" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -q "打开以后，「phone」可以用这台机器上的模板新建会话" && printf "%s" "$out" | grep -q "已取消" && [ ! -e "$LAF" ]'
-: > "$T/launchctl.log"
+ok "终端里：先说清楚再问（按名字），答否不打开" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -q "打开以后，「phone」可以用这台机器上的模板新建会话" && printf "%s" "$out" | grep -q "已取消" && lal | jok "[p[\"launch\"] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [False]"'
+: > "$T/launchctl.log"; la_pid=$(cat "$LAP" 2>/dev/null)
 out=$(runev CCA_GRANT="remote_launch:$WPID" cca remote allow "$WPID" launch on 2>&1); rc=$?
 la_up; la_rc=$?
-ok "同意以后（CCA_GRANT）：打开了（result 事件 remote_updated），装上用户的 LaunchAgent（~/Library/LaunchAgents，launchctl bootstrap gui/<uid>、kickstart），launchd 起的后台进程在运行" '[ $rc -eq 0 ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"remote_updated\" and \"「phone」可以用这台机器上的模板新建会话了\" in e[\"message\"]" && [ -f "$LAF" ] && grep -qx "LAUNCHCTL bootstrap gui/$(id -u) $LAF" "$T/launchctl.log" && grep -qx "LAUNCHCTL kickstart $LAG" "$T/launchctl.log" && [ "$(grep -c "^START local.cca.remote-launcher$" "$T/launchctl.log")" = 1 ] && [ $la_rc -eq 0 ]'
+ok "同意以后（CCA_GRANT）：打开了（result 事件 remote_updated）；后台进程已经在跑（配好手机时装的那一个）：不重装、不重起" '[ $rc -eq 0 ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"remote_updated\" and \"「phone」可以用这台机器上的模板新建会话了\" in e[\"message\"]" && ! grep -q bootout "$T/launchctl.log" && ! grep -q "^START" "$T/launchctl.log" && [ $la_rc -eq 0 ] && [ -n "$la_pid" ] && [ "$(cat "$LAP")" = "$la_pid" ] && kill -0 "$la_pid"'
 ok "LaunchAgent 的配置：照 cca 自己的路径运行 cca remote launcher serve，登录以后起来，出错退出了才再起（30 秒一次），PATH、LANG 是装的时候的" '"$TESTBIN" plist-json "$LAF" | jok "d[\"Label\"] == \"local.cca.remote-launcher\" and d[\"ProgramArguments\"][1:] == [\"remote\", \"launcher\", \"serve\"] and d[\"ProgramArguments\"][0].endswith(\"/cca\") and d[\"RunAtLoad\"] is True and d[\"KeepAlive\"] == {\"SuccessfulExit\": False} and d[\"ThrottleInterval\"] == 30 and d[\"EnvironmentVariables\"][\"PATH\"].startswith(\"$T/bin:\") and d[\"EnvironmentVariables\"][\"LANG\"] == \"en_US.UTF-8\""'
 la_pid=$(cat "$LAP" 2>/dev/null)
 out=$(run cca remote launcher 2>&1); rc=$?
 out2=$(run cca remote 2>&1)
-ok "cca remote launcher：哪几台配对的设备能远程启动、后台进程在运行、几个模板；cca remote 也说开着" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "远程启动开着：1 台配对的设备能用模板新建会话（phone）" && printf "%s" "$out" | grep -q "后台进程：在运行（进程号 ${la_pid}）" && printf "%s" "$out" | grep -q "模板：2 个" && printf "%s" "$out2" | grep -q "远程启动开着："'
+ok "cca remote launcher：哪几台配对的设备能远程启动、后台进程在运行、几个模板、几个授权目录；cca remote 也说开着" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "远程启动开着：1 台配对的设备能用模板新建会话（phone）" && printf "%s" "$out" | grep -q "后台进程：在运行（进程号 ${la_pid}）" && printf "%s" "$out" | grep -q "模板：2 个" && printf "%s" "$out" | grep -q "授权目录：1 个" && printf "%s" "$out2" | grep -q "远程启动开着："'
 out=$(run cca remote launcher serve 2>&1); rc=$?
 out2=$(run cca remote launcher serve --if-down 2>&1); rc2=$?
 ok "已经有一个在跑：cca remote launcher serve 说一句就退出，--if-down（Linux 上 cron 每 10 分钟那一行）什么都不说" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "远程启动的后台进程已经在运行了" && [ $rc2 -eq 0 ] && [ -z "$out2" ] && kill -0 "$la_pid"'
@@ -6322,13 +6345,13 @@ la_up; la_rc=$?
 ok "打开远程启动：LaunchAgent 的内容和这一次的对不上就换（先 bootout 再 bootstrap），后台进程重起" '[ $rc -eq 0 ] && grep -qx "LAUNCHCTL bootout $LAG" "$T/launchctl.log" && ! grep -q "<string>C</string>" "$LAF" && "$TESTBIN" plist-json "$LAF" | jok "d[\"EnvironmentVariables\"][\"LANG\"] == \"en_US.UTF-8\"" && [ "$(grep -c "^START local.cca.remote-launcher$" "$T/launchctl.log")" = 1 ] && [ $la_rc -eq 0 ]'
 la_pid=$(cat "$LAP" 2>/dev/null)
 out=$(run cca remote allow phone view 2>&1); rc=$?
-ok "改成只让看：远程启动跟着关掉（不能操作的手机不能起会话）；没有能远程启动的手机了：LaunchAgent 卸掉（bootout、删掉配置），后台进程停了" '[ $rc -eq 0 ] && lal | jok "[p[\"launch\"] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [False] and d[\"launcher\"][\"running\"] is False and d[\"launcher\"][\"peers\"] == 0" && [ ! -e "$LAF" ] && grep -qx "LAUNCHCTL bootout $LAG" "$T/launchctl.log" && ! kill -0 "$la_pid" 2>/dev/null'
+ok "改成只让看：远程启动跟着关掉（不能操作的手机不能起会话），也不能续接会话了；一台要等的都没有了：LaunchAgent 卸掉（bootout、删掉配置），后台进程停了" '[ $rc -eq 0 ] && lal | jok "[[p[\"launch\"], p[\"resume\"]] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [[False, False]] and d[\"launcher\"][\"running\"] is False and d[\"launcher\"][\"peers\"] == 0" && [ ! -e "$LAF" ] && grep -qx "LAUNCHCTL bootout $LAG" "$T/launchctl.log" && ! kill -0 "$la_pid" 2>/dev/null'
 out=$(run cca remote allow phone control 2>&1); rc=$?
 out2=$(run cca remote allow phone launch on 2>&1 </dev/null); rc2=$?
-ok "改回看和操作：远程启动不跟着回来；不在终端里、又没有同意时不打开" '[ $rc -eq 0 ] && [ $rc2 -ne 0 ] && lal | jok "[p[\"launch\"] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [False]" && [ ! -e "$LAF" ]'
-out=$(run CCA_TTY="$(ans y)" cca remote allow phone launch on 2>&1); rc=$?
 la_up; la_rc=$?; la_pid=$(cat "$LAP" 2>/dev/null)
-ok "终端里答是：打开，LaunchAgent 又装上、后台进程起来" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「phone」可以用这台机器上的模板新建会话了" && [ -f "$LAF" ] && [ $la_rc -eq 0 ] && [ -n "$la_pid" ]'
+ok "改回看和操作：又能续接会话（LaunchAgent 又装上、后台进程起来），远程启动不跟着回来；不在终端里、又没有同意时不打开" '[ $rc -eq 0 ] && [ $rc2 -ne 0 ] && lal | jok "[[p[\"launch\"], p[\"resume\"]] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [[False, True]]" && [ -f "$LAF" ] && [ $la_rc -eq 0 ] && [ -n "$la_pid" ]'
+out=$(run CCA_TTY="$(ans y)" cca remote allow phone launch on 2>&1); rc=$?
+ok "终端里答是：打开" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「phone」可以用这台机器上的模板新建会话了" && lal | jok "[p[\"launch\"] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [True]" && kill -0 "$la_pid"'
 # 远程管理（docs/dev/launch.md「远程管理」）：手机让这台机器马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度，同一个后台进程替它
 # 运行同样的 cca 命令（手机那头怎么让它做、启动器怎么答在 tests/remote_launch.rs）；这里测开关：只给能看和操作的手机，先同意，和远程启动共用后台进程
 out=$(runev cca remote allow "$DPID" manage on 2>&1); rc=$?
@@ -6342,37 +6365,25 @@ ok "同意以后：打开了（result 事件 remote_updated）；后台进程已
 out=$(lal); printf '%s' "$out" > "$T/guifx3/remote_list_manage.json"
 ok "cca remote list --json：手机那一行 manage 是 true（dan-air 的是 false），launcher 的 peers 只算远程启动的；hello 说有远程管理（没有这个字段的旧版 cca，App 不给「允许远程管理」）" 'printf "%s" "$out" | jok "[p[\"manage\"] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [True] and [p[\"manage\"] for p in d[\"peers\"] if p[\"id\"] == \"$DPID\"] == [False] and d[\"launcher\"][\"peers\"] == 1" && gj hello | jok "d[\"remote_manage\"] == 1"'
 out=$(run cca remote allow phone launch off 2>&1); rc=$?
-ok "关掉远程启动、远程管理还开着：后台进程留着（不卸 LaunchAgent、不停）" '[ $rc -eq 0 ] && [ -f "$LAF" ] && kill -0 "$la_pid" && lal | jok "[[p[\"launch\"], p[\"manage\"]] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [[False, True]] and has(d[\"launcher\"], {\"running\": True, \"templates\": 2, \"peers\": 0})"'
+ok "关掉远程启动：后台进程留着（不卸 LaunchAgent、不停），远程管理还开着" '[ $rc -eq 0 ] && [ -f "$LAF" ] && kill -0 "$la_pid" && lal | jok "[[p[\"launch\"], p[\"manage\"]] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [[False, True]] and has(d[\"launcher\"], {\"running\": True, \"templates\": 2, \"peers\": 0})"'
 out=$(run cca remote allow phone view 2>&1); rc=$?
 ok "改成只让看：远程管理也跟着关掉；一台要等的都没有了：LaunchAgent 卸掉、后台进程停了" '[ $rc -eq 0 ] && lal | jok "[p[\"manage\"] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [False]" && [ ! -e "$LAF" ] && ! kill -0 "$la_pid" 2>/dev/null'
 run cca remote allow phone control >/dev/null 2>&1
 out=$(runev CCA_GRANT="remote_manage:$WPID" cca remote allow "$WPID" manage on 2>&1); rc=$?
 la_up; la_rc=$?; la_pid=$(cat "$LAP" 2>/dev/null)
-ok "只开远程管理（没有远程启动）：也装上 LaunchAgent、起来后台进程" '[ $rc -eq 0 ] && [ -f "$LAF" ] && [ $la_rc -eq 0 ] && [ -n "$la_pid" ] && lal | jok "d[\"launcher\"][\"peers\"] == 0 and d[\"launcher\"][\"running\"] is True"'
+ok "只开远程管理（没有远程启动）：后台进程在运行，launcher 的 peers 是 0" '[ $rc -eq 0 ] && [ -f "$LAF" ] && [ $la_rc -eq 0 ] && [ -n "$la_pid" ] && lal | jok "d[\"launcher\"][\"peers\"] == 0 and d[\"launcher\"][\"running\"] is True"'
 out=$(run cca remote allow phone manage off 2>&1 </dev/null); rc=$?
-ok "关掉远程管理不用同意；一台要等的都没有了：卸掉、停了" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「phone」不能再在手机上管理这台机器了" && [ ! -e "$LAF" ] && ! kill -0 "$la_pid" 2>/dev/null'
-# 手机上续接以前的会话（docs/dev/launch.md「在手机上续接会话」）：另一个开关，远程启动、远程管理开着也不算；同一个后台进程（手机那头怎么续接在 tests/remote_launch.rs）
-out=$(runev cca remote allow "$DPID" resume on 2>&1); rc=$?
-ok "cca remote allow … resume on：只给手机（dan-air 是电脑：说原因，不问同意、不打开）" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "「dan-air」不是手机" && ! evq "e[\"ev\"] == \"consent\"" && lal | jok "[p[\"resume\"] for p in d[\"peers\"]] == [False] * len(d[\"peers\"])"'
+ok "关掉远程管理不用同意；它还能续接会话：后台进程留着" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「phone」不能再在手机上管理这台机器了" && [ -f "$LAF" ] && kill -0 "$la_pid"'
+# 4.2.6、4.2.7 续接会话要另外打开（cca remote allow 名字 resume on|off，同意项 remote_resume）：旧的界面 App、记着这条命令的人还会这样调
 out=$(runev cca remote allow "$WPID" resume on 2>&1); rc=$?
-ok "界面 App 打开续接会话：先不打开，发一条同意事件（对着这台手机的配对编号，默认不同意；说明里是用哪个账号、在哪个文件夹、和远程启动分开同意、同一个后台进程、怎么关掉）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"remote_resume\" and e[\"scope\"] == \"$WPID\" and e[\"grant\"] == \"remote_resume:$WPID\" and e[\"default\"] == \"no\" and \"原来的账号\" in e[\"detail\"] and \"原来的文件夹\" in e[\"detail\"] and \"不照模板\" in e[\"detail\"] and \"resume off\" in e[\"detail\"]" && lal | jok "[p[\"resume\"] for p in d[\"peers\"]] == [False] * len(d[\"peers\"])" && [ ! -e "$LAF" ]'
-out=$(runev CCA_GRANT="remote_resume:$WPID" cca remote allow "$WPID" resume on 2>&1); rc=$?
-la_up; la_rc=$?; la_pid=$(cat "$LAP" 2>/dev/null); out2=$(run cca remote launcher 2>&1); out3=$(run cca remote peers 2>&1)
-ok "同意以后：打开了（result 事件 remote_updated），LaunchAgent 装上、后台进程起来；cca remote launcher、cca remote peers 都说得出哪台手机能续接" '[ $rc -eq 0 ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"remote_updated\" and \"「phone」\" in e[\"message\"] and \"续接\" in e[\"message\"]" && [ -f "$LAF" ] && [ $la_rc -eq 0 ] && [ -n "$la_pid" ] && printf "%s" "$out2" | grep -q "续接会话开着：1 台手机.*（phone）" && printf "%s" "$out3" | grep "phone" | grep -q "能续接以前的会话"'
-out=$(lal); printf '%s' "$out" > "$T/guifx3/remote_list_resume.json"
-ok "cca remote list --json：手机那一行 resume 是 true、launch 和 manage 不跟着开，launcher 的 peers 只算远程启动的；hello 说能续接（没有这个字段的旧版 cca，App 不给「续接」和「允许续接会话」）" 'printf "%s" "$out" | jok "[[p[\"launch\"], p[\"manage\"], p[\"resume\"]] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [[False, False, True]] and [p[\"resume\"] for p in d[\"peers\"] if p[\"id\"] == \"$DPID\"] == [False] and has(d[\"launcher\"], {\"running\": True, \"peers\": 0})" && gj hello | jok "d[\"resume\"] == 1"'
-out=$(run cca remote allow phone view 2>&1); rc=$?
-ok "改成只让看：续接会话也跟着关掉；一台要等的都没有了：LaunchAgent 卸掉、后台进程停了" '[ $rc -eq 0 ] && lal | jok "[p[\"resume\"] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [False]" && [ ! -e "$LAF" ] && ! kill -0 "$la_pid" 2>/dev/null'
-run cca remote allow phone control >/dev/null 2>&1
-out=$(run CCA_TTY="$(ans y)" cca remote allow phone resume on 2>&1); rc=$?
-la_up; la_rc=$?; la_pid=$(cat "$LAP" 2>/dev/null)
-out2=$(run cca remote allow phone resume off 2>&1 </dev/null); rc2=$?
-ok "改回看和操作：不跟着回来，要再开一次；终端里答是：打开。关掉不用同意，卸掉、停了" '[ $rc -eq 0 ] && [ $la_rc -eq 0 ] && [ -n "$la_pid" ] && [ $rc2 -eq 0 ] && printf "%s" "$out2" | grep -q "「phone」不能再" && lal | jok "[p[\"resume\"] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [False]" && [ ! -e "$LAF" ] && ! kill -0 "$la_pid" 2>/dev/null'
+ok "以前的 resume on：说不用打开了，不问同意、什么都不改（result 事件，旧的 App 照它收场）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "不用打开了" && ! evq "e[\"ev\"] == \"consent\"" && [ "$(lastres)" = remote_updated ] && ! grep -q "\"resume\"" "$H/.cca/remote/peers.json"'
+out=$(runev cca remote allow "$WPID" resume off 2>&1); rc=$?
+ok "以前的 resume off：没有这个开关了，说改成只看，什么都不改" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and \"cca remote allow $WPID view\" in e[\"message\"]" && lal | jok "[[p[\"incoming\"], p[\"resume\"]] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [[\"control\", True]]" && kill -0 "$la_pid"'
 out=$(runev CCA_GRANT="remote_launch:$WPID" cca remote allow "$WPID" launch on 2>&1); rc=$?
 la_up; la_rc=$?; la_pid=$(cat "$LAP" 2>/dev/null)
 ok "再打开远程启动（下面接着测取消配对）" '[ $rc -eq 0 ] && [ -f "$LAF" ] && [ $la_rc -eq 0 ] && [ -n "$la_pid" ]'
 out=$(runev cca remote unpair "${wj%% *}" 2>&1); rc=$?
-ok "取消和手机的配对：服务器上那个访客跟着删掉（它一个配对都不剩了）；它是唯一能远程启动的手机：LaunchAgent 跟着卸掉、后台进程停了" '[ $rc -eq 0 ] && [ ! -e "$T/keychain/cca-remote-${wj%% *}" ] && "$TESTBIN" check -f "j=$GLD/remote.json" "j.get(\"guests\") == {}" && [ ! -e "$LAF" ] && ! kill -0 "$la_pid" 2>/dev/null && [ "$(lal | "$TESTBIN" val -f d=- "d[\"launcher\"][\"running\"]")" = False ]'
+ok "取消和手机的配对：服务器上那个访客跟着删掉（它一个配对都不剩了）；后台进程等的只有它：LaunchAgent 跟着卸掉、停了" '[ $rc -eq 0 ] && [ ! -e "$T/keychain/cca-remote-${wj%% *}" ] && "$TESTBIN" check -f "j=$GLD/remote.json" "j.get(\"guests\") == {}" && [ ! -e "$LAF" ] && ! kill -0 "$la_pid" 2>/dev/null && [ "$(lal | "$TESTBIN" val -f d=- "d[\"launcher\"][\"running\"]")" = False ]'
 out=$(run cca remote template rm "修 bug" 2>&1); rc=$?
 out2=$(runev cca remote template rm nosuch 2>&1); rc2=$?
 ok "cca remote template rm：按名字或编号删；没有这个模板时说怎么看有哪些" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "已删掉模板「修 bug」" && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "没有叫「nosuch」的模板" && [ "$(run cca remote template list 2>/dev/null | cut -c1-8)" = "$LT2" ]'
@@ -6987,6 +6998,19 @@ tm_spec admin "$T/tm-root" "$TMBPORT" "https://127.0.0.1:$TMBPORT" "$TMBPIN" "$T
 rm -f "$TMUP/cca.prev.version"; tmu_back; echo 0.0.1 > "$TMUP/ran"
 run cca ls >/dev/null 2>&1; tmu_seq_is 3
 ok "update/ran 记着的是别的版本（换了版本）：第一条命令同样在后台马上同步一次配置；记下现在的版本" '[ "$(tmu_seq)" = 3 ] && run cca team 2>&1 | grep -q "客厅组（${TMBID:0:8}）" && [ "$(cat "$TMUP/ran")" = "$(ver)" ]'
+# 能操作这台机器的手机默认就能续接以前的会话（4.2.6、4.2.7 要另外打开）：以前配好的，等着它来的后台进程换了版本以后的第一条命令装上
+TMLA="$H/Library/LaunchAgents/local.cca.remote-launcher.plist"
+tmu_phone() { mkdir -p "$H/.cca/remote"; printf '{"v":1,"peers":{"%s":{"fp":"SHA256:%s","name":"phone","incoming":"%s","shown":true,"at":1794000000,"web":true,"hub":"%s"}}}\n' "$(printf 'ab%.0s' $(seq 1 16))" "$(printf 'A%.0s' $(seq 1 43))" "$1" "$TMBID" > "$H/.cca/remote/peers.json"; }
+tmu_la() { if [ -e "$TMLA" ]; then echo yes; else echo no; fi; }
+tmu_phone view; echo 0.0.1 > "$TMUP/ran"; run cca ls >/dev/null 2>&1; la1=$(tmu_la)   # 只能看的手机
+tmu_phone control; run cca ls >/dev/null 2>&1; la2=$(tmu_la)   # 版本没换
+mv "$H/Library/LaunchAgents" "$T/tmu.la" 2>/dev/null; : > "$H/Library/LaunchAgents"   # 装不上：那里是个文件
+echo 0.0.1 > "$TMUP/ran"; bad=$(run cca ls 2>&1); rm -f "$H/Library/LaunchAgents"; mv "$T/tmu.la" "$H/Library/LaunchAgents" 2>/dev/null
+echo 0.0.1 > "$TMUP/ran"; out=$(run cca ls 2>&1); la3=$(tmu_la)
+run cca remote allow phone view >/dev/null 2>&1
+ok "以前和能操作的手机配对过：换了版本以后的第一条命令装上后台进程（LaunchAgent），说一句是干什么的、怎么不让它续接；只能看的手机、版本没换时不装；改成只看就卸掉" '[ "$la1 $la2 $la3" = "no no yes" ] && printf "%s" "$out" | grep -q "配对过的手机现在能续接这台机器上以前的会话.*cca remote allow 名字 view" && [ ! -e "$TMLA" ]'
+ok "这个后台进程没装上时只说没装上，不说装了" 'printf "%s" "$bad" | grep -q "后台进程没装上" && ! printf "%s" "$bad" | grep -q "现在能续接"'
+rm -f "$H/.cca/remote/peers.json"
 runev CCA_GRANT="team_leave:$TMBID" cca team leave "${TMBID:0:8}" >/dev/null 2>&1
 mv "$T/tmu.prev" "$TMUP/cca.prev.version" 2>/dev/null
 if command -v swiftc >/dev/null 2>&1 && [ -f "$D/../macos/test.sh" ]; then
@@ -8076,7 +8100,7 @@ mod cost_view "折合金额：读会话记录（增量、去重、按账号身�
 mod mail_view "邮箱助手：对着假 Gmail（真的 TLS）跑 mail-setup / test / open / watch / forget——只读的 IMAP（经 SOCKS5、HTTP 代理）、登录出错、证书总是校验、代理出错再试、没有 All Mail、搜索滞后、断线重连；密码不进命令行"
 mod remote_host "远程会话：会话宿主（客户端的环境、参数、退出码原样；启动它的终端没了会话照样运行）、接入端（回放、补上终端的模式、断开时还原、只看）、几个终端共用一个会话时的大小和查询；远程启动起的无头会话（没人接入时等多久、接入以后照常）"
 mod remote_relay "远程会话经服务器中转：配对（服务器见不到配对码和密钥）、别的机器上的会话列表、接入（两头之间端到端加密：路上没有明文）、对方只能看 / 不让接入由宿主那头把关、取消配对；和照文档独立实现的另一头互通"
-mod remote_launch "远程启动：手机照模板新建会话（经服务器中转到这台机器上的启动器，起在无头的会话宿主里：账号、文件夹、参数、开场白、窗口大小照模板和手机说的，环境只带该带的），启动器拒绝什么（模板改过了、没有这个模板、同一台手机接得太勤、请求缺项、大小和开场白不对、文件夹没了、账号删了、账号走别的服务器、参数后来过不了检查、会话已经太多、参数里已经有一句话还带开场白、只能看的手机、关掉了远程启动的手机、经会话的通道发来的），日志不记开场白，重启后接着用同一个编号，关掉以后启动器自己退出"
+mod remote_launch "远程启动：手机照模板新建会话（经服务器中转到这台机器上的启动器，起在无头的会话宿主里：账号、文件夹、参数、开场白、窗口大小照模板和手机说的，环境只带该带的），没写文件夹的模板从授权目录里挑项目（手机、另一台电脑），启动器拒绝什么（模板改过了、没有这个模板、同一台手机接得太勤、请求缺项、大小和开场白不对、文件夹没了、挑的不在授权目录里、账号删了、账号走别的服务器、参数后来过不了检查、会话已经太多、参数里已经有一句话还带开场白、只能看的手机、关掉了远程启动的手机、经会话的通道发来的），能操作的手机续接以前的会话，日志不记开场白，重启后接着用同一个编号，一台要接着的都没有了启动器自己退出"
 mod remote_share "会话共享：把一个会话给 Team 里的设备看或者操作（不用配对，接进来要拿自己的设备密钥证明），经一次性的链接给 Team 外面的人只看；接进来的那一头不守规矩——打字、改大小、贴图、改名、结束会话、远程启动和管理、冒充别的设备、要别的会话——都由宿主那台机器挡住；停止共享、到期、会话结束、从 Team 里移除时马上断开；链接只能打开一次；旧版的服务器、不让外面的人连的服务器说清楚；终端里和界面里先问再做"
 mod swarm "多账号协作：领队的 MCP 服务照用户圈定的账号开队员（无头的会话宿主里，各在自己的 worktree、分支里，参数只放行改文件、环境只带该带的）、往队员的会话里再说一句、等它停下（做完了、额度用完、在等确认，三种工具各自的路子）、读回复、看改动、替它提交；拒绝圈定以外的、没登录的、领队自己的、同一个账号第二个、超过上限的，冒充的领队和被改过的记录用不了；领队退出或被杀时队员都结束，worktree 和分支留着，清的时候有没提交的改动不删"
 mod review "并行评审：cca reviewer 选由谁评审（说清楚启动时怎么打开、对话发给谁、不认得的不改、账号没了怎么说）；带了 --review 的会话启动前放好 mod、核对 Claude Code 加载得了它（同一版只核对一次，加载不了说一句、什么都不留下）、起接收进程；每轮把新的对话给评审的那个进程看（头一次带上以前的记录，正在看的时候又做完几轮的合在一起），意见交回会话；没成的说为什么、下一轮再试；在项目的副本里干活（每次评审前和项目对齐，动不到项目；Codex 的沙箱核对过限制住了，Antigravity 在空的文件夹里、用自己的一份设置，来问的只许打开几个写文档的网站上的网页）；模型、思考强度、快速模式；/reviewer 窗口里接着问它；谁评过谁的记录；换账号、关掉、/clear、闲着的、被结束的各自怎么办；只认头一个发来的进程，会话结束后一点都不留下"

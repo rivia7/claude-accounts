@@ -1351,7 +1351,7 @@ impl Switches {
 
 /// 这台电脑的几样（手机上那台电脑的一栏）：cca 的版本（`cca`）、有新版本时是哪个（`update`，update_of）、Android 上的 App 最近一次改动的
 /// 那一版（`android`，android_of：App 比它旧时提示有新版本）、「远程会话」的开关（`remote`：之后启动的会话放不放进会话宿主，manage.rs 的
-/// `remote_on`；`inline`、`lan`：`Switches`）、能开多账号协作（`swarm`：1）、并行评审在启动会话时打开（`review_launch`：1）、允许了的手机能续接会话（`resume_launch`：1）、Mac App 页顶的
+/// `remote_on`；`inline`、`lan`：`Switches`）、能开多账号协作（`swarm`：1）、并行评审在启动会话时打开（`review_launch`：1）、能操作的手机能续接会话（`resume_launch`：1）、Mac App 页顶的
 /// 那几条提示（`problems`：账号表校验不过、共享设置里有会盖掉账号代理 / 接口 / 凭证的项、文件读不了，加上 extra：后台查用量要同意、没查成，
 /// 内置代理停了）。提示只给原因码、哪个工具和共享设置里的项（来源和配置键，不带值），不给说明：说明里有路径、账号表的键、端口
 fn host_of(snap: &Dict, sw: Switches, extra: &[(String, String)], update: Option<&str>, android: Option<&str>) -> Dict {
@@ -1371,8 +1371,8 @@ fn host_of(snap: &Dict, sw: Switches, extra: &[(String, String)], update: Option
     // 并行评审在启动会话时打开（`--review`，4.1.28 起；同 hello 的 review_launch）：选了评审的账号只是选好。旧版的 cca 不给：选了，以后启动的
     // 会话就都评审，手机照它说
     d.set("review_launch", 1);
-    // 允许了的手机能续接以前的会话（launch.rs；`cca remote allow 名字 resume on`，同 hello 的 resume）：旧版的 cca 不给，手机上什么都不说；给了、
-    // 这台手机还没允许的（doc_for 没写 `resume`），手机说在哪里打开
+    // 能操作这台机器的手机能续接以前的会话（launch.rs，同 hello 的 resume）：旧版的 cca 不给，手机上什么都不说；给了、doc_for 却没写 `resume` 的
+    // 是只让这台手机看的（4.2.6、4.2.7 是另外有个开关、没打开），手机照这个说
     d.set("resume_launch", 1);
     // 「状态栏里显示本次金额」的开关（meter.rs；PROTOCOL 2.2 的 config.cost_line）：手机上远程管理能开关它
     if let Some(on) = snap.dict("config").and_then(|c| c.get("cost_line")).and_then(|v| v.as_bool()) {

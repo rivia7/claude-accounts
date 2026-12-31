@@ -89,7 +89,7 @@ object DemoAccounts {
             doc["session_limits"] = tweaks.limitsDoc(pid)
             // 并行评审：旧版的 cca 只有 reviewer（Claude Code 的会话那一份），新版的三种工具的会话各一份（reviewers），启动时打开了的会话才评审（review_launch）
             doc["review_launch"] = 1
-            // 让这台手机续接它上面以前的会话（另一台的 cca 旧一些，还不能）
+            // 这台手机能续接它上面以前的会话（另一台的 cca 旧一些，还不能）
             doc["resume_launch"] = 1
             doc["resume"] = true
             doc["reviewer"] = tweaks.reviewerDoc(pid, "claude", accounts)

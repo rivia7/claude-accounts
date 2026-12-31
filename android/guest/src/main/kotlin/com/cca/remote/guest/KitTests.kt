@@ -17,6 +17,7 @@ import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.Json
 import com.cca.remote.kit.Lan
 import com.cca.remote.kit.LaunchAsk
+import com.cca.remote.kit.LaunchProjects
 import com.cca.remote.kit.LaunchResult
 import com.cca.remote.kit.LaunchSwarm
 import com.cca.remote.kit.Link
@@ -29,6 +30,7 @@ import com.cca.remote.kit.NoteBudget
 import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerShare
+import com.cca.remote.kit.ProjectsResult
 import com.cca.remote.kit.RemoteClient
 import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteStore
@@ -466,8 +468,9 @@ fun kitTests(input: File, output: File): Int {
                 "模板：${t}",
             )
             check(
-                t.model == (x["mo"] as? String ?: "") && t.effort == (x["ef"] as? String ?: "") && t.fast == jsonBool(x["fa"]),
-                "模板另外设的模型、思考强度、快速模式（清理过；没设的是空的、nil）：${t.model} ${t.effort} ${t.fast}",
+                t.model == (x["mo"] as? String ?: "") && t.effort == (x["ef"] as? String ?: "") && t.fast == jsonBool(x["fa"]) &&
+                    t.pick == jsonBool(x["p"]),
+                "模板另外设的模型、思考强度、快速模式（清理过；没设的是空的、nil），要不要选项目：${t.model} ${t.effort} ${t.fast} ${t.pick}",
             )
         }
         val swarmWant = wt.map { x ->
@@ -515,11 +518,16 @@ fun kitTests(input: File, output: File): Int {
             out["launch_frame"] = LaunchAsk.frame(id, h, cols, rows, a["l"] as? String, a["a"] as? String)?.hex ?: ""
             out["launch_frame_plain"] = LaunchAsk.frame(id, h, cols, rows)?.hex ?: ""
             out["launch_frame_review"] = LaunchAsk.frame(id, h, cols, rows, account = a["a"] as? String, review = true)?.hex ?: ""
+            out["launch_frame_dir"] = LaunchAsk.frame(id, h, cols, rows, account = a["a"] as? String, dir = a["d"] as? String, review = true)?.hex ?: ""
+            out["projects_frame"] = LaunchAsk.projects.hex
             val old = a["s"] as? String ?: ""
             out["resume_frame"] = LaunchAsk.resumeFrame(old, cols, rows, a["a"] as? String, review = true)?.hex ?: ""
             out["resume_frame_plain"] = LaunchAsk.resumeFrame(old, cols, rows)?.hex ?: ""
             for (bad in jsonStrings(ln["bad_lines"]) ?: emptyList()) {
                 check(LaunchAsk.frame(id, h, cols, rows, bad) == null, "开场白不能发：${bad.take(40)}")
+            }
+            for (bad in jsonStrings(ln["bad_dirs"]) ?: emptyList()) {
+                check(LaunchAsk.frame(id, h, cols, rows, dir = bad) == null, "选的文件夹不能发：${bad.take(40)}")
             }
         }
         for (row in objects(ln["launched"])) {
@@ -564,6 +572,7 @@ fun kitTests(input: File, output: File): Int {
             """{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"a":"89abcdef01234567","rv":true,"g":"risk_conflict:claude:a1b2c3d4"}""",
         "LAUNCH 打开并行评审：rv 放在账号后面、风控授权前面",
     )
+    projectChecks(objects(jsonObject(v["launch"])?.get("projects")), tid, dg)
     check(
         listOf("89ABCDEF01234567", "89abcdef0123456", "89abcdef012345678", "", "zzzzzzzzzzzzzzzz").all { LaunchAsk.payload(tid, dg, 80, 24, account = it) == null },
         "LAUNCH：账号的编号不是 16 个小写的十六进制字符不发",
@@ -1401,6 +1410,60 @@ private fun shareChecks(v: Map<String, Any?>, macc: String, macc2: String) {
         e.code
     }
     check(att.readOnly && why == "no_session", "别人共享来的：总是只看，只接得了那一个会话（别的不去问服务器）")
+}
+
+/**
+ * 起会话时选项目（Projects.kt；辅助程序的 dirs.rs、launch.rs 的 Ask::parse）：回话（rows 是 kit::spec 出的）、问的那一帧、选的文件夹、怎么分组。tid、dg 是模板的
+ * 编号、摘要
+ */
+private fun projectChecks(rows: List<Map<String, Any?>>, tid: String, dg: String) {
+    for (row in rows) {
+        val payload = hx(row["payload_hex"])
+        val want: ProjectsResult? = jsonObject(row["want"])?.let { x ->
+            if (jsonBool(x["ok"]) == true) {
+                ProjectsResult.Listed(
+                    LaunchProjects(
+                        jsonStrings(x["roots"]) ?: emptyList(), jsonStrings(x["dirs"]) ?: emptyList(), (jsonInt(x["recent"]) ?: -1L).toInt(),
+                        jsonInt(x["more"]) ?: -1L, jsonBool(x["part"]) == true,
+                    ),
+                )
+            } else {
+                ProjectsResult.Refused(x["code"] as? String ?: "", x["text"] as? String ?: "")
+            }
+        }
+        val got = ProjectsResult.parse(payload)
+        check(got == want, "能选的项目 ${str(payload).take(80)}：${got}")
+    }
+    val projectsAsk = utf8("""{"v":1,"dirs":true}""")
+    check(
+        LaunchAsk.payload(tid, dg, 80, 24, "好", "89abcdef01234567", "~/网站 \"a\\b\"", true)?.let { str(it) } ==
+            """{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"l":"好","a":"89abcdef01234567","d":"~/网站 \"a\\b\"","rv":true}""" &&
+            eq(LaunchAsk.projects, byteArrayOf(Frame.launch.toByte()) + u32be(projectsAsk.size) + projectsAsk),
+        "LAUNCH 选的项目：d 放在账号后面、rv 前面；问能选哪些的那一帧",
+    )
+    val longDir = { c: String, n: Int -> "~/" + c.repeat(n) }
+    check(
+        listOf("~", longDir("x", 1022), longDir("字", 340)).all { LaunchAsk.dirOK(it) } &&
+            listOf("", longDir("x", 1023), longDir("字", 341), "~/a\nb").none { LaunchAsk.dirOK(it) },
+        "选的文件夹：1024 个字节以内、没有控制字符",
+    )
+    val places = LaunchProjects(
+        listOf("~/Projects", "~", "~/Projects/big"),
+        listOf("~/srv/api", "~/Projects/Site", "~/Projects", "~/Projects/blog", "~/Projects/big/x", "~/notes", "/data/x"), recent = 2,
+    )
+    check(
+        places.groups() == listOf(
+            LaunchProjects.Group(null, listOf("~/srv/api", "~/Projects/Site")),
+            LaunchProjects.Group("~/Projects", listOf("~/Projects", "~/Projects/blog")), LaunchProjects.Group("~", listOf("~/notes")),
+            LaunchProjects.Group("~/Projects/big", listOf("~/Projects/big/x")), LaunchProjects.Group("", listOf("/data/x")),
+        ),
+        "能选的项目分组：最近用过的在前，再照授权目录的先后，在几个里面的算最里面那个的：${places.groups()}",
+    )
+    check(
+        places.groups(" site ").map { it.dirs } == listOf(listOf("~/Projects/Site")) &&
+            places.groups("PROJECTS").map { it.root } == listOf(null, "~/Projects", "~/Projects/big") && places.groups("没有").isEmpty(),
+        "按名字找项目：不分大小写，两头的空白不算",
+    )
 }
 
 /** 多账号协作的看板、判别器的偏好表（Board.kt；辅助程序 ops.rs 的 Op::parse、swarm_reply）：和 Swift 的 KitTests 一项对一项 */

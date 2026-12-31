@@ -105,7 +105,7 @@ final class DemoBackend: Backend {
         } + shares().map { PeerListing(peer: $0, gone: false, sessions: DemoShares.sessions($0, started: t), failure: nil) }
     }
 
-    func launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int,
+    func launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, dir: String?, cols: Int, rows: Int,
                 line: String?, review: Bool, grant: String?) async -> LaunchResult {
         try? await Task.sleep(for: .milliseconds(900))
         guard launcher.usable else { return .failed(RemoteFailure("nohost")) }
@@ -115,7 +115,7 @@ final class DemoBackend: Backend {
         let sid = (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
         // 带着「协作」的模板：起的会话是领队（还没有队员）。打开了并行评审的：说谁在评（终端的菜单里有「评审从头开始」）
         let by = review ? launcher.info.reviewer(for: template) : nil
-        let info = SessionInfo(machine: peer.name, tool: template.tool, name: account?.name ?? template.account, cwd: template.dir,
+        let info = SessionInfo(machine: peer.name, tool: template.tool, name: account?.name ?? template.account, cwd: dir ?? template.dir,
                                since: Date().timeIntervalSince1970, viewOnly: false, aid: account?.aid ?? template.aid, canEnd: true,
                                swarm: template.swarm == nil ? nil : SwarmTag(id: String(sid.prefix(16)), worker: false),
                                review: by.flatMap { Review(to: Texts.toolName(template.tool), n: 0, items: [], by: Texts.toolName($0)) })
@@ -123,7 +123,14 @@ final class DemoBackend: Backend {
         return .launched(sid: sid)
     }
 
-    /// 续接以前的会话（只有工作室的 Mac mini 让）：导图里那个还开着的 Codex 会话说还开着，没记下文件夹的说不行，别的照样起来
+    /// 起会话时能选的项目：工作室的 Mac mini 上的两个授权目录
+    func projects(peer: Peer, launcher: HostLauncher) async -> ProjectsResult {
+        try? await Task.sleep(for: .milliseconds(700))
+        guard launcher.usable else { return .failed(RemoteFailure("nohost")) }
+        return .listed(DemoLaunch.projects)
+    }
+
+    /// 续接以前的会话（只有工作室的 Mac mini 能，另一台的 cca 旧）：导图里那个还开着的 Codex 会话说还开着，没记下文件夹的说不行，别的照样起来
     func resume(peer: Peer, launcher: HostLauncher, session: String, account: String?, cols: Int, rows: Int, review: Bool, grant: String?) async -> LaunchResult {
         try? await Task.sleep(for: .milliseconds(900))
         guard launcher.usable else { return .failed(RemoteFailure("nohost")) }
@@ -819,9 +826,18 @@ enum DemoSwarm {
     }
 }
 
-/// 演示的「新建会话」：工作室的 Mac mini 上写好了三个模板（两个能带开场白，第一个带着「协作」），起的时候挑账号（Claude Code 的有工作、备用、API 三个，
-/// Codex 的只有个人：替人选好），选好了由谁评审的能打开「并行评审」，MacBook Air 的启动器不在线、cca 是旧版的
+/// 演示的「新建会话」：工作室的 Mac mini 上写好了三个模板（两个能带开场白，第一个带着「协作」；Codex 的那个写了文件夹，另外两个起的时候选项目），
+/// 起的时候挑账号（Claude Code 的有工作、备用、API 三个，Codex 的只有个人：替人选好），选好了由谁评审的能打开「并行评审」，MacBook Air 的启动器不在线、
+/// cca 是旧版的
 enum DemoLaunch {
+    /// 起的时候能选的项目：两个授权目录，近来开过会话的四个在前（和演示的会话、用量里的那几个目录对得上）
+    static let projects = LaunchProjects(
+        roots: ["~/Projects", "~/srv"],
+        dirs: ["~/Projects/site", "~/srv/billing", "~/srv/api", "~/Projects/docs",
+               "~/Projects", "~/Projects/blog", "~/Projects/design", "~/Projects/ios-app", "~/Projects/playground", "~/Projects/scripts",
+               "~/srv", "~/srv/deploy", "~/srv/migrate", "~/srv/search"],
+        recent: 4)
+
     /// 起会话时能打开并行评审的（启动器的说明里的 rv）：照这台电脑的状态里选着的，换了、去掉了跟着变；旧版的 cca 没有
     static func reviews(_ st: HostStatus) -> [String: String]? {
         guard st.reviewPerSession else { return nil }
@@ -836,15 +852,15 @@ enum DemoLaunch {
         switch p.pid.prefix(2) {
         case "a1":
             let t = [
-                LaunchTemplate(id: "0a1b2c3d", digest: "0123456789abcdef", name: "修 api 的 bug", tool: "claude", account: "启动时选账号",
-                               aid: "", dir: "~/srv/api", args: "--append-system-prompt '说中文'", line: true,
+                LaunchTemplate(id: "0a1b2c3d", digest: "0123456789abcdef", name: "修 bug", tool: "claude", account: "启动时选账号",
+                               aid: "", dir: "启动时选项目", args: "--append-system-prompt '说中文'", line: true,
                                model: "opus", effort: "high",
                                swarm: LaunchSwarm(max: 3, accounts: [.init(tool: "codex", name: "个人"), .init(tool: "claude", name: "备用"),
-                                                                     .init(tool: "claude", name: "API")])),
+                                                                     .init(tool: "claude", name: "API")]), pick: true),
                 LaunchTemplate(id: "1b2c3d4e", digest: "123456789abcdef0", name: "整理笔记", tool: "codex", account: "个人",
                                aid: DemoAccounts.aid(2), dir: "~/notes", args: "", line: true, fast: true),
-                LaunchTemplate(id: "2c3d4e5f", digest: "23456789abcdef01", name: "看看网站", tool: "claude", account: "启动时选账号",
-                               aid: "", dir: "~/Projects/site", args: "--permission-mode plan", line: false),
+                LaunchTemplate(id: "2c3d4e5f", digest: "23456789abcdef01", name: "先写方案", tool: "claude", account: "启动时选账号",
+                               aid: "", dir: "启动时选项目", args: "--permission-mode plan", line: false, pick: true),
             ]
             let a = [
                 LaunchAccount(id: DemoAccounts.id(1), tool: "claude", name: "工作", aid: DemoAccounts.aid(1)),
@@ -919,7 +935,7 @@ enum DemoAccounts {
             doc["session_limits"] = tweaks.limitsDoc(pid)
             // 并行评审：旧版的 cca 只有 reviewer（Claude Code 的会话那一份），新版的三种工具的会话各一份（reviewers），启动时打开了的会话才评审（review_launch）
             doc["review_launch"] = 1
-            // 让这台手机续接它上面以前的会话（另一台的 cca 旧一些，还不能）
+            // 这台手机能续接它上面以前的会话（另一台的 cca 旧一些，还不能）
             doc["resume_launch"] = 1
             doc["resume"] = true
             let listed = doc["accounts"] as? [[String: Any]] ?? []

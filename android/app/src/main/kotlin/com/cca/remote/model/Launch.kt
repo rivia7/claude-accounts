@@ -12,8 +12,11 @@ import com.cca.remote.kit.LaunchTemplate
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.Peer
 
-/** 「新建会话」那一页在哪台电脑上起；account：先选上的账号（账号页里点的「新建会话」：那个账号的编号，只列用得了它的模板） */
-data class LaunchTarget(val peer: Peer, val account: String? = null)
+/**
+ * 「新建会话」那一页在哪台电脑上起；account：先选上的账号（账号页里点的「新建会话」：那个账号的编号，只列用得了它的模板）；template：先选上的模板的
+ * 编号，choosing：直接打开「选择项目」那一页（这两样截图用：TestDriver 的 --es screen launch-project、launch-projects）
+ */
+data class LaunchTarget(val peer: Peer, val account: String? = null, val template: String? = null, val choosing: Boolean = false)
 
 /**
  * 电脑上的 cca 要先问的（远程管理的重置额度：会用掉一次重置机会；一起恢复默认别名：要改的那张单子；删除 Team 不再分配的账号：和 cca rm
@@ -54,9 +57,12 @@ data class CemeteryMarked(val value: String, val done: Double? = null)
  */
 data class PastSession(val peer: Peer, val tool: String, val resume: HostResume, val topic: String?, val dir: String?)
 
-/** 请电脑的启动器做的：照模板起一个新的，或者续接以前的一个（account：换成的账号，null 是它原来的）；iPhone 的 LaunchRiskAsk.What */
+/**
+ * 请电脑的启动器做的：照模板起一个新的（dir：选的项目，模板写了文件夹的是 null），或者续接以前的一个（account：换成的账号，null 是它原来的）；
+ * iPhone 的 LaunchRiskAsk.What
+ */
 sealed interface LaunchWhat {
-    data class Template(val template: LaunchTemplate, val account: LaunchAccount?, val line: String?) : LaunchWhat
+    data class Template(val template: LaunchTemplate, val account: LaunchAccount?, val dir: String?, val line: String?) : LaunchWhat
 
     data class Session(val past: PastSession, val account: AccountStatus?) : LaunchWhat
 }

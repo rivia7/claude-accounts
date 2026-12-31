@@ -2,8 +2,8 @@ import Foundation
 
 // 远程启动（PROTOCOL 9.4）：新建、修改模板的弹层（RemoteTemplateDraft）。模板的参数在 App 里是一行字：cca 拼好的 `args_line`，
 // 存的时候原样交给 cca 拆（`--args-line`），App 不自己拆、拼。
-// 用配对过的另一台机器上的模板在那台机器上新建会话（PROTOCOL 9.5）：挑模板、账号的弹层（RemoteLaunchDraft）。账号不在模板里（3.7.10 起）：
-// 起的时候挑那台机器上这个工具的一个账号。
+// 用配对过的另一台机器上的模板在那台机器上新建会话（PROTOCOL 9.5）：挑模板、项目、账号的弹层（RemoteLaunchDraft）。账号不在模板里（3.7.10 起），
+// 文件夹平常也不在（4.2.8 起）：起的时候挑那台机器上这个工具的一个账号、它的授权目录里的一个项目。
 
 /// 新建、修改一个模板的弹层里填的东西（这套工具链里 @State 用不了：放在被观察的对象里）。存的时候交给 cca 拆参数、校验，
 /// 不行的原因（cca 说的）写在弹层里，接着改。
@@ -14,7 +14,9 @@ final class RemoteTemplateDraft: Identifiable {
     let original: RemoteTemplate?
     var name: String
     var tool: ToolID
-    /// 文件夹（绝对路径）；还没选是空的
+    /// 总在 `dir` 里启动；不是的话启动的那一头从授权目录里挑一个项目（平常都这样；cca 没有 `hello.remote_dirs` 时只能是 true）
+    var fixed: Bool
+    /// 固定的那个文件夹（绝对路径）；还没选是空的
     var dir: String
     /// 参数：一行字，照 shell 的写法（cca 拆）
     var args: String
@@ -32,11 +34,12 @@ final class RemoteTemplateDraft: Identifiable {
     /// 正在存（按钮先停用）
     var saving = false
 
-    init(original: RemoteTemplate?, name: String, tool: ToolID, dir: String, args: String, model: String = "", effort: String? = nil,
-         fast: Bool? = nil, swarm: RemoteTemplateSwarm? = nil) {
+    init(original: RemoteTemplate?, name: String, tool: ToolID, fixed: Bool = true, dir: String, args: String, model: String = "",
+         effort: String? = nil, fast: Bool? = nil, swarm: RemoteTemplateSwarm? = nil) {
         self.original = original
         self.name = name
         self.tool = tool
+        self.fixed = fixed
         self.dir = dir
         self.args = args
         self.model = model
@@ -75,9 +78,12 @@ final class RemoteTemplateDraft: Identifiable {
     /// 存的时候给 cca 的模型（前后的空白去掉，空的是不设）
     var modelToSave: String? { nonEmpty(model.trimmingCharacters(in: .whitespacesAndNewlines)) }
 
-    /// 名字、文件夹都有了才能存（别的交给 cca 校验）；带协作的至少圈了一个账号。模板不分 Team：哪个 Team 配对的设备都看得到
+    /// 存的时候给 cca 的文件夹：启动时再挑的是空的
+    var dirToSave: String { fixed ? dir : "" }
+
+    /// 名字有了、固定在一个文件夹里的选好了它，才能存（别的交给 cca 校验）；带协作的至少圈了一个账号。模板不分 Team：哪个 Team 配对的设备都看得到
     var canSave: Bool {
-        !saving && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !dir.isEmpty && (!swarmSaved || !swarmAllow.isEmpty)
+        !saving && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!fixed || !dir.isEmpty) && (!swarmSaved || !swarmAllow.isEmpty)
     }
 }
 
@@ -85,7 +91,7 @@ extension RemoteTemplateDraft: Equatable {
     nonisolated static func == (a: RemoteTemplateDraft, b: RemoteTemplateDraft) -> Bool { a === b }
 }
 
-/// 在配对过的另一台机器上新建会话的弹层里选的（PROTOCOL 9.5）：哪个模板、哪个账号、开场白。起不成的原因（cca 说的）写在弹层里，可以再起。
+/// 在配对过的另一台机器上新建会话的弹层里选的（PROTOCOL 9.5）：哪个模板、哪个项目、哪个账号、开场白。起不成的原因（cca 说的）写在弹层里，可以再起。
 @MainActor @Observable
 final class RemoteLaunchDraft: Identifiable {
     nonisolated let id = UUID()
@@ -95,6 +101,15 @@ final class RemoteLaunchDraft: Identifiable {
     private(set) var template: String?
     /// 选的账号（`RemotePeerAccount.id`）；还没选、那台机器上的 cca 是旧版（不用挑）是 nil
     var account: String?
+    /// 选的项目（`projects.dirs` 里的一个；选的模板要挑时才用）；还没选是 nil
+    var project: String?
+    /// 找项目时填的字
+    var projectFilter = ""
+    /// 那台机器上能挑的项目；还没问到是 nil（`AppModel.loadRemoteProjects`）
+    private(set) var projects: RemoteProjectsDoc?
+    var projectsLoading = false
+    /// 没问到的原因（cca 说的）
+    var projectsError: String?
     /// 开场白（模板能带时才用）：起会话时交给那边的工具的第一句话
     var line = ""
     /// 这个会话打开并行评审（选的模板能打开时才用）：每次打开弹层都是关着的，不记
@@ -124,6 +139,17 @@ final class RemoteLaunchDraft: Identifiable {
         if account == nil, list.count == 1 { account = list[0].id }
     }
 
+    /// 问到了那台机器上能挑的项目：选着的已经没有了就不要了；只有一个能挑时先选上
+    func take(_ doc: RemoteProjectsDoc) {
+        projects = doc
+        if let p = project, !doc.dirs.contains(p) { project = nil }
+        if project == nil, doc.dirs.count == 1 { project = doc.dirs[0] }
+    }
+
+    /// 选的模板要挑一个项目（没写文件夹）
+    var picksProject: Bool { chosen?.pick == true }
+    /// 要交给 cca 的项目（`--dir`）：要挑的时候才有
+    var sentDir: String? { picksProject ? project : nil }
     /// 选的模板打开并行评审的话由哪种工具评审（那台机器上选好的）；还没选模板、打不开的是 nil
     var reviewer: ToolID? { chosen.flatMap { launcher.reviewer(for: $0) } }
     /// 要不要交给 cca（`--review`）：打开了、选的模板能打开
@@ -135,9 +161,9 @@ final class RemoteLaunchDraft: Identifiable {
         guard chosen?.line == true else { return nil }
         return nonEmpty(line.trimmingCharacters(in: .whitespacesAndNewlines))
     }
-    /// 选好了：模板、账号（要挑的时候）；那台机器连着服务器
+    /// 选好了：模板、项目和账号（要挑的时候）；那台机器连着服务器
     var canStart: Bool {
-        guard !starting, chosen != nil, launcher.online else { return false }
+        guard !starting, chosen != nil, launcher.online, !picksProject || project != nil else { return false }
         guard let list = choices else { return true }
         return account.map { a in list.contains { $0.id == a } } ?? false
     }

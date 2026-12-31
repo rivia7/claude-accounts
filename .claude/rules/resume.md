@@ -41,13 +41,12 @@ docs/dev/ios.md「在手机上续接会话」；那一页别的在 `review-map.m
 - 参数只由 `cca resume` 定：启动器起的也是它（`spawn.rs` 的 `Spec.past`；`spawn_headless` 的命令、环境 ↔ 回归 10f2.resume 的 `rs_far`），`past-args` 在 `run_account` 登录以后再定一遍（`PAST_RESUME`：Codex 是接着还是分叉）；启动器手里的 `Plan.args` 只给风控看
 - Team 不再分配、还没定的账号不当能选的：`menu` 的参数 ↔ Mac 的 `resumeAccounts`（`teamDropped`）↔ 两个手机的 `resumeAccounts`（`dropped`：`status.rs` 给能续接的手机也写，只有编号）↔ 启动器的 `dropped`（`past.rs` 的 `dropped`）
 - 续接不了的原因码：`Miss::code`（`no_record`、`running`、`no_dir`）和 `need_account`、`dropped` ↔ PROTOCOL 6 ↔ LAUNCHED 的 `code`（server/README.md「启动器」、`launch.rs` 的 `fail_text`）↔ 两个手机的 `Texts.resumeFailure`、`AppModel.resume` 里顺手刷新的那几个
-- 手机的开关：peers.json 的 `resume`（`Peer::resumes`：只有能操作的手机读得出 true）、`remote-allow --show` 第 8 列、`remote-launcher wanted resume` ↔ bash 的 `remote_allow_resume`；同意项 `remote_resume` ↔ PROTOCOL 4.2、9.2 ↔ `ConsentItem`；
-  `remote list --json` 的 `peers[].resume` ↔ PROTOCOL 9.1 ↔ `RemotePeer.resume` ↔ 夹具 `remote_list.json`、回归 11b3c 写的 `remote_list_resume.json`；hello 的 `resume` ↔ PROTOCOL 2.1 ↔ `HelloDoc.resume` ↔ `hello.json`、回归 10g。
-  和远程启动、远程管理分开同意：别合并，也别让以前同意过的顺带打开
+- 手机上不用另外打开（4.2.8 起，维护者定的：默认允许，别再加开关）：能操作这台机器的手机都能续接（`peers.rs` 的 `Peer::resumes`），只看的不能。所以有这样的手机，启动器就要在跑：配好手机（`pair --web`）、`allow … control`、换了版本以后
+  （`update_after`）各跑一次 `remote_launcher_sync keep`（`remote-launcher wanted`）↔ PROTOCOL 9.2 ↔ 回归 11b3c；`remote_pair` 的 `web` 问的那句说清楚也能续接 ↔ `flow_remote_pair_--web.flow`、`tests/web_relay.rs`。
+  4.2.6、4.2.7 是一个开关：`allow … resume on` 还收下、什么也不改，`off` 说改成只看；手机上 `SessionResume.ask` 那一句只说给这两版的电脑。`peers[].resume` ↔ PROTOCOL 9.1（App 不读）；hello 的 `resume` ↔ PROTOCOL 2.1 ↔ `HelloDoc.resume` ↔ `hello.json`、回归 10g
 - 会话的编号（`status.rs` 的 `session_tag`，`launch.rs` 的 `of_session` 照它找回来）：会话用量那一行第 15 样、评审导图第 8 样（`Again::row`），明文的 `resume`、`resume_launch` ↔ docs/dev/remote.md「手机上的账号」↔ CcaRemoteKit 的 `HostResume`、`HostStatus.canResume`、`resumeLaunch` ↔
   两份 ccaguest 的 `resumeJSON`、`statusJSON` ↔ `tests/kit/phone.rs`、两份 KitTests ↔ 两份 Demo（`past(n)`、`again`）。会话 id 不给手机
-- 启动器的说明的 `rs`（`template.rs` 的 `for_peer`）、LAUNCH 的 `s`（`Ask::parse` 的 `What::Session`：不和 `t`、`h`、`l` 一起）↔ server/README.md「启动器」↔ `LauncherInfo.canResume`、`LaunchAsk.payload(session:)`（Kotlin 的 `resumePayload`）↔ 两份 ccaguest 的 `launcherJSON`、`resume` ↔
+- 启动器的说明的 `rs`（`template.rs` 的 `for_peer`）、LAUNCH 的 `s`（`Ask::parse` 的 `What::Session`：不和 `t`、`h`、`l`、`d` 一起）↔ server/README.md「启动器」↔ `LauncherInfo.canResume`、`LaunchAsk.payload(session:)`（Kotlin 的 `resumePayload`）↔ 两份 ccaguest 的 `launcherJSON`、`resume` ↔
   `kit/spec.rs`、`kit/phone.rs` 的 `against_the_spec`、`a_phone_resumes_a_session`、`tests/remote_launch.rs`
-- 说法三端一样：`CostTexts` 的 `resume`、`resumeOther`、`resumePick`、`resumeReview`、`resumeWith`、`costSessionsTip`；为什么要选一个：Mac 照 `why` 说得具体（`resumeNote`），两个手机分不出来，只说「在这里用不了」（`resumeWhy`）；
-  手机的 `resumeAsk`、`resumeHint` 里的开关名「允许续接会话」↔ Mac 的 `Texts`。菜单：Mac 和 iOS 的 `SessionResumeItems`（`whole`：导图的卡片上只有这一个）↔ Android 的 `ResumeItems`（子菜单换成翻一页：`ResumePage`）
+- 说法三端一样：`CostTexts` 的 `resume`、`resumeOther`、`resumePick`、`resumeReview`、`resumeWith`、`costSessionsTip`；为什么要选一个：Mac 照 `why` 说得具体（`resumeNote`），两个手机分不出来，只说「在这里用不了」（`resumeWhy`）。菜单：Mac 和 iOS 的 `SessionResumeItems`（`whole`：导图的卡片上只有这一个）↔ Android 的 `ResumeItems`（子菜单换成翻一页：`ResumePage`）
 - 列表里的一行照会话认，不照第几个（刷新时换了先后，开着的菜单会续接到别的会话上）：Mac 的 `CostSession.id`、`ReviewedSession.id` ↔ 两个手机的 `CostSessionItem.id`、`ReviewedItem.id`（`HostResume.id`）↔ `AccountPagesTest` 的 `rowsFollowTheirSession`

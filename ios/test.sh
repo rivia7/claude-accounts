@@ -181,7 +181,7 @@ xcrun simctl launch "$UDID" "$BUNDLE" -demo >/dev/null
 sleep 6
 for mode in light dark; do
 	xcrun simctl ui "$UDID" appearance "$mode"
-	for screen in list accounts account stats cost cost-sessions cost-sessions-usd review-map account-cost sharing terminal terminal-full terminal-keys pair settings launch launch-pick sort tutorial whatsnew toast; do
+	for screen in list accounts account stats cost cost-sessions cost-sessions-usd review-map account-cost sharing terminal terminal-full terminal-keys pair settings launch launch-pick launch-project launch-projects sort tutorial whatsnew toast; do
 		shot "$screen" -screen "$screen"
 	done
 	# 总览换到 ChatGPT、只看 Pro 套餐的样子；折合金额按天看
@@ -252,12 +252,12 @@ for mode in light dark; do
 done
 # 系统的字号调到最大（「辅助功能」里的）：胶囊、套餐徽章、改别名的圆按钮跟着长大，字没有被切掉、没有戳出来（docs/dev/ios.md「App」）。截完调回来。
 # 折合金额（合计、账号页上的）看的是金额、「刷新」没有挤成省略号，图下面的日期不碰到一起。用量统计看的是表头（日期不叠在一起）和各行（名字没有挤掉，
-# 数写在名字下面），最大一档时落到标签栏下面了，用小三档的。会话列表、账号风控、墓碑、新建会话看的是名字、徽章写全了，开关、按钮、勾换到了下面，
+# 数写在名字下面），最大一档时落到标签栏下面了，用小三档的。会话列表、账号风控、墓碑、新建会话、「选择项目」看的是名字、路径、徽章写全了，开关、按钮、勾换到了下面，
 # 整页不比屏幕宽；小组件看的是名字没有挤掉（放不下时少放几个账号）；终端看的是上面、下面那两排；打开共享链接的那一步看的是标题写全了（放不下时能滚）
 mode=light
 xcrun simctl ui "$UDID" appearance light
 xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
-for screen in list accounts account cost account-cost risk launch widgets terminal-review shared-ask; do shot "$screen-bigtext" -screen "$screen" -tips off; done
+for screen in list accounts account cost account-cost risk launch launch-projects widgets terminal-review shared-ask; do shot "$screen-bigtext" -screen "$screen" -tips off; done
 shot cemetery-bigtext -screen cemetery -scroll tombs -tips off
 xcrun simctl ui "$UDID" content_size accessibility-large
 shot stats-bigtext -screen stats -tips off

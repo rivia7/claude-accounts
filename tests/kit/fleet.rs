@@ -5,7 +5,7 @@
 //!   要自己拼参数起服务器的测试直接用它）。服务器没起来就退出了时马上说出是哪条命令、退出码、它说了什么，不干等到超时
 //! - [`signed_call`]、[`SignedCalls`]、[`unknown`]：照文档自己签一个请求发给服务器
 //! - [`Team`]：测试里的一个 Team，测试拿着根密钥扮演管理员（登记、移除设备）
-//! - [`Device`]：一台设备——自己的 HOME（~/.cca），辅助程序在里面跑；curl、ps、cca、security、osascript 是它 ~/bin 里的假命令
+//! - [`Device`]：一台设备——自己的 HOME（~/.cca），辅助程序在里面跑；curl、ps、cca、security、osascript、launchctl、crontab 是它 ~/bin 里的假命令
 //!   （[`CURL`]、[`PS`]、[`SELF`]、[`NO_KEYCHAIN`]、[`KEYCHAIN`]、[`OSASCRIPT`]）
 //! - 命令行会话和上报进程：[`session`]、[`agent`]、[`rounds`]、[`more_rounds`]、[`status`]（原来的 Sessions）
 //!
@@ -119,6 +119,17 @@ pub const SELF: &str = r#"echo "$$ $*" >> "$HOME/kicks.log"
 pub const OSASCRIPT: &str = r#"{ printf 'OSA'; printf ' [%s]' "$@"; echo; } >> "$HOME/osascript.log"
 [ "${1:-}" = - ] && cat > /dev/null
 exit 0
+"#;
+/// 假的 launchctl：只记一笔（~/launchctl.log，一行一次的参数），什么都不装、不起。用真的会在跑测试的这台 Mac 上给这个用户装上一个
+/// 登录以后自己起来的后台进程（cca 和手机配对、允许远程启动时装的那个：bash 的 remote_launcher_install）
+pub const LAUNCHCTL: &str = r#"printf '%s\n' "$*" >> "$HOME/launchctl.log"
+"#;
+/// 假的 crontab（Linux 上那个后台进程经它开机起来）：这台设备自己的一份，存在 ~/crontab；还没有时像 cron 那样说、退出码 1
+pub const CRONTAB: &str = r#"case "${1:-}" in
+	-l) [ -f "$HOME/crontab" ] || { echo "no crontab for test" >&2; exit 1; }; cat "$HOME/crontab" ;;
+	-) cat > "$HOME/crontab" ;;
+	*) exit 2 ;;
+esac
 "#;
 /// 假主目录里的系统语言设置（cca 打开账号的浏览器、App 前和出口比的语言从这里来）：英语
 const GLOBAL_PREFS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -732,7 +743,7 @@ pub struct Membership {
     pub keyfile: PathBuf,
 }
 
-/// 一台设备：自己的 HOME（~/.cca）；cca 的辅助程序在它里面跑。命令都在它自己的 bin/ 里（curl、ps、cca、security 是假的，
+/// 一台设备：自己的 HOME（~/.cca）；cca 的辅助程序在它里面跑。命令都在它自己的 bin/ 里（curl、ps、cca、security、launchctl 这些是假的，
 /// 见上面那几段脚本）。[`Device::join`] 以后它在那个 Team 里：keyfile、pubkey、fp 是它在头一个加入的 Team 里的密钥，
 /// lane 是那个 Team 的服务器的状态文件的前缀
 pub struct Device {
@@ -799,7 +810,15 @@ impl Device {
             env.insert("TZ".to_string(), tz);
         }
         let dev = Device { name: name.to_string(), home: home.to_path_buf(), cca, env, first: None, lane: None };
-        for (cmd, script) in [("curl", CURL), ("ps", PS), ("cca", SELF), ("security", NO_KEYCHAIN), ("osascript", OSASCRIPT)] {
+        for (cmd, script) in [
+            ("curl", CURL),
+            ("ps", PS),
+            ("cca", SELF),
+            ("security", NO_KEYCHAIN),
+            ("osascript", OSASCRIPT),
+            ("launchctl", LAUNCHCTL),
+            ("crontab", CRONTAB),
+        ] {
             dev.fake(cmd, script);
         }
         fsx::write(dev.cca.join("config.json"), "{}");

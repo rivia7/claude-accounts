@@ -288,7 +288,7 @@ impl Taken {
 /// 照配对的样子写的一头（握手、封说明的那几处都收配对）：不在配对表里，也不会写进去
 pub fn end(pid: &str, fp: &str, name: &str, incoming: Incoming, hub: HubKind) -> Peer {
     let (pid, fp, name) = (pid.to_string(), fp.to_string(), name.to_string());
-    Peer { pid, fp, name, incoming, shown: false, at: 0.0, web: false, hub, launch: false, manage: false, resume: false }
+    Peer { pid, fp, name, incoming, shown: false, at: 0.0, web: false, hub, launch: false, manage: false }
 }
 
 /// Team 里一台设备的编号（给人看、挑的时候写）：它的公钥的 SHA-256 的前 16 个十六进制字符，照指纹算

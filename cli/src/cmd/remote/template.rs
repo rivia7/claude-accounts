@@ -1,22 +1,22 @@
-//! 远程启动用的模板（docs/dev/launch.md）：主人在这台机器上写好「哪个工具、在哪个文件夹、带哪些参数」；允许远程启动的手机
-//! （配对表的 `launch`）挑一个模板、挑一个账号起会话，再加一句开场白（launch.rs）：文件夹、参数都改不了，账号只能挑这个工具的账号表里
-//! 会话走那台服务器的。
+//! 远程启动用的模板（docs/dev/launch.md）：主人在这台机器上写好「哪个工具、带哪些参数」；允许远程启动的手机、电脑（配对表的 `launch`）挑一个
+//! 模板、一个项目、一个账号起会话，再加一句开场白（launch.rs）：参数改不了，账号只能挑这个工具的账号表里会话走那台服务器的，项目只能在主人
+//! 授权的目录里挑（dirs.rs）。模板也可以写死一个文件夹：起的时候就不挑了，也改不了。
 //!
 //! - 存在 `~/.cca/remote/templates.json`（600，改之前拿 `Lock`）：`{"v":1,"templates":[{"id","name","tool","dir","args","at"}]}`，
-//!   另外设了模型、思考强度、快速模式的还有 `model`、`effort`、`fast`（3.9.5 起，没设的不写：照工具自己的；[`Template::knob_args`]）。
+//!   `dir` 空的是起的时候挑（4.2.8 起；以前的都写着文件夹）。另外设了模型、思考强度、快速模式的还有 `model`、`effort`、`fast`（3.9.5 起，没设的不写：照工具自己的；[`Template::knob_args`]）。
 //!   3.7.9 及以前的模板还带着账号（`account`）、3.7.12～3.9.0 的还带着归属的 Team（`team`）：读的时候不理，存的时候不再写。
 //!   带着协作的还有 `swarm`：`{"allow":["工具:账号的编号"…],"max":N}`（[`TplSwarm`]：起的会话当多账号协作的领队）
 //! - 模板不分 Team（2026-12-02 维护者定的）：不管在哪个 Team 的服务器上配对的设备都看得到、起得了它；能挑的账号照旧只有会话走那台服务器的
 //!   （给手机的说明按服务器各算各的：`LaunchDoc::build`），一个能挑的都没有的模板不放进那台服务器的说明
-//! - 摘要（`digest`）：工具、文件夹、参数（和另外设的模型、思考强度、快速模式）算出来的，放在给手机的说明里；手机起会话时带回来，
-//!   和现在的对不上（模板改过了）就不起：手机上看到的参数就是要运行的
+//! - 摘要（`digest`）：工具、文件夹（起的时候挑的是空的）、参数（和另外设的模型、思考强度、快速模式）算出来的，放在给手机的说明里；手机起会话时
+//!   带回来，和现在的对不上（模板改过了）就不起：手机上看到的参数就是要运行的
 //! - 起会话时挑的账号（`Pick`）：给手机的说明里列出模板用到的工具的账号（会话走这台服务器的），各带一个按配对算的编号（和手机上
 //!   「账号」页里同一个账号的编号一样：status.rs 的 `account_tag`），手机起会话时说用哪个（LAUNCH 的 `a`）
 //! - `remote-template list [--json | --team 编号]`、`add`、`rm`：bash 的 `cca remote template`（PROTOCOL 9.4）
 
 use super::far::{aid_of, clean, short_name, team_salt};
 use super::status::account_tag;
-use super::{launch, local, peers, relay};
+use super::{dirs, launch, local, peers, relay};
 use crate::cmd::agy::{agy_interactive, agy_line_ok, AGY_LINE_FLAG};
 use crate::cmd::codex::codex_interactive;
 use crate::cmd::hub::{HubKind, TeamTag};
@@ -44,6 +44,8 @@ pub const MAX: usize = 16;
 const PICKS_MAX: usize = 16;
 /// 给旧版的 App、cca 看的账号的名字（它们不认 `accounts`，照模板的 `a` 显示）：能挑的账号不止一个时
 const ANY_ACCOUNT: &str = "启动时选账号";
+/// 没写文件夹的模板，写文件夹的那个地方说什么（旧版的 App、cca 也照它显示：它们起不了这样的模板，那边说要更新）
+pub(super) const ANY_DIR: &str = "启动时选项目";
 const NAME_MAX: usize = 40;
 /// 参数最多几个、合起来最多多少字节
 const ARGS_MAX: usize = 64;
@@ -52,7 +54,7 @@ const ARGS_BYTES: usize = 4096;
 pub const DOC_MAX: usize = 3072;
 /// 模型的名字最长几个字（工具认的名字：Claude Code 的别名、完整的名字，Codex、agy 的模型名；agy 的还有带空格、括号的）
 const MODEL_MAX: usize = 64;
-const USAGE: &str = "用法：remote-template list [--json | --team 编号] | add 名字 工具 文件夹 [--replace 编号] [--model 模型] [--effort 思考强度] [--fast on|off] [--swarm-allow 工具:账号,… [--swarm-max N]] (-- 参数… | --args-line 一行参数) | rm 名字或编号";
+const USAGE: &str = "用法：remote-template list [--json | --team 编号] | add 名字 工具 文件夹（空的：启动时选） [--replace 编号] [--model 模型] [--effort 思考强度] [--fast on|off] [--swarm-allow 工具:账号,… [--swarm-max N]] (-- 参数… | --args-line 一行参数) | rm 名字或编号";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Template {
@@ -60,7 +62,7 @@ pub struct Template {
     pub id: String,
     pub name: String,
     pub tool: String,
-    /// 绝对路径
+    /// 绝对路径；空的是起的时候从授权目录里挑（dirs.rs）
     pub dir: String,
     pub args: Vec<String>,
     pub at: f64,
@@ -159,10 +161,10 @@ fn file() -> String {
     path::join(&local::dir(), "templates.json")
 }
 
-/// 说明里用到的文件现在的样子：模板文件，和能挑的账号用到的——各个工具的账号表、各个 Team 的配置（账号归谁、走哪台服务器），config.json
+/// 说明里用到的文件现在的样子：模板文件、授权目录，和能挑的账号用到的——各个工具的账号表、各个 Team 的配置（账号归谁、走哪台服务器），config.json
 /// （选了由谁评审）。启动器隔几秒看一眼：变了就重算一遍说明（和原来的不一样才重发给手机）
 pub fn stamp() -> Vec<peers::Stamp> {
-    let mut out = vec![peers::stamp_of(&file()), peers::stamp_of(&index_path()), peers::stamp_of(&CFG)];
+    let mut out = vec![peers::stamp_of(&file()), dirs::stamp(), peers::stamp_of(&index_path()), peers::stamp_of(&CFG)];
     out.extend(tools().iter().map(|t| peers::stamp_of(&t.table)));
     for t in teams() {
         out.push(peers::stamp_of(&team_path(&t.id, "doc.json")));
@@ -209,7 +211,7 @@ fn row_of(d: &Dict) -> Option<Template> {
         fast,
         swarm,
     };
-    let ok = peers::lower_hex(&t.id, 8) && !t.name.is_empty() && t.dir.starts_with('/');
+    let ok = peers::lower_hex(&t.id, 8) && !t.name.is_empty() && (t.dir.is_empty() || t.dir.starts_with('/'));
     ok.then_some(t)
 }
 
@@ -254,6 +256,29 @@ pub(super) fn tool_named(name: &str) -> Option<&'static Tool> {
 impl Template {
     pub fn tool(&self) -> &'static Tool {
         tool_named(&self.tool).expect("读的时候核对过")
+    }
+
+    /// 在哪个文件夹启动是起的时候挑的（模板没写）
+    pub fn picks_dir(&self) -> bool {
+        self.dir.is_empty()
+    }
+
+    /// 起得了会话的地方有没有：写了文件夹的看它在不在，没写的看有没有授权目录
+    fn has_place(&self) -> bool {
+        if self.picks_dir() {
+            !dirs::roots().is_empty()
+        } else {
+            path::isdir(&self.dir)
+        }
+    }
+
+    /// 文件夹给人看的样子
+    fn dir_text(&self) -> String {
+        if self.picks_dir() {
+            ANY_DIR.into()
+        } else {
+            home_tilde(&self.dir)
+        }
     }
 
     /// 参数（JSON 的数组）
@@ -344,7 +369,8 @@ impl Template {
         }
     }
 
-    /// 现在用得了用不了（picks：这个工具的账号，[`picks`]）：`no_account`（这个工具一个账号都没有）、`no_dir`（文件夹没了）、`bad_args`（参数有问题，或者不是交互的会话）、
+    /// 现在用得了用不了（picks：这个工具的账号，[`picks`]）：`no_account`（这个工具一个账号都没有）、`no_dir`（文件夹没了）、`no_roots`（没写文件夹，
+    /// 又没有授权目录）、`bad_args`（参数有问题，或者不是交互的会话）、
     /// `no_relay`（这个工具没有会话经中转的账号：这台机器不在哪个 Team 里，或者账号都归一个这台机器用不了它的服务器的 Team）、
     /// `no_swarm`（带着协作，圈给队员的账号都不在账号表里了）；用得了是 None。3.7.12～3.9.0 还有 `no_team`（模板归属的 Team 这台机器退出了）
     pub fn problem(&self, picks: &[Pick]) -> R<Option<&'static str>> {
@@ -354,8 +380,8 @@ impl Template {
         if self.swarm.as_ref().is_some_and(|s| s.accounts().is_empty()) {
             return Ok(Some("no_swarm"));
         }
-        if !path::isdir(&self.dir) {
-            return Ok(Some("no_dir"));
+        if !self.has_place() {
+            return Ok(Some(if self.picks_dir() { "no_roots" } else { "no_dir" }));
         }
         if !args_problems(self.tool(), &self.args, &self.dir)?.is_empty() {
             return Ok(Some("bad_args"));
@@ -458,8 +484,9 @@ pub(crate) fn claude_interactive(args: &[String]) -> bool {
 }
 
 /// 模板的参数有什么问题：不是交互的会话（打印模式、`codex exec` 这些跑完就退出，远程起它没有意义）是 `not_interactive`；别的照启动前的
-/// 检查（settings.rs 的 launch_settings_problems，在模板的文件夹里看）——只算参数带来的：共享的设置本来就有的问题（不带参数也有的）
-/// 不算在模板头上，起会话时 cca 照常在终端里说
+/// 检查（settings.rs 的 launch_settings_problems，在要启动的那个文件夹里看）——只算参数带来的：共享的设置本来就有的问题（不带参数也有的）
+/// 不算在模板头上，起会话时 cca 照常在终端里说。dir 是空的：还不知道在哪个文件夹启动，参数里写的文件在不在不算（可能是相对那个文件夹的），
+/// 起的时候照挑的那个再查一遍
 pub fn args_problems(tool: &'static Tool, args: &[String], dir: &str) -> R<Vec<String>> {
     let interactive = match tool.name {
         "codex" => codex_interactive(args),
@@ -470,7 +497,9 @@ pub fn args_problems(tool: &'static Tool, args: &[String], dir: &str) -> R<Vec<S
         return Ok(vec!["not_interactive".into()]);
     }
     let _using = Using::tool(tool);
-    let with = launch_settings_problems_in(args, dir)?;
+    let (dir, anywhere) = if dir.is_empty() { ("/", true) } else { (dir, false) };
+    let mut with = launch_settings_problems_in(args, dir)?;
+    with.retain(|p| !(anywhere && p.ends_with(":unreadable_config")));
     if with.is_empty() {
         return Ok(with);
     }
@@ -478,7 +507,8 @@ pub fn args_problems(tool: &'static Tool, args: &[String], dir: &str) -> R<Vec<S
     Ok(with.into_iter().filter(|p| !without.contains(p)).collect())
 }
 
-/// 给手机的说明（server/README.md「启动器」）：现在用得了的模板（不分 Team：文件夹还在、这个工具有会话走这台服务器的账号），最多 MAX 个；
+/// 给手机的说明（server/README.md「启动器」）：现在用得了的模板（不分 Team：文件夹还在——没写的看有没有授权目录——、这个工具有会话走这台服务器的
+/// 账号），最多 MAX 个；
 /// 明文放不下 DOC_MAX 的不放、记在 `more` 里。起会话时能挑的账号（`accounts`）：模板用到的工具的、会话走 hub 的，一个工具最多
 /// PICKS_MAX 个，各带按配对算的编号——封给每台手机之前各算各的（`for_peer`）。参数有没有问题这里不看（共享的设置变了它也跟着变）：
 /// 起的时候再查
@@ -502,7 +532,7 @@ impl LaunchDoc {
         // 各个工具会话走 hub 的账号（一个工具只查一次）
         let mut here: HashMap<&'static str, Vec<Pick>> = HashMap::new();
         for t in load() {
-            if !path::isdir(&t.dir) {
+            if !t.has_place() {
                 continue;
             }
             let tool = t.tool();
@@ -535,8 +565,12 @@ impl LaunchDoc {
             }
             let row = dict! {
                 "i" => t.id.as_str(), "h" => t.digest(), "n" => clean(&t.name, NAME_MAX), "k" => t.tool.as_str(),
-                "d" => clean(&home_tilde(&t.dir), 200), "x" => t.args_text(300), "l" => t.line_ok()
+                "d" => clean(&t.dir_text(), 200), "x" => t.args_text(300), "l" => t.line_ok()
             };
+            // 在哪个文件夹启动要挑（4.2.8 起）：手机先问这台机器有哪些项目（dirs.rs），起的时候说挑的那个
+            if t.picks_dir() {
+                row.set("p", true);
+            }
             // 另外设了的模型、思考强度、快速模式（3.9.5 起；没设的不放，旧版的 App、cca 不认这几项：照样起得了，只是看不到）
             if let Some(m) = &t.model {
                 row.set("mo", m.as_str());
@@ -640,6 +674,7 @@ fn problem_text(code: &str) -> &'static str {
     match code {
         "no_account" => "这个工具还没有账号",
         "no_dir" => "文件夹不在了",
+        "no_roots" => "启动时要选项目，可是还没有授权目录（加一个：cca remote dirs add 文件夹）",
         "bad_args" => "参数用不了",
         "no_relay" => "这个工具的账号的会话都不经中转（先加入一个 Team）",
         "no_swarm" => "圈给队员的账号都不在账号表里了（改一下模板的「协作」）",
@@ -658,7 +693,7 @@ pub fn cmd_remote_template(args: &[String]) -> R<()> {
 }
 
 /// 列出来：一行一个（`编号  名字  工具  文件夹  参数`，用不了的后面说原因）；`--team 编号`：只列在这个 Team 的服务器上配对的设备
-/// 用得了的（文件夹还在、这个工具有会话走这台服务器的账号：和给它的说明里的一样；bash 打开远程启动之前说它能用几个）；--json 是给界面 App 的（PROTOCOL 9.4）
+/// 用得了的（有地方启动、这个工具有会话走这台服务器的账号：和给它的说明里的一样；bash 打开远程启动之前说它能用几个）；--json 是给界面 App 的（PROTOCOL 9.4）
 fn list(args: &[String]) -> R<()> {
     let (as_json, only) = match args {
         [] => (false, None),
@@ -672,10 +707,8 @@ fn list(args: &[String]) -> R<()> {
     // 各个工具的账号（一个工具只查一次）
     let mut seen: HashMap<&'static str, Vec<Pick>> = HashMap::new();
     let mut picks_of = |t: &Template| seen.entry(t.tool().name).or_insert_with(|| picks(t.tool())).clone();
-    let all: Vec<Template> = load()
-        .into_iter()
-        .filter(|t| only.is_none_or(|h| path::isdir(&t.dir) && picks_of(t).iter().any(|p| p.hub == Some(h))))
-        .collect();
+    let all: Vec<Template> =
+        load().into_iter().filter(|t| only.is_none_or(|h| t.has_place() && picks_of(t).iter().any(|p| p.hub == Some(h)))).collect();
     let mut problem = |t: &Template| t.problem(&picks_of(t));
     if as_json {
         let rows = List::new();
@@ -683,7 +716,8 @@ fn list(args: &[String]) -> R<()> {
             let problem = problem(t)?;
             // account、account_key、account_name：3.7.9 及以前模板带着账号，旧版的 App 读它们；现在总是空的。team、team_name：
             // 3.7.12～3.9.0 模板归属一个 Team；现在不分 Team，总是 null（App 当它哪个 Team 配对的设备都看得到）
-            // model、effort、fast：另外设的（3.9.5 起），没设是 null；swarm：带着协作的（`{"allow":[…],"max":N}`），没有是 null
+            // model、effort、fast：另外设的（3.9.5 起），没设是 null；swarm：带着协作的（`{"allow":[…],"max":N}`），没有是 null。
+            // dir 是空的：启动时从授权目录里挑（4.2.8 起）
             rows.push(dict! {
                 "id" => t.id.as_str(), "name" => t.name.as_str(), "tool" => t.tool.as_str(), "account" => "",
                 "account_key" => V::None, "account_name" => V::None, "dir" => t.dir.as_str(),
@@ -695,10 +729,10 @@ fn list(args: &[String]) -> R<()> {
             });
         }
         // teams：3.7.12～3.9.0 是模板能归属的 Team；现在总是 null（App 当模板没有归属：弹层里不选 Team、存的时候不带 --team）。
-        // choices：各个工具能另外设的（3.9.5 起；App 照它摆模型、思考强度、快速模式的选项）
+        // choices：各个工具能另外设的（3.9.5 起；App 照它摆模型、思考强度、快速模式的选项）；dirs：授权目录（4.2.8 起，dirs.rs）
         let doc = dict! {
             "version" => 1, "kind" => "remote_templates", "templates" => rows, "teams" => V::None, "launcher" => launch::summary(),
-            "choices" => choices()
+            "choices" => choices(), "dirs" => dirs::rows()
         };
         crate::out!("{}", json::dumps(&V::Dict(doc), json::LINE));
         return Ok(());
@@ -712,16 +746,7 @@ fn list(args: &[String]) -> R<()> {
             knobs.push_str("  ");
             knobs.push_str(&sw.text());
         }
-        crate::out!(
-            "{}  {}  {}  {}{}{}{}",
-            t.id,
-            clean(&t.name, NAME_MAX),
-            t.tool().product,
-            home_tilde(&t.dir),
-            args,
-            knobs,
-            note
-        );
+        crate::out!("{}  {}  {}  {}{}{}{}", t.id, clean(&t.name, NAME_MAX), t.tool().product, t.dir_text(), args, knobs, note);
     }
     Ok(())
 }
@@ -739,7 +764,7 @@ fn choices() -> Dict {
 
 /// `add 名字 工具 文件夹 [--replace 编号] [--model 模型] [--effort 思考强度] [--fast on|off] [--swarm-allow 工具:账号,… [--swarm-max N]]
 /// (-- 参数… | --args-line 一行参数)`：
-/// 文件夹相对当前目录、可以带 ~，要已经在。--replace：改那一个（编号、位置不变；整个换掉：没给的模型这些就是不设）。--model、--effort、
+/// 文件夹相对当前目录、可以带 ~，要已经在；空的是启动时从授权目录里挑（dirs.rs）。--replace：改那一个（编号、位置不变；整个换掉：没给的模型这些就是不设）。--model、--effort、
 /// --fast：另外设的模型、思考强度、快速模式（值是空的等于没给；[`Template::knob_args`]）。--swarm-allow：起的会话当多账号协作的领队，队员能用
 /// 这几个账号（`工具:账号`，和 `cca swarm --allow` 的写法一样；存成账号的编号），--swarm-max：最多几个队员（1～8，默认 4；[`TplSwarm`]）；
 /// 值是空的等于没给。3.7.12～3.9.0 的 App 还会给 `--team Team`（模板归属的 Team）：认得、不理。参数是一项一项的（`--` 后面），或者照 shell 的写法写成的一行（`--args-line`：App 给的，这里拆，不展开 ~、$ 这些）。
@@ -775,8 +800,12 @@ fn add(args: &[String]) -> R<()> {
         return die(format!("模板的名字要有，最长 {NAME_MAX} 个字"));
     }
     let Some(tool) = tool_named(tool) else { return die("工具只能是 claude、codex、agy") };
-    let dir = path::abspath(&path::join(&std::env::current_dir()?.to_string_lossy(), &path::expanduser(dir)));
-    if !path::isdir(&dir) {
+    let dir = if dir.is_empty() {
+        String::new()
+    } else {
+        path::abspath(&path::join(&std::env::current_dir()?.to_string_lossy(), &path::expanduser(dir)))
+    };
+    if !dir.is_empty() && !path::isdir(&dir) {
         return die(format!("没有这个文件夹：{dir}"));
     }
     if argv.len() > ARGS_MAX || argv.iter().map(String::len).sum::<usize>() > ARGS_BYTES {
@@ -1269,6 +1298,31 @@ mod tests {
         for no in [&["-p", "hi"][..], &["--print"], &["mcp", "list"], &["--version"], &["-h"]] {
             assert!(!s(no), "{no:?}");
         }
+    }
+
+    #[test]
+    fn a_folder_picked_when_it_starts() {
+        let base = |dir: V| {
+            dict! { "id" => "0123abcd", "name" => "x", "tool" => "claude", "dir" => dir, "args" => crate::list![], "at" => 2.0 }
+        };
+        let t = row_of(&base("".into())).unwrap();
+        assert!(t.picks_dir() && t.dir_text() == ANY_DIR);
+        assert_eq!(t.digest(), sha256_hex(r#"["claude","",[]]"#)[..16]);
+        for bad in [base(V::None), base(1.into()), base("rel".into())] {
+            assert!(row_of(&bad).is_none());
+        }
+        // 没有授权目录（测试的目录里没有 dirs.json）：起不了，说的是这个
+        let claude = tool_named("claude").unwrap();
+        let hub = HubKind::Team(TeamTag::new(&"aa".repeat(16)).unwrap());
+        let pick = Pick { tool: claude, key: "a@example.com".into(), name: "a".into(), hub: Some(hub), api: false };
+        assert_eq!(t.problem(&[pick]).unwrap(), Some("no_roots"));
+        assert!(problem_text("no_roots").contains("cca remote dirs add"));
+        // 参数里写的文件可能是相对那个文件夹的：存的时候不查，挑好了文件夹再查
+        let args = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let own = args(&["--settings", "ci/没有.json"]);
+        assert!(args_problems(claude, &own, "").unwrap().is_empty());
+        assert_eq!(args_problems(claude, &own, "/tmp").unwrap(), ["--settings:unreadable_config"]);
+        assert_eq!(args_problems(claude, &args(&["-p", "x"]), "").unwrap(), ["not_interactive"]);
     }
 
     #[test]

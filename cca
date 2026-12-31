@@ -8378,7 +8378,6 @@ cmd_remote() {
 			fi
 			if py remote-launcher wanted launch; then say "  远程启动开着：允许了的配对的设备（手机、电脑）能用模板新建会话（cca remote launcher 看后台进程，cca remote template 管模板）"; fi
 			if py remote-launcher wanted manage; then say "  远程管理开着：允许了的手机能在手机上让这台机器查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转（cca remote launcher 看是哪几台）"; fi
-			if py remote-launcher wanted resume; then say "  续接会话开着：允许了的手机能在手机上续接这台机器上以前的会话（cca remote launcher 看是哪几台）"; fi
 			if [ "$(py remote-set inline status)" = on ]; then say "  在终端里启动的会话也用普通屏幕（关掉：cca remote inline off）"; fi
 			if [ "$(py remote-set lan status)" = off ]; then say "  局域网直连关着：同一个网络里的设备也经服务器中转（打开：cca remote lan on）"; fi ;;
 		inline)   # 在终端里启动的会话也用普通屏幕（Claude Code、Codex、Antigravity 不进全屏，输出留在终端自己的滚动历史里：手机上滑动在手机自己的滚动历史里走，
@@ -8425,7 +8424,7 @@ cmd_remote() {
 			via=$(remote_hub_label)
 			[ -z "$via" ] || via="。这次配对记在${via}上：对方经它看得到的，是走这台服务器的会话（哪个 Team 的服务器，就是那个 Team 的账号的会话）$([ -n "$REMOTE_HUB" ] || printf '；要在别的 Team 的服务器上配对：--team 名字')"
 			if [ -n "$web" ]; then
-				out="手机上的 cca App 扫了二维码（或者粘贴了链接）以后，那台手机可以看和操作这台机器上开着远程会话的会话（之后能改成只看或者不让：cca remote allow；取消配对：cca remote unpair）。终端的内容在手机和这台机器之间加密，中转服务器看不到${via}"
+				out="手机上的 cca App 扫了二维码（或者粘贴了链接）以后，那台手机可以看和操作这台机器上开着远程会话的会话，也能续接以前的会话：在原来的文件夹里、用原来的账号接着做，不用你在这台机器前面（这台机器上会装一个登录以后自己起来的后台进程等它来）。之后能改成只看或者不让：cca remote allow；取消配对：cca remote unpair。终端的内容在手机和这台机器之间加密，中转服务器看不到${via}"
 				rows="和手机配对"
 			else
 				out="在另一台机器上输入配对码以后，那台机器可以看和操作这台机器上开着远程会话的会话（之后能改成只看或者不让：cca remote allow；取消配对：cca remote unpair）${via}"
@@ -8435,7 +8434,8 @@ cmd_remote() {
 			consent remote_pair "$web" "$rows" "显示配对码吗？" "$out" y || { say "已取消"; gui_cancelled; return 1; }
 			remote_pair_run "$web" ${REMOTE_HUB:+--hub "$REMOTE_HUB"} || die "${REMOTE_ERR:-没有配对成}"
 			out=$REMOTE_PEER
-			okay "已经和「${out}」配对：它可以接入这台机器上开着远程会话的会话（cca remote on 之后启动的）"
+			[ -z "$web" ] || remote_launcher_sync keep   # 手机配好就能续接以前的会话：后台进程（启动器）等它来
+			okay "已经和「${out}」配对：它可以接入这台机器上开着远程会话的会话（cca remote on 之后启动的）$([ -z "$web" ] || printf '，也能续接以前的会话')"
 			say "  只让它看：cca remote allow $(shq "$out") view；取消配对：cca remote unpair $(shq "$out")"
 			gui_done remote_paired "已经和「${out}」配对：它可以接入这台机器上开着远程会话的会话" ;;
 		join)   # 输入另一台机器显示的配对码，或者别人给的共享链接（cca-remote://share?…，辅助程序自己认）：都从 stdin 交给辅助程序，不进命令行。
@@ -8474,11 +8474,11 @@ cmd_remote() {
 				case "$4" in on|off) remote_allow_manage "$2" "$4"; return ;; esac
 				die "用法：cca remote allow 名字 manage on|off"
 			fi
-			if [ $# -eq 4 ] && [ "$3" = resume ]; then
-				case "$4" in on|off) remote_allow_resume "$2" "$4"; return ;; esac
-				die "用法：cca remote allow 名字 resume on|off"
+			if [ $# -eq 4 ] && [ "$3" = resume ]; then   # 4.2.6、4.2.7 的开关，去掉了：能操作这台机器的手机都能续接。更新时还开着的旧 App、记着这条命令的人会这样调
+				[ "$4" != off ] || die "续接会话没有单独的开关了：能操作这台机器的手机都能续接。不想让它续接就改成只看：cca remote allow $(shq "$2") view"
+				info "不用打开了：能操作这台机器的手机都能续接以前的会话"; gui_done remote_updated "能操作这台机器的手机都能续接以前的会话"; return 0
 			fi
-			[ $# -eq 3 ] || die "用法：cca remote allow 名字 control|view|none（launch on|off：它能不能用这台机器上的模板新建会话；manage on|off：手机能不能在手机上管理这台机器；resume on|off：手机能不能续接这台机器上以前的会话）"
+			[ $# -eq 3 ] || die "用法：cca remote allow 名字 control|view|none（launch on|off：它能不能用这台机器上的模板新建会话；manage on|off：手机能不能在手机上管理这台机器）"
 			case "$3" in control|view|none) ;; *) die "用法：cca remote allow 名字 control|view|none（control 看和操作，view 只看，none 不让接入）" ;; esac
 			out=$(py remote-allow "$2" "$3" 2>&1) || die "${out:-没有改成}"
 			case "$3" in
@@ -8486,7 +8486,7 @@ cmd_remote() {
 				view) rows="「${out}」只能看这台机器上的会话（正在操作的那一处几秒钟内断开，再接入就是只看）" ;;
 				none) rows="「${out}」不能接入这台机器了（正接着的几秒钟内断开）" ;;
 			esac
-			remote_launcher_sync keep   # 改成只看、不让时辅助程序也关掉了它的远程启动、远程管理、续接会话：一台允许的都没有了就卸掉后台进程（装着的不重写）
+			remote_launcher_sync keep   # 改成只看、不让时辅助程序也关掉了它的远程启动、远程管理，手机也不能续接了：一台要后台进程等着的都没有了就卸掉它；手机改回能操作的装上（装着的不重写）
 			okay "$rows"; gui_done remote_updated "$rows" ;;
 		unpair)
 			[ $# -eq 2 ] || die "用法：cca remote unpair 名字"
@@ -8496,6 +8496,7 @@ cmd_remote() {
 			remote_launcher_sync keep
 			okay "已经取消和「${out}」的配对"; gui_done remote_updated "已经取消和「${out}」的配对" ;;
 		template) shift; remote_template "$@" ;;   # 远程启动用的模板（docs/dev/launch.md）
+		dirs) shift; remote_dirs "$@" ;;   # 远程启动的授权目录：配对的设备从它们里面挑项目
 		launcher)   # 远程启动的后台进程：status（默认）、serve（常驻：LaunchAgent、crontab 起它）、log（哪台配对的设备什么时候起过会话）
 			shift
 			case "${1:-status}" in
@@ -8518,6 +8519,10 @@ cmd_remote() {
 			shift
 			[ -x "$HELPER" ] || helper_find || exit 127
 			CCA_SELF="$SELF" exec "$HELPER" remote-launch "$@" 3<&- ;;
+		projects)   # 那台机器的授权目录里能挑哪些项目（launch 的 --dir 写的就是它们）；--json 是给界面 App 的（PROTOCOL 9.5）
+			shift
+			[ -x "$HELPER" ] || helper_find || exit 127
+			CCA_SELF="$SELF" exec "$HELPER" remote-projects "$@" 3<&- ;;
 		notify)   # 会话里的钩子（Claude Code 做完一轮、等着回答时）推一条通知给接着这个会话的别的机器：那边的终端、cca App 弹出来。
 			        # 不在哪个会话宿主里时退出码 65、什么都不说（钩子每次都调它）；直接换成辅助程序，钩子等的时间短
 			shift
@@ -8560,7 +8565,7 @@ cmd_remote() {
 			out=$(py remote-share-drop "$2" 2>&1); rc=$?
 			[ $rc -eq 0 ] || { gui_fail error "${out%%$'\n'*}"; printf '%s\n' "${C_R}✗${C_0} ${out}" >&2; exit $rc; }
 			okay "已经停止共享：${out//$'\n'/、}"; gui_done remote_updated "已经停止共享" ;;
-		*) die "用法：cca remote [status|on|off|inline [on|off]|lan [on|off]|list|attach [-r] [会话编号]|end [会话编号]|rename 会话编号 别名|share [会话编号 [成员…] [--control] [--for 8h] | 会话编号 --link [--for 1h]]|unshare 编号|review 会话编号 pass|decline|new|notify [--title 标题] [--subtitle 副标题] 正文|pair [--web] [--team 名字]|join [--team 名字]|peers|allow 名字 control|view|none|allow 名字 launch on|off|allow 名字 manage on|off|allow 名字 resume on|off|unpair 名字|template [list|add|rm]|launcher [status|log]|launch [机器] [模板] [--account 账号] [--line 开场白]]" ;;
+		*) die "用法：cca remote [status|on|off|inline [on|off]|lan [on|off]|list|attach [-r] [会话编号]|end [会话编号]|rename 会话编号 别名|share [会话编号 [成员…] [--control] [--for 8h] | 会话编号 --link [--for 1h]]|unshare 编号|review 会话编号 pass|decline|new|notify [--title 标题] [--subtitle 副标题] 正文|pair [--web] [--team 名字]|join [--team 名字]|peers|allow 名字 control|view|none|allow 名字 launch on|off|allow 名字 manage on|off|unpair 名字|template [list|add|rm]|dirs [list|add|rm]|launcher [status|log]|launch [机器] [模板] [--dir 项目] [--account 账号] [--line 开场白]|projects [机器]]" ;;
 	esac
 }
 
@@ -8575,7 +8580,8 @@ remote_template() {   # cca remote template …：远程启动用的模板（doc
 			if [ -z "$out" ]; then info "还没有模板（加一个：cca remote template add）"; return 0; fi
 			printf '%s\n' "$out"
 			if ! py remote-launcher wanted launch; then say "  还没有配对的设备能用它们：cca remote allow 配对的名字 launch on（手机、电脑都行）"; fi ;;
-		add)   # 没写的在终端里问（App 都给全；模型、思考强度、快速模式不问：不写是照工具自己的）。账号不在模板里（3.7.10 起：起会话时挑），3.7.9 及以前的 App 还会给 --account：收下、不理；
+		add)   # 没写的在终端里问（App 都给全；模型、思考强度、快速模式不问：不写是照工具自己的）。文件夹也不问：不写是启动的时候从授权目录
+		       # （remote_dirs）里挑一个项目，总在同一个文件夹里的才写 --dir。账号不在模板里（3.7.10 起：起会话时挑），3.7.9 及以前的 App 还会给 --account：收下、不理；
 		       # 模板不分 Team，3.7.12～3.9.0 的 App 还会给 --team：也收下、不理
 			shift
 			while [ $# -gt 0 ]; do
@@ -8593,7 +8599,6 @@ remote_template() {   # cca remote template …：远程启动用的模板（doc
 			[ -z "$byline" ] || [ $# -eq 0 ] || die "$usage"   # 两种写法只能用一种
 			[ -n "$name" ] || name=$(ask "模板的名字（远程启动时看到的）: " "")
 			[ -n "$tool" ] || tool=$(ask "哪个工具（claude、codex、agy）: " claude)
-			[ -n "$dir" ] || dir=$(ask "在哪个文件夹里启动: " "$PWD")
 			[ -n "$name" ] || { say "已取消"; gui_cancelled; return 1; }
 			if [ -n "$byline" ]; then set -- --args-line "$line"; else set -- -- "$@"; fi
 			# 模型、思考强度、快速模式：另外设的（docs/dev/launch.md「模型、思考强度、快速模式」），空的等于没写；对不对、和参数重不重复辅助程序查。
@@ -8602,6 +8607,16 @@ remote_template() {   # cca remote template …：远程启动用的模板（doc
 				${effort:+--effort "$effort"} ${fast:+--fast "$fast"} ${sw_allow:+--swarm-allow "$sw_allow"} ${sw_max:+--swarm-max "$sw_max"} "$@" 2>&1) || die "${out:-没有存成}"
 			IFS=$'\t' read -r replace name <<<"$out"
 			okay "已存好模板「${name}」（编号 ${replace}）"
+			if [ -z "$dir" ]; then
+				say "  在哪个文件夹里启动不写在模板里：启动的时候从授权目录里挑一个项目（总在同一个文件夹里的，加的时候写 --dir 文件夹）"
+				# 一个授权目录都没有的挑不了：在终端里顺带问一个（App 自己有加的地方）
+				if [ -z "$PROMPT_GUI" ] && [ -z "$(py remote-dirs list)" ]; then
+					out=$(ask "现在还没有授权目录，授权哪个文件夹（像放项目的 ~/Projects；回车先不加）: " "")
+					if [ -z "$out" ]; then say "  加了授权目录才起得了：cca remote dirs add 文件夹"
+					elif dir=$(py remote-dirs add "$out" 2>&1); then okay "${dir} 是授权目录了：启动时能挑它和它里面的文件夹"
+					else warn "${dir:-没有加成}（再加：cca remote dirs add 文件夹）"; fi
+				fi
+			fi
 			if ! py remote-launcher wanted launch; then say "  配对的设备要能用它：cca remote allow 配对的名字 launch on（手机、电脑都行）"; fi
 			gui_done remote_updated "已存好模板「${name}」" ;;
 		rm|remove)
@@ -8611,15 +8626,41 @@ remote_template() {   # cca remote template …：远程启动用的模板（doc
 		*) die "$usage" ;;
 	esac
 }
+remote_dirs() {   # cca remote dirs …：远程启动的授权目录（docs/dev/launch.md「在哪个文件夹里启动」）：没写文件夹的模板，配对的设备启动时从它们里面挑一个
+	                # 项目。只有这台机器上能加、能去掉（手机、别的电脑改不了）；存取、校验都在辅助程序（remote-dirs）
+	local out usage="用法：cca remote dirs [list | add 文件夹 | rm 文件夹]"
+	case "${1:-list}" in
+		list|ls)
+			[ $# -le 1 ] || die "$usage"
+			out=$(py remote-dirs list) || exit 1
+			if [ -n "$out" ]; then printf '%s\n' "$out"
+			else info "还没有授权目录：远程启动时能挑的项目在授权目录里（加一个，像放项目的那个文件夹：cca remote dirs add ~/Projects）"; fi ;;
+		add)
+			[ $# -le 2 ] || die "$usage"
+			out=${2:-}
+			[ -n "$out" ] || out=$(ask "授权哪个文件夹（像放项目的 ~/Projects）: " "")
+			[ -n "$out" ] || { say "已取消"; gui_cancelled; return 1; }
+			out=$(py remote-dirs add "$out" 2>&1) || die "${out:-没有加成}"
+			okay "${out} 是授权目录了：允许了远程启动的设备能在它和它里面的文件夹里启动会话"
+			if ! py remote-launcher wanted launch; then say "  现在还没有允许了远程启动的设备：cca remote allow 配对的名字 launch on（手机、电脑都行）"; fi
+			gui_done remote_updated "${out} 是授权目录了" ;;
+		rm|remove)
+			[ $# -eq 2 ] || die "$usage"
+			out=$(py remote-dirs rm "$2" 2>&1) || die "${out:-没有去掉}"
+			okay "${out} 不是授权目录了：之后不能在它里面启动会话（已经起来的照常运行）"; gui_done remote_updated "${out} 不是授权目录了" ;;
+		*) die "$usage" ;;
+	esac
+}
 remote_allow_launch() {   # remote_allow_launch 名字 on|off：这台配对的设备（手机、电脑：3.7.6 只给手机）能不能用这台机器上的模板新建会话（远程启动，
 	                        # docs/dev/launch.md）。打开要同意（范围是配对编号），只给能看和操作的；改好以后照配对表装上 / 卸掉后台进程（remote_launcher_sync）
-	local row pid name web inc hub n out
+	local row pid name web inc hub n dirs out
 	row=$(py remote-allow --show "$1" 2>&1) || die "${row:-没有这个配对}"
 	IFS=$'\t' read -r pid name web inc _ hub _ <<<"$row"   # hub：在哪个 Team 的服务器上配的（它用得了的模板：有会话走这台服务器的账号的）
 	if [ "$2" = on ]; then
 		[ "$inc" = control ] || die "「${name}」现在不能操作这台机器上的会话：先运行 cca remote allow $(shq "$name") control"
 		n=$(py remote-template list ${hub:+--team "$hub"} | grep -c .)
-		out="打开以后，「${name}」可以用这台机器上的模板新建会话（它能用的现在有 ${n} 个：cca remote template 看），不用你在这台机器前面。起的会话和在终端里启动的一样：用它挑的账号（这台机器上模板的那个工具、经这个 Team 的服务器的账号都能挑）、在模板的文件夹里运行、带着模板的参数（模板里有 --dangerously-skip-permissions 这类参数的话，它起的会话也不问就执行命令；带着「协作」的模板起的会话还能用模板圈的账号开队员）。这台机器上会装一个登录以后自己起来的后台进程等它来（关掉：cca remote allow $(shq "$name") launch off）"
+		dirs=$(py remote-dirs list); dirs=${dirs//$'\n'/、}
+		out="打开以后，「${name}」可以用这台机器上的模板新建会话（它能用的现在有 ${n} 个：cca remote template 看），不用你在这台机器前面。起的会话和在终端里启动的一样：用它挑的账号（这台机器上模板的那个工具、经这个 Team 的服务器的账号都能挑）、在模板写的文件夹里运行（没写的，它从你的授权目录里挑一个：授权目录和它们里面的文件夹都行，${dirs:+现在是 ${dirs}，}cca remote dirs 看和改）、带着模板的参数（模板里有 --dangerously-skip-permissions 这类参数的话，它起的会话也不问就执行命令；带着「协作」的模板起的会话还能用模板圈的账号开队员）。这台机器上会装一个登录以后自己起来的后台进程等它来（关掉：cca remote allow $(shq "$name") launch off）"
 		[ -n "$PROMPT_GUI" ] || say "$out"
 		consent remote_launch "$pid" "远程启动" "让「${name}」能用模板新建会话吗？" "$out" n
 		case $? in
@@ -8658,39 +8699,17 @@ remote_allow_manage() {   # remote_allow_manage 名字 on|off：这台手机（c
 	else n="「${out}」不能再在手机上管理这台机器了"; fi
 	okay "$n"; gui_done remote_updated "$n"
 }
-remote_allow_resume() {   # remote_allow_resume 名字 on|off：这台手机（cca App）能不能续接这台机器上以前的会话（docs/dev/launch.md「在手机上续接会话」）。打开要
-	                        # 同意（范围是配对编号），只给能看和操作的手机。和远程启动分开同意：不是照模板起，在会话原来的文件夹里。后台进程是同一个
-	local row pid name web inc n out
-	row=$(py remote-allow --show "$1" 2>&1) || die "${row:-没有这个配对}"
-	IFS=$'\t' read -r pid name web inc _ <<<"$row"
-	if [ "$2" = on ]; then
-		[ "$web" = 1 ] || die "「${name}」不是手机：续接会话只给手机上的 cca App（以前的会话只列给手机看）"
-		[ "$inc" = control ] || die "「${name}」现在不能操作这台机器上的会话：先运行 cca remote allow $(shq "$name") control"
-		out="打开以后，「${name}」可以在手机上续接这台机器上以前的会话（它的「会话与评审」里列着的那些），不用你在这台机器前面。会话在它原来的文件夹里打开，用它原来的账号，也可以换成这台机器上的别的账号（会话经这个 Team 的服务器的），接上以后和在终端里续接的一样：能看到以前的对话，能让它接着改文件、运行命令。和远程启动是两回事：不照模板，哪个文件夹里的会话都能续接。这台机器上会装一个登录以后自己起来的后台进程等它来（和远程启动、远程管理是同一个；关掉：cca remote allow $(shq "$name") resume off）"
-		[ -n "$PROMPT_GUI" ] || say "$out"
-		consent remote_resume "$pid" "续接会话" "让「${name}」能续接这台机器上以前的会话吗？" "$out" n
-		case $? in
-			0) ;;
-			1) say "已取消"; gui_cancelled; return 1 ;;
-			*) die "要先同意：在终端里运行 cca remote allow $(shq "$name") resume on（会先问你）" ;;
-		esac
-	fi
-	out=$(py remote-allow "$1" resume "$2" 2>&1) || die "${out:-没有改成}"
-	remote_launcher_sync
-	if [ "$2" = on ]; then n="「${out}」可以续接这台机器上以前的会话了"
-	else n="「${out}」不能再续接这台机器上以前的会话了"; fi
-	okay "$n"; gui_done remote_updated "$n"
-}
-# 远程启动的后台进程（docs/dev/launch.md）：有允许远程启动、远程管理、续接会话的配对的设备（py remote-launcher wanted）时装上、起来，一台都没有了卸掉。
+# 远程启动的后台进程（docs/dev/launch.md）：有允许了远程启动、远程管理的配对的设备，或者能操作这台机器的手机（默认就能续接会话）时
+# （py remote-launcher wanted）装上、起来，一台都没有了卸掉。
 # macOS 上是 LaunchAgent（登录以后自己起来；出错退出了 launchd 过 30 秒再起，正常退出——一台允许的都没有了——不再起）；Linux 上是用户 crontab
 # 里带 # cca-remote-launcher 记号的两行（@reboot 和每 10 分钟一次 serve --if-down：已经在跑就不说话地退出）。都不用 root
 REMOTE_LAUNCHER_LABEL=local.cca.remote-launcher   # 辅助程序 launch.rs 的 LABEL
 REMOTE_LAUNCHER_TAG="# cca-remote-launcher"
 remote_launcher_sync() {   # remote_launcher_sync [keep]：照配对表装上或卸掉。没装上只说一句（开关已经改好了，下次再装）。keep：不是开关远程启动的命令
-	                       # （allow 别的、unpair）用，装着的不重写——plist 照这个 shell 的 PATH、LANG 写，App 里、ssh 进来的不一样，
+	                       # （pair、allow 别的、unpair、换了版本以后的第一条命令）用，装着的不重写——plist 照这个 shell 的 PATH、LANG 写，App 里、ssh 进来的不一样，
 	                       # 换了内容就要先 bootout，正在起的会话会被打断
 	if py remote-launcher wanted; then
-		remote_launcher_install "${1:-}" || warn "远程启动的后台进程没装上：配对的设备来起会话要等它（cca remote launcher 看状态；在终端里运行 cca remote launcher serve 也行）"
+		remote_launcher_install "${1:-}" || warn "后台进程没装上：配对的设备来新建、续接会话要等它（cca remote launcher 看状态；在终端里运行 cca remote launcher serve 也行）"
 	else
 		remote_launcher_remove
 	fi
@@ -9750,6 +9769,11 @@ update_after() {   # 启动时（update_hook 之后、team_hook 之前）：换�
 		( use_tool agy && launchers_sync ) || :
 		break
 	done
+	# 能操作这台机器的手机默认就能续接以前的会话（4.2.6、4.2.7 要另外打开）：以前配好的手机，等着它来的后台进程没装过的这时装上
+	if [ -f "$CCA_HOME/remote/peers.json" ] && ! remote_launcher_installed && py remote-launcher wanted; then
+		remote_launcher_sync keep   # 没装上它自己说
+		! remote_launcher_installed || info "配对过的手机现在能续接这台机器上以前的会话：装了一个登录以后自己起来的后台进程等它来（cca remote launcher 看状态；不想让它续接，改成只看：cca remote allow 名字 view）"
+	fi
 }
 
 cmd_update_fetch() {   # 后台任务：有新版本就下载校验好，下次启动时换上（私有版从私有仓库）
@@ -10066,7 +10090,7 @@ gui_hello() {
 	[ -f "$CCA_HOME/agy.json" ] && ag=true
 	gui_ours "$GUI_APP" && av=$(gui_ver "$GUI_APP")
 	sv=$(gui_ver "$GUI_DIR/next/cca.app")
-	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"ios_login":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"remote_review":1,"remote_share":1,"reviewers":1,"review_launch":1,"resume":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"risk":1,"cemetery":1,"safeguard":1,"usage_sync":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
+	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"ios_login":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_dirs":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"remote_review":1,"remote_share":1,"reviewers":1,"review_launch":1,"resume":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"risk":1,"cemetery":1,"safeguard":1,"usage_sync":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
 		"$GUI_API" "$GUI_PROMPT" "$(jstr "$VERSION")" "$ed" "$dev" "$inst" "$(jstr "$SELF")" "$(jstr "$CCA_HOME")"
 	printf '"tools":{"claude":{"enabled":true,"bin":%s},"codex":{"enabled":%s,"bin":%s},"agy":{"enabled":%s,"bin":%s}},' \
 		"$(jopt "$CLAUDE_BIN")" "$cx" "$(jopt "$CODEX_BIN")" "$ag" "$(jopt "$AGY_BIN")"
@@ -14212,13 +14236,18 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              配对记在哪台服务器上，经它看得到的就是走那台的会话：pair 默认在第一个 Team 的那台上配，别的
                              写 --team 名字。没加入 Team 的设备用不了
   cca remote pair --web      和手机配对：手机上的 cca App（iPhone、Android）扫 Mac 上 cca App 里的二维码（或者粘贴这里给的链接），
-                             之后在手机上接入这台机器上的会话。要那台服务器认手机（3.7.0 起的服务器都认）
+                             之后在手机上接入这台机器上的会话，也能续接以前的（「会话与评审」里列着的：在原来的文件夹里、用原来的
+                             账号打开，也能换一个账号；这台机器上会装一个登录以后自己起来的后台进程等它来）。只让它看的不能续接。
+                             要那台服务器认手机（3.7.0 起的服务器都认）
   cca remote peers           配对过的机器；allow 名字 control|view|none 改对方能做什么，unpair 名字 取消配对
   cca remote template [add|rm]
-                             远程启动用的模板（工具、文件夹、参数）：允许远程启动的手机（cca App）、电脑（cca remote
-                             launch，Mac 上的 cca App）挑一个模板、一个账号，这台机器照它新建会话，那边接着接进去（add 没写的
-                             在终端里问；rm 名字或编号）。add 还可以另外设模型、思考强度、快速模式：--model 模型、--effort
+                             远程启动用的模板（工具、参数）：允许远程启动的手机（cca App）、电脑（cca remote launch，Mac 上的
+                             cca App）挑一个模板、一个项目、一个账号，这台机器照它新建会话，那边接着接进去（add 没写的在终端里问；
+                             rm 名字或编号）。在哪个项目里启动不写在模板里，启动的时候从授权目录里挑；总在同一个文件夹里的，add 时
+                             写 --dir 文件夹。add 还可以另外设模型、思考强度、快速模式：--model 模型、--effort
                              low|medium|high|xhigh|max、--fast on|off（Antigravity 没有快速模式；不写的照工具自己的）
+  cca remote dirs [add|rm] [文件夹]
+                             远程启动的授权目录（像放项目的 ~/Projects）：配对的设备启动会话时，能挑它们和它们里面的文件夹（隐藏的不行）
   cca remote allow 名字 launch on|off
                              让这台配对的设备（手机、电脑）能 / 不能用模板新建会话（打开要同意；会装一个登录以后自己起来的
                              后台进程等它来：cca remote launcher 看它的状态，cca remote launcher log 看哪台设备什么时候起过会话）
@@ -14226,13 +14255,12 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              让这台手机能 / 不能在手机上管理这台机器：马上查用量、统计折合金额、开关远程会话和状态栏
                              里的本次金额、改别名、排序、重置额度、换代理中转（打开要同意；同一个后台进程替它在这台机器上
                              运行同样的命令，cca remote launcher log 看记录）
-  cca remote allow 名字 resume on|off
-                             让这台手机能 / 不能续接这台机器上以前的会话（打开要同意）：手机上「会话与评审」里列着的，在会话
-                             原来的文件夹里、用原来的账号打开，也能换一个账号；同一个后台进程替它在这台机器上打开
-  cca remote launch [机器] [模板] [--account 账号] [--review] [--line 开场白]
+  cca remote launch [机器] [模板] [--dir 项目] [--account 账号] [--review] [--line 开场白]
                              用配对过的另一台机器上的模板在那台机器上新建会话、接进去（那台机器上要先 cca remote allow
-                             这台机器的名字 launch on）。不写模板是列出能用的；--account 挑那台机器上的账号（能挑的只有一个时
-                             不用写）；--review 给它打开并行评审（由那台机器上选好的账号评审）；--line 带一句开场白
+                             这台机器的名字 launch on）。不写模板是列出能用的；--dir 是在哪个项目里启动（名字，或者 ~/… 这样的路径；
+                             不写的在终端里问）；--account 挑那台机器上的账号（能挑的只有一个时不用写）；--review 给它打开并行评审
+                             （由那台机器上选好的账号评审）；--line 带一句开场白
+  cca remote projects [机器] 在那台机器上启动时能挑哪些项目（它的授权目录里的，最近用过的在前）
   cca uninstall [--no-backup]
                              完全卸载：撤销 cca 做过的全部改动（账号退出登录、路由器和内置代理还原），删掉 cca 自己和它放在
                              别处的缓存、设置。先把配置打包备份到主目录（--no-backup 不留）。cca restore 是同一条命令

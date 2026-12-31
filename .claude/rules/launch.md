@@ -29,7 +29,7 @@ paths:
 
 # 远程启动的成对修改
 
-只跟远程启动、远程管理有关：配对的手机、电脑照这台机器上的模板新建会话，手机请电脑做的那几样。怎么实现、怎么测见 `docs/dev/launch.md`；远程会话别的成对修改在 `remote.md`。
+只跟远程启动、远程管理有关：配对的手机、电脑照这台机器上的模板新建会话，手机请电脑做的那几样。怎么实现、怎么测见 `docs/dev/launch.md`；远程会话别的成对修改在 `remote.md`，启动时选项目的在 `launch-dirs.md`。
 
 - 线上的格式：启动器的说明（`Kl`、标签 `cca-remote-launch`、明文的字段和长度、补齐、`DOC_MAX`）、模板的摘要 `h`、LAUNCH `0x09` / LAUNCHED `0x18`（字段、范围、`code`）：
   `server/README.md`「启动器」↔ 辅助程序（`crypto.rs` 的 `launch_seal`、`template.rs` 的 `launch_doc` / `digest`、`launch.rs` 的 `Ask::parse`、`local.rs` 的 `LAUNCH` / `LAUNCHED`）↔
@@ -44,7 +44,7 @@ paths:
   `args_line` 的拼法（`sh_quote`）↔ Swift 缺这一项时的 `shellQuoteIfNeeded`；`list --json` ↔ PROTOCOL 9.4 ↔ Swift 的 `RemoteTemplatesDoc` ↔
   `macos/Tests/Fixtures/remote_templates.json`、回归 11b3c 写的 `guifx3/remote_templates.json`；`problem` 的取值 ↔ Swift 的 `RemoteTemplateProblem`、`Texts`；
   模板不分 Team：旧版 App 给的 `--team`（辅助程序 `add`、bash `remote_template` 都收下、不理）、总是 null 的 `teams`、`team`、`team_name` ↔ PROTOCOL 9.4 ↔ 回归 11b3c、`tests/remote_launch.rs`；
-  `list --team`（数那台服务器用得了的）和 `LaunchDoc::build` 放进说明的是同一个条件（文件夹在、有会话走那台服务器的账号）↔ `remote-allow --show` 第 6 列 ↔ bash `remote_allow_launch`；
+  `list --team`（数那台服务器用得了的）和 `LaunchDoc::build` 放进说明的是同一个条件（有地方启动、有会话走那台服务器的账号）↔ `remote-allow --show` 第 6 列 ↔ bash `remote_allow_launch`；
   模型等：`Tool.models`/`efforts`/`has_fast` ↔ `choices` ↔ `RemoteTemplateChoices`；`knob_args` ↔ `args_knobs`；`mo`/`ef`/`fa` ↔ `launcher_of` ↔ `Launch.swift` ↔ ccaguest；`knobs_text` ↔ `templateKnobs`；
   带「协作」的（`swarm`、说明的 `sw`、LAUNCHED 的 `swarm`）见 `swarm.md`；起的时候打开并行评审的（`rv`、`no_reviewer`、`--review`）见 `review-launch.md`
 - 开关：peers.json 的 `launch`（`peers.rs` 的 `can_launch`：只有 control 的读得出 true；3.7.6 还要是手机）、`remote list --json` 的 `peers[].launch`、`launcher`（`launch::summary`）↔ PROTOCOL 9.1 ↔

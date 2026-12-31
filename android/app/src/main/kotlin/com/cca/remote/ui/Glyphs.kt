@@ -88,6 +88,9 @@ enum class Glyph {
     // Claude 墓碑：来源的自养、外采、没标记（leaf.fill、cart.fill、questionmark.circle），回到全部账号的叉、能点开的小箭头、一行后面的「⋯」
     // （xmark、chevron.down、ellipsis：没有外面的圈）
     Leaf, Cart, QuestionCircle, Cross, Down, Dots,
+
+    // 新建会话的「选择项目」：一个项目（folder）、按名字查找（magnifyingglass）
+    Folder, Search,
 }
 
 /** 一个图标（读屏不念：要念的由外面的按钮、行说） */
@@ -887,5 +890,14 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
         }
         Glyph.Down -> drawPath(poly(4.5f, 8.5f, 12f, 16f, 19.5f, 8.5f), c, style = Stroke(width = 3f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
         Glyph.Dots -> for (x in listOf(5f, 12f, 19f)) dot(x, 12f, 1.9f)
+        Glyph.Folder -> {
+            // 文件夹：左上角一截标签，中间一条开口
+            drawPath(poly(3f, 19f, 3f, 5f, 9.2f, 5f, 11.4f, 7.4f, 21f, 7.4f, 21f, 19f, close = true), c, style = line)
+            drawPath(poly(3f, 11f, 21f, 11f), c, style = line)
+        }
+        Glyph.Search -> {
+            ring(10.4f, 10.4f, 6.9f)
+            drawPath(poly(15.6f, 15.6f, 21f, 21f), c, style = Stroke(width = 2.2f * u, cap = StrokeCap.Round))
+        }
     }
 }

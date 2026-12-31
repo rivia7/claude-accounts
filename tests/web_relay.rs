@@ -1541,8 +1541,24 @@ fn view_only_unpair_and_no_session(t: &mut Ctx) {
 
 // ---- bash 这一层：cca remote pair --web（真的 cca 脚本），终端里和界面 App 的提问会话里；手机那一头照文档自己说话（Guest） ----
 
+/// 等手机来续接以前的会话的后台进程装着没有（bash 的 remote_launcher_install）：macOS 上是 LaunchAgent（launchctl 是假的，不真的起），
+/// Linux 上是 crontab 里带记号的两行（crontab 是假的；那个进程真的起了，卸掉时停下）
+fn waits_for_phones(dev: &Device) -> bool {
+    if cfg!(target_os = "macos") {
+        return dev.home.join("Library/LaunchAgents/local.cca.remote-launcher.plist").exists();
+    }
+    let tab = dev.home.join("crontab");
+    let marked = if tab.exists() { fsx::read_text(&tab).matches("# cca-remote-launcher").count() } else { 0 };
+    assert!([0, 2].contains(&marked), "crontab 里带记号的是 {marked} 行");
+    marked == 2
+}
+
+/// 两次额度同步隔这么多秒（CCA_USAGE_SYNC）：从来不到时候。Linux 上那个后台进程真的起了，它起的同步停它的时候还没跑完
+const NEVER: &str = "9999999999";
+
 fn terminal(t: &mut Ctx) {
-    let (fx, web, a, _b) = web_fx(t);
+    let (fx, web, mut a, _b) = web_fx(t);
+    a.env.insert("CCA_USAGE_SYNC".into(), NEVER.into());
     assert_eq!(parsed(&fx.cca(&a, &["_gui", "hello"]).out).get("remote_web"), Some(&Value::from(1)));
     let r = fx.cca(&a, &["remote", "pair", "--phone"]);
     assert_eq!((r.code, r.out.as_str()), (1, ""));
@@ -1550,10 +1566,12 @@ fn terminal(t: &mut Ctx) {
     // 不同意就不出配对码；问之前说清楚：是手机上的 cca App、能看和操作
     let r = fx.cca_with(&a, &["remote", "pair", "--web"], Some(&["n"]), None);
     assert_eq!((r.code, r.out.as_str()), (1, ""));
-    let what = "手机上的 cca App 扫了二维码（或者粘贴了链接）以后，那台手机可以看和操作这台机器上开着远程会话的会话";
+    let what =
+        "手机上的 cca App 扫了二维码（或者粘贴了链接）以后，那台手机可以看和操作这台机器上开着远程会话的会话，也能续接以前的会话";
     assert!(r.err.contains(what), "{}", r.err);
     assert!(!r.err.contains("配对码："), "{}", r.err);
     assert_eq!(a.sent(None), Vec::<Value>::new(), "没同意：什么都没发给服务器");
+    assert!(!waits_for_phones(&a), "没同意：后台进程也没装");
     let mut p = Popen::spawn(&mut fx.cca_cmd(&a, &["remote", "pair", "--web"], &[("CCA_TTY", &fx.answers(&["y"]))]));
     let mut seen = String::new();
     let code = loop {
@@ -1579,10 +1597,11 @@ fn terminal(t: &mut Ctx) {
     assert!(said.contains("Android 上还没装 cca App：在手机的浏览器里打开 https://github.com/"), "{said}");
     assert!(said.contains("/releases/latest/download/cca-android.apk 下载安装"), "{said}");
     assert!(said.contains("已经和「我的 iPhone」配对：它可以接入这台机器上开着远程会话的会话"), "{said}");
+    assert!(said.contains("也能续接以前的会话") && waits_for_phones(&a), "等它来续接的后台进程配好就装上：{said}");
     let left: Vec<PathBuf> = walk(&fx.d).into_iter().filter(|f| named_like(f, "cca-pair.")).collect();
     assert_eq!(left, Vec::<PathBuf>::new());
     let r = fx.cca(&a, &["remote", "peers"]);
-    assert!(matches(r"^[0-9a-f]{8}  我的 iPhone（手机）  对方可以看和操作这台机器的会话  ", &r.out), "{}", r.out);
+    assert!(matches(r"^[0-9a-f]{8}  我的 iPhone（手机）  对方可以看和操作这台机器的会话、能续接以前的会话  ", &r.out), "{}", r.out);
     let r = fx.cca(&a, &["remote", "list", "--json"]);
     assert_eq!(
         rows_of(&parsed(&r.out)["peers"], &["name", "web", "incoming", "state"]),
@@ -1591,6 +1610,7 @@ fn terminal(t: &mut Ctx) {
     // 改成只看、取消配对照旧按名字；取消以后服务器上访客也没了
     let r = fx.cca(&a, &["remote", "allow", "我的 iPhone", "view"]);
     assert_eq!(r.code, 0, "{}", r.err);
+    assert!(!waits_for_phones(&a), "只能看的手机不能续接：没有要等的了，后台进程卸掉");
     let r = fx.cca(&a, &["remote", "unpair", "我的 iPhone"]);
     assert_eq!(r.code, 0, "{}", r.err);
     let doc = remote(&fx.d);
@@ -1598,7 +1618,8 @@ fn terminal(t: &mut Ctx) {
 }
 
 fn in_the_app(t: &mut Ctx) {
-    let (fx, web, a, _b) = web_fx(t);
+    let (fx, web, mut a, _b) = web_fx(t);
+    a.env.insert("CCA_USAGE_SYNC".into(), NEVER.into());
     let no = obj! { "consent.remote_pair" => list![obj! { "v" => "n" }] };
     let (mut p, ev) = fx.app_session(&a, &no, &["remote", "pair", "--web"], &[]);
     assert_ne!(p.wait(secs(60)), 0);
@@ -1628,6 +1649,10 @@ fn in_the_app(t: &mut Ctx) {
     let results: Vec<&Value> = es.iter().filter(|e| e["ev"].str() == "result").collect();
     assert_eq!(results.len(), 1, "{results:?}");
     assert_eq!((results[0]["code"].str(), results[0]["message"].str().contains("「iPad」")), ("remote_paired", true));
+    // 取消配对：等它来的后台进程（Linux 上真的起了一个）跟着卸掉、停下
+    assert!(waits_for_phones(&a), "等它来续接的后台进程配好就装上");
+    let r = fx.cca(&a, &["remote", "unpair", "iPad"]);
+    assert_eq!((r.code, waits_for_phones(&a)), (0, false), "{}", r.err);
 }
 
 /// 没开网页端的服务器（更新过的都认手机）：终端里 cca remote pair --web 的辅助程序那一步给出链接（App 扫的二维码里的那一个），

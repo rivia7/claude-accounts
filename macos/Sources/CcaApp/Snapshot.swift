@@ -450,7 +450,7 @@ enum Snapshot {
             try? await Task.sleep(nanoseconds: 600_000_000)
         }
         // 在配对过的另一台机器上新建会话（PROTOCOL 9.5）：那台机器那一组的「新建会话…」打开的弹层（选上第一个能带开场白的模板、
-        // 能挑的第一个账号，写了一句开场白）
+        // 最近用过的第一个项目、能挑的第一个账号，写了一句开场白）
         if only.isEmpty || only.contains("remote-launch") {
             model.selection = .remoteSessions
             if model.remote.doc == nil { model.refreshRemote(manual: true) }
@@ -458,7 +458,9 @@ enum Snapshot {
             if let l = model.remotePeerLaunchers.first(where: \.online) {
                 model.newRemoteSession(on: l)
                 if case .remoteLaunch(let d)? = model.sheet {
-                    d.choose(template: d.template ?? l.templates.first(where: \.line)?.id)
+                    if d.template == nil { model.chooseRemoteTemplate(d, l.templates.first(where: \.line)?.id) }
+                    for _ in 0..<30 where d.picksProject && d.projects == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+                    if d.project == nil { d.project = d.projects?.dirs.first }
                     if d.account == nil { d.account = d.choices?.first?.id }
                     d.line = "先跑一遍测试"
                 }

@@ -200,7 +200,7 @@ private struct RowWithNote<Name: View, Note: View>: View {
 }
 
 /// 「新建会话」：那台电脑让这台手机远程启动会话时才有（它的启动器在服务器上登记着），点了弹出挑模板的那一页。启动器不在线、
-/// 电脑上还没有模板时点不了（和 Mac App 一样）。弹出的那一页从这一行放大出来（SheetSource）
+/// 电脑上还没有能用的模板时点不了（和 Mac App 一样）。弹出的那一页从这一行放大出来（SheetSource）
 private struct LaunchRow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.sheetZoom) private var zoom
@@ -227,7 +227,7 @@ private struct LaunchRow: View {
         .disabled(!usable)
         .zoomSource(.launch(peer.pid), in: zoom)
         .accessibilityHint(!launcher.usable ? (launcher.busy ? "电脑没有回应（可能已休眠）" : "电脑暂时没有连接服务器")
-                           : usable ? "选择一个模板，在电脑上启动新会话" : "电脑上还没有模板")
+                           : usable ? "选择一个模板，在电脑上启动新会话" : "电脑上还没有能用的模板")
     }
 }
 

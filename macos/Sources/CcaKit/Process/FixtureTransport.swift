@@ -34,7 +34,8 @@ import Foundation
 /// | `team entry <Team> add` / `rm` / `use`（提问会话） | flow_team_entry_add.flow / flow_team_entry_rm.flow / flow_team_entry_use.flow（哪个 Team、哪个入口都用它） | — |
 /// | `remote list --json` | remote_list.json | — |
 /// | `remote template list --json` | remote_templates.json | — |
-/// | `remote on` / `off` / `allow` / `unpair` / `end`、`remote template add` / `rm` | 直接成功（没有真的改） | — |
+/// | `remote projects <配对> --json` | remote_projects.json（哪台机器都用它） | — |
+/// | `remote on` / `off` / `allow` / `unpair` / `end`、`remote template add` / `rm`、`remote dirs add` / `rm` | 直接成功（没有真的改） | — |
 /// | `remote share <会话> --json` | remote_share.json（哪个会话都用它） | — |
 /// | `remote share <会话> --link …` | 演示用的共享链接（运行时拼出来） | — |
 /// | `remote share <会话> <设备…>` / `remote unshare …` | 直接成功（没有真的改） | — |
@@ -265,6 +266,9 @@ struct FixtureTransport: Transport {
             return json("remote_list.json")
         case ("remote", "template") where args.dropFirst(2).first == "list":
             return json("remote_templates.json")
+        case ("remote", "projects"):
+            await pause(1)
+            return json("remote_projects.json")
         case ("remote", "template"):   // add、rm
             let e = CcaEvent.result(ResultEvent(code: .remoteUpdated, route: nil, node: nil, port: nil, message: "演示数据：模板没有真的改", tool: .claude, key: nil))
             return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])
@@ -280,7 +284,7 @@ struct FixtureTransport: Transport {
         case ("remote", "share") where args.contains("--json"):
             await pause(1)
             return json("remote_share.json")
-        case ("remote", "on"), ("remote", "off"), ("remote", "allow"), ("remote", "unpair"), ("remote", "end"), ("remote", "review"), ("remote", "share"),
+        case ("remote", "on"), ("remote", "off"), ("remote", "allow"), ("remote", "dirs"), ("remote", "unpair"), ("remote", "end"), ("remote", "review"), ("remote", "share"),
              ("remote", "unshare"):
             let e = CcaEvent.result(ResultEvent(code: .remoteUpdated, route: nil, node: nil, port: nil, message: "演示数据：没有真的改", tool: .claude, key: nil))
             return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])

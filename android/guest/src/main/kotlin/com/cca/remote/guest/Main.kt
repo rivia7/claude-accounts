@@ -47,6 +47,7 @@ import com.cca.remote.kit.ManageResult
 import com.cca.remote.kit.NoteCard
 import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.Peer
+import com.cca.remote.kit.ProjectsResult
 import com.cca.remote.kit.PushSetResult
 import com.cca.remote.kit.PushedNote
 import com.cca.remote.kit.RemoteClient
@@ -459,7 +460,7 @@ fun launcherJSON(l: HostLauncher): Map<String, Any?> {
     val t = l.info.templates.map { x ->
         mapOf(
             "i" to x.id, "h" to x.digest, "n" to x.name, "k" to x.tool, "a" to x.account, "aid" to x.aid, "d" to x.dir, "x" to x.args, "l" to x.line,
-            "mo" to x.model, "ef" to x.effort, "fa" to x.fast, "sw" to x.swarm?.let { swarmJSON(it) },
+            "mo" to x.model, "ef" to x.effort, "fa" to x.fast, "sw" to x.swarm?.let { swarmJSON(it) }, "p" to x.pick,
         )
     }
     val accounts = l.info.accounts?.map { a -> mapOf("i" to a.id, "k" to a.tool, "n" to a.name, "aid" to a.aid) }
@@ -844,7 +845,7 @@ fun main(argv: Array<String>) {
                     put("fail no_template")
                     finish(1)
                 }
-                client.launch(peer, l.sid, t, cols, rows, optAfter(args, "--line"), account, review, grant)
+                client.launch(peer, l.sid, t, cols, rows, optAfter(args, "--line"), account, optAfter(args, "--dir"), review, grant)
             }
             when (val r = got) {
                 is LaunchResult.Launched -> {
@@ -862,6 +863,33 @@ fun main(argv: Array<String>) {
                     finish(1)
                 }
                 is LaunchResult.Failed -> {
+                    put("fail ${r.failure.code}")
+                    finish(1)
+                }
+            }
+        }
+        // projects 配对编号：问那台机器起会话时能选哪些项目（RemoteClient.projects），说一行 JSON：{roots, dirs, recent, more, part}
+        "projects" -> {
+            if (args.size != 2) {
+                put("fail no_peer")
+                finish(1)
+            }
+            val peer = peerOf(args[1])
+            val l = client.list().firstOrNull { it.peer.pid == peer.pid }?.launcher ?: run {
+                put("fail no_launcher")
+                finish(1)
+            }
+            when (val r = client.projects(peer, l.sid)) {
+                is ProjectsResult.Listed -> {
+                    val p = r.projects
+                    put(jsonLine(mapOf("roots" to p.roots, "dirs" to p.dirs, "recent" to p.recent, "more" to p.more, "part" to p.partial)))
+                    finish(0)
+                }
+                is ProjectsResult.Refused -> {
+                    put("refused ${r.code} ${r.text}")
+                    finish(1)
+                }
+                is ProjectsResult.Failed -> {
                     put("fail ${r.failure.code}")
                     finish(1)
                 }

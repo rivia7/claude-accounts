@@ -16,9 +16,12 @@ protocol Backend: AnyObject {
     /// fresh：刚远程启动的会话（服务器上可能还没有它：Attachment 的 fresh）
     func link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Bool, fresh: Bool) -> TerminalLink
     /// 远程启动（CcaRemoteKit 的 Launch.swift）：请那台电脑的启动器照模板起一个会话，等它回话。account：挑的账号（说明里能挑的那几个
-    /// 之一）；旧版的 cca 的说明里没有能挑的账号，是 nil（用模板自己定的账号）；review：这个会话打开并行评审（说明里说能打开的才给）
-    func launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int,
+    /// 之一）；旧版的 cca 的说明里没有能挑的账号，是 nil（用模板自己定的账号）；dir：选的项目（projects 列的一个），模板写了文件夹的是 nil；
+    /// review：这个会话打开并行评审（说明里说能打开的才给）
+    func launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, dir: String?, cols: Int, rows: Int,
                 line: String?, review: Bool, grant: String?) async -> LaunchResult
+    /// 问那台电脑起会话时能选哪些项目（CcaRemoteKit 的 Projects.swift，RemoteClient.projects）：没写文件夹的模板用
+    func projects(peer: Peer, launcher: HostLauncher) async -> ProjectsResult
     /// 续接以前的一个会话（Launch.swift，RemoteClient.resume）：请那台电脑的启动器接着它再起一次，等它回话。session：它的编号（HostResume.id）；
     /// account：换成哪个账号（AccountStatus.id），nil 是它原来的
     func resume(peer: Peer, launcher: HostLauncher, session: String, account: String?, cols: Int, rows: Int, review: Bool, grant: String?) async -> LaunchResult
@@ -107,10 +110,14 @@ final class LiveBackend: Backend {
         Attachment(client: client, peer: peer, sid: session.sid, cols: cols, rows: rows, readOnly: readOnly || session.info.viewOnly, fresh: fresh)
     }
 
-    func launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int,
+    func launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, dir: String?, cols: Int, rows: Int,
                 line: String?, review: Bool, grant: String?) async -> LaunchResult {
         await client.launch(peer, launcher: launcher.sid, template: template, cols: cols, rows: rows, line: line, account: account?.id,
-                            review: review, grant: grant)
+                            dir: dir, review: review, grant: grant)
+    }
+
+    func projects(peer: Peer, launcher: HostLauncher) async -> ProjectsResult {
+        await client.projects(peer, launcher: launcher.sid)
     }
 
     func resume(peer: Peer, launcher: HostLauncher, session: String, account: String?, cols: Int, rows: Int, review: Bool, grant: String?) async -> LaunchResult {

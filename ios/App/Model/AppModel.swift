@@ -55,10 +55,13 @@ enum PairPhase: Equatable {
     }
 }
 
-/// 「新建会话」那一页在哪台电脑上起；account：先选上的账号（账号页里点的「新建会话」：那个账号的编号，只列用得了它的模板）
+/// 「新建会话」那一页在哪台电脑上起；account：先选上的账号（账号页里点的「新建会话」：那个账号的编号，只列用得了它的模板）；template：先选上的模板的编号，
+/// choosing：直接打开「选择项目」那一页（这两样截图用：ios/test.sh 的 launch-project、launch-projects）
 struct LaunchTarget: Identifiable, Equatable {
     let peer: Peer
     var account: String?
+    var template: String?
+    var choosing = false
 
     var id: String { peer.pid + "|" + (account ?? "") }
 }
@@ -109,9 +112,9 @@ struct PastSession {
 
 /// 远程启动、续接会话命中启动前可放行风控冲突（LAUNCHED 的 `risk_confirm`）：在手机上原样弹出选项，点了其中一个带上它的 `grant` 再请一次
 struct LaunchRiskAsk: Identifiable {
-    /// 请电脑做的：照模板起一个新的，或者续接以前的一个（account：换成的账号，nil 是它原来的）
+    /// 请电脑做的：照模板起一个新的（dir：选的项目，模板写了文件夹的是 nil），或者续接以前的一个（account：换成的账号，nil 是它原来的）
     enum What {
-        case template(LaunchTemplate, account: LaunchAccount?, line: String?)
+        case template(LaunchTemplate, account: LaunchAccount?, dir: String?, line: String?)
         case session(PastSession, account: AccountStatus?)
     }
 
@@ -278,6 +281,11 @@ final class AppModel {
     private(set) var launching: Set<String> = []
     /// 没起成的原因（配对的 pid）：「新建会话」那一页上说；那一页已经关了的在底下的提示里说（toast）
     private(set) var launchFailure: [String: String] = [:]
+    /// 各台电脑上起会话时能选的项目（配对的 pid），「新建会话」里选了要选项目的模板时问的：问到的留着，下次先看着它、再问一遍（fetchProjects）
+    private(set) var projects: [String: LaunchProjects] = [:]
+    /// 正在问的那几台、没问到的原因（配对的 pid；上次问到的照样留着）
+    private(set) var projectsAsking: Set<String> = []
+    private(set) var projectsFailure: [String: String] = [:]
     /// 等着回话的那几台里，请它续接的是哪个会话（配对的 pid → HostResume.id）：那一行写「正在续接…」
     private(set) var resuming: [String: String] = [:]
     /// 正在后台结束的会话（列表里点了「结束会话」、没开着它能操作的终端的，见 end）
@@ -476,6 +484,9 @@ final class AppModel {
         launchFor = nil
         launching = []
         launchFailure = [:]
+        projects = [:]
+        projectsAsking = []
+        projectsFailure = [:]
         resuming = [:]
         endingSessions = []
         renamingSessions = []
@@ -842,19 +853,21 @@ final class AppModel {
     }
 
     /// 「新建会话」那一页点了「启动」：在 App 这里等回话（那一页关了也照样等，见 launching），没起成的原因交给那一页；那一页已经关了的
-    /// 弹出来说（和 Mac App 的 startRemoteLaunch 一样）
-    func startLaunch(_ t: LaunchTemplate, on peer: Peer, as account: LaunchAccount?, line: String?, review: Bool = false, grant: String? = nil) {
+    /// 弹出来说（和 Mac App 的 startRemoteLaunch 一样）。选的项目用不了了：再问一遍能选哪些
+    func startLaunch(_ t: LaunchTemplate, on peer: Peer, as account: LaunchAccount?, dir: String?, line: String?, review: Bool = false,
+                     grant: String? = nil) {
         guard !launching.contains(peer.pid) else { return }
         launching.insert(peer.pid)
         launchFailure[peer.pid] = nil
         let b = backend
         Task {
-            let why = await launch(t, on: peer, as: account, line: line, review: review, grant: grant)
+            let why = await launch(t, on: peer, as: account, dir: dir, line: line, review: review, grant: grant)
             guard b === backend else { return }
             launching.remove(peer.pid)
             guard let why else { return }
             if launchFor?.peer.pid == peer.pid {
                 launchFailure[peer.pid] = why.text
+                if dir != nil, ["bad_dir", "no_dir"].contains(why.code) { loadProjects(peer) }
             } else {
                 showToast("没能在「\(peer.name)」上新建会话：\(why.text)", .warning)
             }
@@ -866,7 +879,8 @@ final class AppModel {
         launchRiskAsk = nil
         guard let grant else { return }
         switch ask.what {
-        case .template(let t, let account, let line): startLaunch(t, on: ask.peer, as: account, line: line, review: ask.review, grant: grant)
+        case .template(let t, let account, let dir, let line):
+            startLaunch(t, on: ask.peer, as: account, dir: dir, line: line, review: ask.review, grant: grant)
         case .session(let s, let account): startResume(s, as: account, review: ask.review, grant: grant)
         }
     }
@@ -876,31 +890,61 @@ final class AppModel {
         launchFailure[peer.pid] = nil
     }
 
+    /// 问那台电脑起会话时能选哪些项目（要进它的启动器，几秒钟）：「新建会话」里选了要选项目的模板、点了「重新读取」、选的那个用不了了时
+    func loadProjects(_ peer: Peer) {
+        Task { await fetchProjects(peer) }
+    }
+
+    /// 同上，等到问完（「选择项目」那一页下拉）。问到的换掉上次的；没问到的记下原因，上次的留着
+    func fetchProjects(_ peer: Peer) async {
+        guard let l = launcher(peer), projectsAsking.insert(peer.pid).inserted else { return }
+        projectsFailure[peer.pid] = nil
+        let b = backend
+        await joinGap(peer)
+        let r = await b.projects(peer: peer, launcher: l)
+        guard b === backend else { return }   // 中途切了演示
+        projectsAsking.remove(peer.pid)
+        switch r {
+        case .listed(let p):
+            projects[peer.pid] = p
+        case .refused(let code, let text):
+            projectsFailure[peer.pid] = Texts.projectsFailure(code: code, text: text)
+            if code == "denied" || code == "no_roots" { refresh() }
+        case .failed(let f):
+            // 下拉的那一次被系统取消了（那一页关了）：不算没问到
+            if f.code != "cancelled" { projectsFailure[peer.pid] = Texts.projectsUnreached(f.code) }
+            if f.code == "no_session" || f.code == "nohost" { refresh() }
+        }
+    }
+
     /// 请那台电脑照模板起一个会话（多大见 TerminalGrid）；account：挑的账号（那台电脑的 cca 让挑时，见 LaunchSheet；旧版的 cca 是 nil：
-    /// 用模板自己定的）；review：打开并行评审（那台电脑说能打开时：LauncherInfo.reviewer(for:)）。起来了：关掉「新建会话」那一页，打开新会话的终端（fresh：服务器上可能还没有它），回 nil；没起成：回原因码和
-    /// 要说的那句话，列表过时了的（模板变了、没了，不让启动了，账号没了、改走别的 Team 了，要挑账号了，评审账号没了，启动器不在了）顺手刷新
-    func launch(_ t: LaunchTemplate, on peer: Peer, as account: LaunchAccount?, line: String?, review: Bool = false,
+    /// 用模板自己定的）；dir：选的项目（要选的模板才有）；review：打开并行评审（那台电脑说能打开时：LauncherInfo.reviewer(for:)）。起来了：
+    /// 关掉「新建会话」那一页，打开新会话的终端（fresh：服务器上可能还没有它），回 nil；没起成：回原因码和要说的那句话，列表过时了的（模板变了、
+    /// 没了，改成要选项目了，授权目录都没了，不让启动了，账号没了、改走别的 Team 了，要挑账号了，评审账号没了，启动器不在了）顺手刷新
+    func launch(_ t: LaunchTemplate, on peer: Peer, as account: LaunchAccount?, dir: String? = nil, line: String?, review: Bool = false,
                 grant: String? = nil) async -> (code: String, text: String)? {
         guard let l = launcher(peer) else { return ("no_session", Texts.launchUnreached("no_session")) }
         let size = TerminalGrid.forLaunch
         let b = backend
         await joinGap(peer)
-        let r = await b.launch(peer: peer, launcher: l, template: t, account: account, cols: size.cols, rows: size.rows, line: line,
+        let r = await b.launch(peer: peer, launcher: l, template: t, account: account, dir: dir, cols: size.cols, rows: size.rows, line: line,
                                review: review, grant: grant)
         guard b === backend else { return nil }   // 中途切了演示
         switch r {
         case .launched(let sid):
-            let info = SessionInfo(machine: l.info.machine, tool: t.tool, name: account?.name ?? t.account, cwd: t.dir,
+            let info = SessionInfo(machine: l.info.machine, tool: t.tool, name: account?.name ?? t.account, cwd: dir ?? t.dir,
                                    since: Date().timeIntervalSince1970, viewOnly: false, aid: account?.aid ?? t.aid)
             if launchFor?.peer.pid == peer.pid { launchFor = nil }
             openFresh(sid, info, on: peer)
             return nil
         case .riskConfirm(let prompt):
-            launchRiskAsk = LaunchRiskAsk(peer: peer, what: .template(t, account: account, line: line), review: review, prompt: prompt)
+            launchRiskAsk = LaunchRiskAsk(peer: peer, what: .template(t, account: account, dir: dir, line: line), review: review, prompt: prompt)
             return nil
         case .refused(let code, let text):
-            if ["changed", "no_template", "denied", "other_hub", "no_account", "need_account", "swarm", "no_reviewer"].contains(code) { refresh() }
-            return (code, Texts.launchFailure(code: code, text: text, picked: account != nil))
+            if ["changed", "no_template", "denied", "other_hub", "no_account", "need_account", "need_dir", "no_roots", "swarm", "no_reviewer"].contains(code) {
+                refresh()
+            }
+            return (code, Texts.launchFailure(code: code, text: text, picked: account != nil, project: dir != nil))
         case .failed(let f):
             if f.code == "no_session" || f.code == "nohost" { refresh() }
             return (f.code, Texts.launchUnreached(f.code))
@@ -925,7 +969,7 @@ final class AppModel {
 
     // MARK: 续接以前的会话（「会话与评审」里点的；Mac App 在终端里续接，这里请电脑的启动器）
 
-    /// 一台电脑的启动器：那台电脑让这台手机续接会话、它的启动器在服务器上登记着时才有
+    /// 一台电脑的启动器：这台手机能续接那台电脑上的会话（能操作它的都能）、它的启动器在服务器上登记着时才有
     func resumer(_ p: Peer) -> HostLauncher? {
         guard let l = listings[p.pid]?.launcher, l.info.canResume else { return nil }
         return l

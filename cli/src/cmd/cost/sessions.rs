@@ -459,6 +459,12 @@ impl Published {
         self.rows().iter().filter_map(one).collect()
     }
 
+    /// 各个会话在哪个文件夹开的、最后用的时候（没记文件夹的不在里面）：远程启动时能选的项目照它把最近用过的排在前面（remote/dirs.rs）
+    pub fn folders(&self) -> Vec<(String, f64)> {
+        let one = |r: &Dict| Some((r.str("c").filter(|c| !c.is_empty())?.to_string(), r.get("z")?.as_num()?));
+        self.rows().iter().filter_map(one).collect()
+    }
+
     /// 会话记录已经没了的（publish 记的 `x`）：`工具:会话 id`
     pub fn gone(&self) -> HashSet<String> {
         let key = |r: &Dict| Some(format!("{}:{}", r.str("t")?, r.str("id")?));

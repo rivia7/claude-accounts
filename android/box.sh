@@ -876,13 +876,13 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		# 小组件的第二页：ChatGPT、Antigravity 的，还没配对过时的，最矮的
 		page "$d" widgets-more
 		shot "$d-widgets-more"
-		# 远程启动、远程管理（照 iPhone 的 ios/test.sh；演示里工作室的 Mac mini 让这台手机远程启动、远程管理）：新建会话、账号页上管理的
+		# 远程启动、远程管理（照 iPhone 的 ios/test.sh；演示里工作室的 Mac mini 让这台手机远程启动、远程管理）：新建会话、选好了项目的、选项目的那一页、账号页上管理的
 		# 按钮（第二个账号）、重置额度前电脑上的 cca 问的那几句、一起恢复默认别名先选 Team、选了以后要改的那张单子、调整顺序、给账号的浏览器选机型和系统、所有账号的浏览器、账号风控的三样（风险检测、SafeGuard、Claude 墓碑）、关掉远程会话
 		# 以后会话列表里的「打开远程会话」、结束会话没成的那一句；多账号协作的看板（展开另存了全文的那一条）、判别器的偏好表（在改「只读代码」）；
 		# 会话共享：给 Team 里的设备（挑了一台；另一台已经共享着）、让它操作前问的那一句、给 Team 外面的人开好的链接；别人共享来的：没配对过电脑只有它的
 		# 那一页、点了别人给的链接先问的那一句；会话的长按菜单、左滑露出的「结束」、点了问的那一句
-		for s in launch manage-ask alias-teams alias-ask reorder browser-pick browsers risk safeguard cemetery toast swarm-board swarm-route \
-			share share-control share-link shared-only shared-ask; do
+		for s in launch launch-project launch-projects manage-ask alias-teams alias-ask reorder browser-pick browsers risk safeguard cemetery toast \
+			swarm-board swarm-route share share-control share-link shared-only shared-ask; do
 			page "$d" "$s" --es tips off
 			shot "$d-$s"
 		done
@@ -914,13 +914,22 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		tap_on text "标记为已封号" || die "${d}：Claude 墓碑最后找不到「标记为已封号…」"
 		sleep 1
 		shot "$d-cemetery-mark"
-		# 点了第一个模板（起的时候挑账号的那个）：多出「用哪个账号」、开场白
+		# 点了第一个模板（没写文件夹、起的时候挑账号的那个）：多出「在哪个项目里启动」「用哪个账号」、开场白
 		page "$d" launch
-		tap_on text "修 api 的 bug" || die "${d}：新建会话那一页上找不到模板"
+		tap_on text "修 bug" || die "${d}：新建会话那一页上找不到模板"
 		sleep 1
 		shot "$d-launch-pick"
+		# 点进去选一个项目：按名字找出来，点了就退回来、写着它
+		tap_on text "选择一个项目" || die "${d}：选了没写文件夹的模板以后找不到「选择一个项目」"
+		tap_on text "按名字查找" || die "${d}：「选择项目」那一页上找不到「按名字查找」"
+		emu shell input text mig
+		sleep 1
+		shot "$d-launch-projects-find"
+		tap_on text "migrate" || die "${d}：「选择项目」那一页上按名字找不到「migrate」"
+		ui_find text "在哪个项目里启动" >/dev/null || die "${d}：选了项目没有退回新建会话那一页"
+		ui_find text "migrate" >/dev/null || die "${d}：新建会话那一页上没写着刚选的项目"
 		# 往上挪到账号下面：「并行评审」的开关（每次打开这一页都是关着的，点开了再截）和下面那一句、开场白
-		drag_by 900
+		drag_by 1150
 		tap_on text "并行评审" || die "${d}：新建会话那一页的账号下面找不到「并行评审」的开关"
 		sleep 1
 		shot "$d-launch-review"
@@ -1021,8 +1030,8 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		sleep 4
 		shot "$d-bigtext"
 		# 还是 2 倍时再看几页：按钮、套餐徽章、表头、终端上面那一排和按键条的字，下沿都没有被切掉；用量统计、折合金额的名字、金额没有被挤成
-		# 省略号，图下面的日期不碰到一起；账号风控、墓碑、新建会话的名字、徽章写全了，开关、按钮换到了下面；小组件的名字没有挤掉（docs/dev/android.md「App」）
-		for s in account account-cost stats cost browsers risk launch widgets; do
+		# 省略号，图下面的日期不碰到一起；账号风控、墓碑、新建会话的名字、徽章写全了，开关、按钮换到了下面；小组件的名字没有挤掉；「选择项目」的名字和路径写全了（docs/dev/android.md「App」）
+		for s in account account-cost stats cost browsers risk launch launch-projects widgets; do
 			page "$d" "$s" --es tips off
 			shot "$d-bigtext-$s"
 		done
