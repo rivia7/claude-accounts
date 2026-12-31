@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -287,13 +288,13 @@ fun TierMark(tier: String, size: Dp, flat: Color? = null) {
 @Composable
 fun PlanBadge(plan: String, tier: String) {
     Row(
-        Modifier.height(18.dp).background(palette.chip, CircleShape).padding(horizontal = 7.dp).semantics(mergeDescendants = true) {}
+        Modifier.heightIn(min = 18.dp).background(palette.chip, CircleShape).padding(horizontal = 7.dp).semantics(mergeDescendants = true) {}
             .clearAndSetSemantics { contentDescription = Texts.planName(plan) },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (tier in listOf("entry", "standard", "advanced", "premium")) TierMark(tier, 9.dp)
-        Text(plan, style = Type.caption.copy(fontWeight = FontWeight.Medium), color = palette.secondary, maxLines = 1)
+        Text(plan, style = Type.caption.copy(fontWeight = FontWeight.Medium), color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -401,10 +402,10 @@ fun RiskMark(size: Dp = 22.dp) =
 fun FilterChipLabel(title: String, glyph: Glyph? = null, on: Boolean = false, modifier: Modifier = Modifier, seal: String? = null) {
     val p = palette
     Row(
-        modifier.height(30.dp)
+        modifier.heightIn(min = 30.dp)
             .background(if (on) p.primary.copy(alpha = 0.12f) else p.tile, CircleShape)
             .border(if (on) 1.dp else 0.5.dp, if (on) p.primary.copy(alpha = 0.28f) else p.hairline, CircleShape)
-            .padding(horizontal = 11.dp),
+            .padding(horizontal = 11.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {

@@ -469,12 +469,13 @@ private struct CostRowChart: View {
     var device = false
 
     var body: some View {
+        let tall: CGFloat = device ? 24 : 34
         HStack(spacing: StatsColumns.spacing) {
             Group {
                 if let c = cost {
                     let bars = c.periods(days: scale.days)
                     if bars.contains(where: { $0.cents > 0 }) {
-                        CostBarChart(bars: bars, days: scale.days, domain: scale.domain, top: scale.top, compact: true, now: now)
+                        CostBarChart(bars: bars, days: scale.days, domain: scale.domain, top: scale.top, compact: true, now: now).frame(height: tall)
                     } else {
                         note(scale.days ? "最近 30 天没有用量" : "最近 12 周没有用量")
                     }
@@ -482,8 +483,7 @@ private struct CostRowChart: View {
                     note(missing)
                 }
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: device ? 24 : 34)
+            .frame(maxWidth: .infinity, minHeight: tall)
             Text(cost.map { Texts.money(cents: $0.current(days: scale.days)) } ?? "—")
                 .font((device ? Font.caption : Font.callout).monospacedDigit())
                 .foregroundStyle(cost == nil || device ? .secondary : .primary)

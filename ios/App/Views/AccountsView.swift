@@ -225,7 +225,8 @@ private struct PlanFilter: View {
             .font(.footnote.weight(on ? .semibold : .medium))
             .lineLimit(1)
             .padding(.horizontal, 11)
-            .frame(height: 30)
+            .padding(.vertical, 3)
+            .frame(minHeight: 30)
             .chipBackground(on: on)
         }
         .buttonStyle(.plain)

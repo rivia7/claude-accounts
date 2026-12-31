@@ -31,6 +31,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.text.modifiers.TextAutoSizeLayoutScope
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.HorizontalDivider
@@ -62,6 +64,12 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -343,6 +351,8 @@ private fun TabScreen(model: AppModel, state: AppState, top: TabTop, openSetting
 @Composable
 private fun TabBar(model: AppModel, state: AppState) {
     val p = palette
+    val measurer = rememberTextMeasurer()
+    val labelSize = remember(measurer) { TabLabelSize(measurer) }
     Column(Modifier.keptLayer()) {
         HorizontalDivider(thickness = 0.5.dp, color = p.hairline)
         NavigationBar(containerColor = p.card, tonalElevation = 0.dp) {
@@ -357,7 +367,7 @@ private fun TabBar(model: AppModel, state: AppState) {
                             if (badge > 0) Badge(Modifier.semantics { contentDescription = badge.toString() + " 台电脑的 Team 要处理" }) { Text(badge.toString()) }
                         }) { GlyphIcon(tabGlyph(t)) }
                     },
-                    label = { Text(t.title, style = Type.caption2, maxLines = 1) },
+                    label = { Text(t.title, Modifier.padding(horizontal = 2.dp), autoSize = labelSize, style = Type.caption2, maxLines = 1) },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = p.accent,
                         selectedTextColor = p.accent,
@@ -368,6 +378,31 @@ private fun TabBar(model: AppModel, state: AppState) {
                 )
             }
         }
+    }
+}
+
+/**
+ * 底下那一排的字多大：跟着系统的字号放大，最大到最长的那一个（「共享与同步」）一格里放得下；窗口窄得照平常的大小也放不下时一样缩小。五格一样宽，
+ * 都照最长的那一个定，出来是一样大的（各照各的会一个大一个小）。旁边竖着的那一排会跟着字变宽，不用缩；iPhone 的标签栏不跟着系统的字号放大
+ */
+private data class TabLabelSize(private val measurer: TextMeasurer) : TextAutoSize {
+    override fun TextAutoSizeLayoutScope.getFontSize(constraints: Constraints, text: AnnotatedString): TextUnit {
+        var size = Type.caption2.fontSize
+        if (!constraints.hasBoundedWidth || constraints.maxWidth == 0) return size
+        // 照这一行现在的字号量，不照 measurer 记着的：App 开着时改了系统的字号，Text 用的还是头一次给它的这一个，measurer 记着的是那时候的
+        // （Compose 看一段文字变没变时不比 autoSize，换了新的也不认：foundation 1.13.1）
+        val now = Density(density, fontScale)
+        while (true) {
+            // 这里自带的 performLayout 只量这一格自己的字，不管传给它的是哪一段：最长的那一个另外量
+            val wide = measurer.measure(longest, Type.caption2.copy(fontSize = size), softWrap = false, maxLines = 1, density = now).size.width
+            if (wide <= constraints.maxWidth) return size
+            size = (size.toPx() * constraints.maxWidth / wide * 0.99f).toSp() // 多缩一点点：每个字的宽各自取整，正好的可能还差一个像素
+        }
+    }
+
+    private companion object {
+        /** 都是汉字，一样宽：照字数挑 */
+        val longest = AppTab.entries.maxBy { it.title.length }.title
     }
 }
 
@@ -400,7 +435,7 @@ private fun TabRail(model: AppModel, state: AppState) {
                             if (badge > 0) Badge(Modifier.semantics { contentDescription = badge.toString() + " 台电脑的 Team 要处理" }) { Text(badge.toString()) }
                         }) { GlyphIcon(tabGlyph(t)) }
                     },
-                    label = { Text(t.title, style = Type.caption2, maxLines = 1) },
+                    label = { Text(t.title, Modifier.padding(horizontal = 4.dp), style = Type.caption2, maxLines = 1) },
                     colors = NavigationRailItemDefaults.colors(
                         selectedIconColor = p.accent,
                         selectedTextColor = p.accent,

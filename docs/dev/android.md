@@ -88,6 +88,7 @@ Claude 提的、维护者没反对的：Kotlin + Jetpack Compose；minSdk 26（A
   没同意时不先试、直接经服务器（Android 上没同意的连接等满了才放弃，iPhone 马上失败）。只认 Wi-Fi、有线、开热点、USB 共享的网卡（iPhone 只认 `en`、`bridge`、`lo`）
 - 新手引导（「新手引导」）：「更新了什么」照 Mac 按版本号认先后（iPhone 照编号 `n`），卡片上那行小字是「4.0.0 更新了什么」；教程里说 iPad 的两处改说平板；没有「有引导以前就配对过的算看过教程」；
   手机上从下面滑上来盖住整个屏幕，平板上是中间一张卡片
+- 底下那一排标签的字跟着系统的字号放大（放得下为止：「账号的几页」）；iPhone 的标签栏是系统的，字不跟着放大
 - 页面的样子：页边 16（iPhone 的滚动页是 20：常见的 Android 手机最窄 360dp，放内容的 328 和最窄的 iPhone 的 335 差不多），版心和 iPhone 一样最宽 640、含两边的页边（`Marks.kt` 的 `PageColumn`）；
   拉下来刷新、开关、对话框是 Material 的样子；手机的名称默认「我的 Android 手机」（平板「我的 Android 平板」，不用系统里的设备名）；时间不准那一句说去「系统设置的『日期和时间』」打开自动设置
   （各家的设置不一样）；失败多两句：密钥库用不了、存不下；「共享与同步」的角标读屏说「N 台电脑的 Team 要处理」（iPhone 的角标是系统念的数）；开源许可那一页列的是这边用的
@@ -193,6 +194,8 @@ Gradle 的依赖校验开着：`android/gradle/verification-metadata.xml` 记着
 - Compose BOM 2026.12.00 要 compileSdk 37.1 以上：`compileSdk { version = release(37) { minorApiLevel = 2 } }`。Android 的 Gradle 插件 9.5 默认用 build-tools 36.0.0，缺了会在临时容器里自己下（下了也留不下）：`gradle.properties` 里 `android.builder.sdkDownload=false`，要的都装在镜像里
 - 模拟器只照 `ANDROID_AVD_HOME`、`ANDROID_EMULATOR_HOME` 找设备（不看 `ANDROID_USER_HOME`）。硬删开着模拟器的容器会在设备目录里留下 `*.lock`，下次一开就退出：开之前删锁、`-read-only`（每次都是刚装好的样子），关的时候 `adb emu kill`
 - 冷启动：API 37 二十几秒，API 26 十秒上下
+- 模拟器偶尔开到一半就僵住（到 2026-12-31 碰到过三次）：容器在、adb 连得上，问它什么都没有回音，等多久都不会好。以前要白等一刻钟才说没开好、整次都停；
+  现在 `box.sh` 的 `emu_up` 一次最多等 `EMU_WAIT`（120 秒），没开好、自己退出了的都关掉重开，最多开三次
 - API 26 的 AOSP 镜像带的 WebView 是 58；xterm.js 5.5.0 用了 `?.`、`??`，要 Chromium 80 以上：终端只在 API 37 上测，App 运行时查 WebView 的版本（太旧时只是终端用不了，别的照用；真的手机上 WebView 随应用商店更新）
 - targetSdk 35 起系统强制内容画到状态栏、导航栏底下（edge-to-edge）：每一页自己让开（`safeDrawingPadding`）
 
@@ -241,6 +244,9 @@ android/
   `Texts.kt`（界面上的字，照 `Texts.swift`）；`Design.kt`（颜色、字号、几样小部件：照 iPhone 的样子，不用 Material 默认的）；`Glyphs.kt`（自己画的十几个图标，不带 Material Icons 那个大包）；
   `Scanner.kt`（CameraX 取景）、`Qr.kt`（ZXing 认，正的、反色的都认；`QrCode` 算给对方扫的那一张：共享的链接）；`Guide.kt`（新手教程、更新说明的卡片，各页顶上的提示卡片：下面「新手引导」）；
   `Motion.kt`（进出全屏、平板分栏换布局的过渡动画：下面「终端」「平板、键盘快捷键」）
+- 系统的字号（最大 2 倍，`sp` 跟着放大）：里面有字的按钮、胶囊、徽章只写最低多高（`heightIn(min = …)`，字的上下留几 dp），不写死 `height`：字比它高时下沿被切掉，折下去的第二行整个看不见
+  （2026-12-31 以前 2 倍时「全部」「退出演示」「交给 ChatGPT」缺下沿，徽章「Ultra」只剩上半截，「全部备份」少一个字，看板的「收起」1.3 倍就缺）。Material 的按钮矮于 48dp 的套一层 `Snug`（`Design.kt`），不然上下多占出来；
+  统计页表头那一行照 `chartTextScale` 放大（日期隔多远也照它）；定死多高的给字的放大封顶（分段按钮 1.2 倍、终端的按键条 1.5 倍）。平常的字号下都和写死时一样大。iPhone 一样：`.frame(minHeight:)`、`@ScaledMetric`
 - App 有新版本时会话列表上面提示、设置的「关于」里能下载（`AppVersion.kt`、`AppModel.kt` 的 `appUpdateOf`；iPhone 经 TestFlight 更新，没有这一样）：下面「新版本的提示」
 - `src/debug` 的 `TestDriver.kt`（iPhone 的 `TestDriver.swift`）：只在调试版里，`am start` 带的参数（`--es pair 链接`、`--ez demo true`、`--es screen 哪一页`……，说明在文件开头）让 App 自己走一遍、不点界面
   （账号的几页：`--es screen accounts|account|account-cost|account-fp|account-actual|stats|cost|cost-sessions|cost-sessions-usd|review-map|review-guide|sharing`，筛选照默认的、或者 `--es tool|plan|team|layout|days|scope` 给的，`--ei account N` 是照配对的先后第几个账号，摆好了、真的画到屏幕上了说 `screen ready`
@@ -267,6 +273,7 @@ android/
 
 ### 账号的几页
 A6：照 iPhone 的 `TabView`，底下五个标签：总览、用量统计、折合金额、远程会话、共享与同步。选着哪个记在设置里（`AppState.tab`，没选过是总览，和 Mac App 一样是首页）；
+标签的字跟着系统的字号放大，最大到最长的「共享与同步」在一格里放得下，五个一样大（`Root.kt` 的 `TabLabelSize`）；平板左边那一竖排跟着字变宽，不缩；
 总览、用量统计、折合金额各自推进去的页（账号页、会话与评审：`PageRoute`）记在 `AppState.paths`，返回键退一页，再点一次选着的标签回到最上面一层；每一页滚到哪儿各自记着
 （`rememberSaveableStateHolder`），退出去的那一页再推进来从头开始。「共享与同步」的角标是几台电脑的 Team 要处理（`teamsNeedingAttention`）。
 - 文件和 iPhone 的对照：`model/Accounts.kt` ↔ `Model/Accounts.swift`（`AccountMood` 一个账号现在怎么样、`AccountShelf` 总览的筛选）；`model/Pages.kt` ↔ `Model/Pages.swift`
@@ -698,7 +705,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   设置里再打开，提示卡片关掉了记着、重新显示，演示模式另一份只在内存里，总览那张小图的三个账号，弹着时盖着下面那几页、快捷键用不了，
   什么时候能自己弹（`AppState.guideReady`：配对、新建会话、问着的那几句、看着终端……一样一样盖上去看）），
   再开 api37、api26 两台模拟器：先让 App 把真的密钥库试一遍（TestDriver 的 `--es selftest store`：封了能开、换了实例还能开、对调的开不了、重开以后身份不变，不过就停），再截演示的数据的每一页
-  （欢迎页、会话列表、排序、配对的几步、设置、开源许可、终端（演示的会话：整页、全屏、只看）、账号的几页（总览、账号页、用量统计、折合金额、共享与同步：顶上带着提示卡片）、新手教程的第一张、更新说明；api37 另有深色的七张（多了新手教程）、
+  （欢迎页、会话列表、排序、配对的几步、设置、开源许可、终端（演示的会话：整页、全屏、只看）、账号的几页（总览、账号页、用量统计、折合金额、共享与同步：顶上带着提示卡片）、新手教程的第一张、更新说明；api37 另有深色的七张（多了新手教程）、App 开着时把系统字号调到 2 倍的总览（`bigtext`：看底下那一排，五个标签的字一样大、没有少字）和 2 倍时的另外几页（`bigtext-…`：按钮、徽章、表头、终端的字没有被切掉）、
   新手教程的最后一张、不带提示卡片的总览和账号页（照坐标点、照位置滚的那几张都带 `--es tips off`，和 iPhone 的 `ios/test.sh` 一样不带提示卡片）、
   收起键盘以后的终端（`--es screen terminal-keys`：「一直显示按键条」开着，按键条还在终端下面，多一个回车）、
   并行评审有意见等着定的 Codex 会话（`--es screen terminal-review`：演示的 `DemoReview`，终端上面那一排「交给 ChatGPT」「不交」）、

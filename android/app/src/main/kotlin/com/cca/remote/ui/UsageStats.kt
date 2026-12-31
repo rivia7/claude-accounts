@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -134,7 +135,7 @@ fun StatsHeaderLayers(right: String, current: Dp, lower: @Composable RowScope.()
             Text(right, style = Type.caption2, color = p.secondary)
         }
         Row(
-            Modifier.fillMaxWidth().height(16.dp).padding(start = StatsColumns.inset + StatsColumns.lead, end = StatsColumns.inset),
+            Modifier.fillMaxWidth().height(16.dp * chartTextScale()).padding(start = StatsColumns.inset + StatsColumns.lead, end = StatsColumns.inset),
             horizontalArrangement = Arrangement.spacedBy(StatsColumns.spacing),
             verticalAlignment = Alignment.CenterVertically,
             content = lower,
@@ -198,7 +199,7 @@ private fun StatsRow(model: AppModel, line: StatsLine, scale: StatsScale, now: D
             Average(uw?.summary)
         }
         Row(Modifier.padding(start = StatsColumns.lead), horizontalArrangement = Arrangement.spacedBy(StatsColumns.spacing), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f).height(34.dp), contentAlignment = Alignment.CenterStart) { StatsChart(row, uw, scale, now) }
+            Box(Modifier.weight(1f).heightIn(min = 34.dp), contentAlignment = Alignment.CenterStart) { StatsChart(row, uw, scale, now) }
             Text(
                 current?.let { Texts.percent(it.usedPercent) } ?: "—",
                 style = Type.callout.copy(fontFeatureSettings = Type.digits),

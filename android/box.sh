@@ -11,7 +11,7 @@
 #                         （:kit:test :app:testDebugUnitTest :guest:installDist :app:assembleDebug）
 #   shots [api37|api26|tablet…]
 #                         在模拟器里开 App：先让 App 把密钥库自己试一遍（不过就停），再截图（演示的数据，调试版的 TestDriver 摆好
-#                         每一页；api37 浅色的每一页、深色的几页、终端（整页、全屏、只看）、照小组件的尺寸画的小组件、系统画的图标，
+#                         每一页；api37 浅色的每一页、深色的几页、系统字号 2 倍的几张、终端（整页、全屏、只看）、照小组件的尺寸画的小组件、系统画的图标，
 #                         api26 浅色的几页（小组件是 Android 12 以前的画法）和终端（整页、全屏：没有挖孔，全屏的两个小按钮在细的那一条里；
 #                         这台的系统里没有能用的 WebView，是画不了终端的那一句说明），放进 android/build/shots/；
 #                         最后在演示的会话列表里拖几下（排序时拖把手；api37 再拖协作的那一块、试长按一行拖），App 说的先后不对就停；api37 开着动画
@@ -44,6 +44,7 @@ PKG=com.cca.remote
 # 别的 box.sh 正在用测试机时最多等几秒。要比用得最久的一次长得多：test 从编到截图一直拿着，二十五分钟上下（整套 shots 现在十八分钟上下，
 # 截图越加越多），e2e 十一分钟；以前等一刻钟，排在一次 shots 后面的还没等到就停了。一个钟头：排在两个后面也等得到
 LOCK_WAIT=3600
+EMU_WAIT=120 # 开一次模拟器最多等几秒（平时 api37 二十几秒、api26 十来秒就开好了）
 TASKS=(:kit:test :app:testDebugUnitTest :guest:installDist :app:assembleDebug) # build 默认编的、deps 照着记校验和的
 # 发布用的签名证书的 SHA-256（DER 的；apksigner verify --print-certs 打的就是它）：这台 Mac 上的钥匙、签好的安装包都对着它查
 # （docs/dev/android.md「签名和发布」）。换钥匙的话装过的手机要先卸载才装得上新的：别换
@@ -389,23 +390,37 @@ avd() { # avd 名字：卷里没有这台设备就建，清掉上次留下的锁
 		"[ -f /cache/android/avd/$1.ini ] || { echo no | avdmanager create avd -n $1 -k '$img' -d $dev >/dev/null; }; rm -f /cache/android/avd/$1.avd/*.lock" </dev/null
 }
 
-emu_up() { # emu_up 设备：开模拟器（-read-only：每次都是刚装好的样子），等它开好
-	local i b
+emu_up() { # emu_up 设备：开模拟器，等它开好。偶尔开到一半就僵住：adb 连得上，问它什么都没有回音，再等也好不了，关掉重开就好（docs/dev/android.md
+	# 「坑」）。一次最多等 EMU_WAIT 秒，最多开三次
+	local n
+	for n in 1 2 3; do
+		emu_start "$1"
+		if emu_ready; then return 0; fi
+		[ "$n" = 3 ] || say "模拟器（${1}）第 ${n} 次没开好，关掉重开"
+	done
+	die "模拟器（${1}）开了三次都没开好"
+}
+
+emu_start() { # emu_start 设备：关掉上一个，开一个新的（-read-only：每次都是刚装好的样子）
 	emu_down
 	avd "$1"
 	docker run -d --name "$EMU" --device /dev/kvm --cpus 8 --memory 8g -v "$AVD_VOL":/cache/android -v "$DIR":"$DIR":ro "$IMAGE" \
 		emulator -avd "$1" -read-only -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot \
 		-no-metrics -crash-report-mode never -memory 3072 -cores 4 >/dev/null </dev/null
-	for ((i = 0; i < 90; i++)); do
+}
+
+emu_ready() { # 等模拟器开好。没开好（1）：自己退出了（打出它最后说的几行），或者到时间了。问一次最多等 10 秒，所以照钟算，不照问了几次算
+	local end=$((SECONDS + EMU_WAIT)) b
+	while [ "$SECONDS" -lt "$end" ]; do
 		emu_running || {
 			docker logs --tail 8 "$EMU" >&2 2>&1 || true
-			die "模拟器（${1}）没开起来"
+			return 1
 		}
 		b=$(timeout 10 docker exec "$EMU" adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
 		[ "$b" != 1 ] || return 0
 		sleep 2
 	done
-	die "模拟器（${1}）三分钟还没开好"
+	return 1
 }
 
 quiet() { # 截图前：关掉动画；状态栏换成演示模式（9:41、信号电量都满、没有通知），每次截的一样；头一次全屏时系统弹的「Viewing full screen」先当已经看过
@@ -999,6 +1014,21 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		app --ez demo true --es screen settings
 		shot "$d-dark-settings"
 		emu shell cmd uimode night no >/dev/null
+		# App 开着时把系统的字号调到最大（2 倍）：看底下那一排，五个标签的字一样大、「共享与同步」没有少一个字（Root.kt 的 TabLabelSize）。
+		# 截完调回来
+		page "$d" accounts --es tips off
+		emu shell settings put system font_scale 2.0
+		sleep 4
+		shot "$d-bigtext"
+		# 还是 2 倍时再看几页：按钮、套餐徽章、表头、终端上面那一排和按键条的字，下沿都没有被切掉（docs/dev/android.md「App」）
+		for s in account stats browsers; do
+			page "$d" "$s" --es tips off
+			shot "$d-bigtext-$s"
+		done
+		app --ez demo true --es screen terminal-review
+		said 'terminal ready' 30 >/dev/null || die "${d}：2 倍字号的终端没摆好"
+		shot "$d-bigtext-terminal"
+		emu shell settings put system font_scale 1.0
 		# 系统画的启动器图标（照系统的形状裁过）：设置里这个 App 的「应用信息」页（桌面上滑出全部应用靠手势，截不稳）
 		emu shell am start -W -a android.settings.APPLICATION_DETAILS_SETTINGS -d "package:$PKG" >/dev/null
 		sleep 2

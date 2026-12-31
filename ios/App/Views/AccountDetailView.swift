@@ -200,7 +200,7 @@ private struct AccountHeader: View {
     }
 
     private var pencil: some View {
-        Image(systemName: "pencil").font(.body.weight(.medium)).frame(width: 22, height: 22)
+        Image(systemName: "pencil").font(.body.weight(.medium)).frame(minWidth: 22, minHeight: 22)
     }
 
     private func beginRename() {

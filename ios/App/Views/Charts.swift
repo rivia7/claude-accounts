@@ -249,15 +249,19 @@ struct StatsTimeScale: View {
     var days = false
     /// 写不写「今天」（第一个刻度）：旁边那一栏已经写着「今天」时不写
     var today = true
+    /// 100 照字号放大成多少：小字比平常大几倍
+    @ScaledMetric(relativeTo: .caption2) private var hundred = 100.0
 
     var body: some View {
         GeometryReader { geo in
-            let ticks = CostChart.statsTicks(domain: domain, now: now, width: Double(geo.size.width), days: days)
+            // 字大几倍，日期隔多远、离两头多远也大几倍（照窄这么多倍的一栏排，再放回来），不叠在一起
+            let big = max(hundred / 100, 1)
+            let ticks = CostChart.statsTicks(domain: domain, now: now, width: Double(geo.size.width) / big, days: days)
             ForEach(Array(ticks.enumerated()), id: \.offset) { i, tick in
                 if i > 0 || today {
                     Text(i == 0 ? "今天" : Self.day(back: ticks[0].epoch - tick.epoch, now: now))
                         .fixedSize()
-                        .position(x: CGFloat(tick.x), y: geo.size.height / 2)
+                        .position(x: CGFloat(tick.x * big), y: geo.size.height / 2)
                 }
             }
         }

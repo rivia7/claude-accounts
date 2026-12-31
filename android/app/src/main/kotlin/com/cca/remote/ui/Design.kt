@@ -25,7 +25,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
@@ -39,6 +39,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -350,8 +351,9 @@ fun BigButton(
     Button(
         onClick = onClick,
         enabled = enabled && !busy,
-        modifier = modifier.fillMaxWidth().height(50.dp),
+        modifier = modifier.fillMaxWidth().heightIn(min = 50.dp),
         shape = CircleShape,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (prominent) palette.accent else palette.accent.copy(alpha = 0.13f),
             contentColor = if (prominent) Color.White else palette.accent,
@@ -366,9 +368,16 @@ fun BigButton(
             GlyphIcon(glyph, tint = LocalContentColor.current, size = 20.dp)
             Spacer(Modifier.width(8.dp))
         }
-        Text(text, style = Type.headline)
+        Text(text, style = Type.headline, textAlign = TextAlign.Center)
     }
 }
+
+/**
+ * 按钮照自己的样子占地方。M3 的按钮矮于 48dp 时在四周占够 48dp（好点中）：高度写死的话这一截被压掉，只写最低多高（heightIn，系统的字号大了
+ * 跟着字长高）就把上下撑开了。点得中的范围不靠它，照旧放宽到 48dp（ViewConfiguration.minimumTouchTargetSize）
+ */
+@Composable
+fun Snug(content: @Composable () -> Unit) = CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified, content = content)
 
 /**
  * 小按钮（iOS 的 .bordered、controlSize(.small)）：浅色底、强调色的字，glyph 在字前面；prominent 是实心的（.borderedProminent：强调色底、
@@ -383,11 +392,11 @@ fun SmallButton(
     enabled: Boolean = true,
     hint: String? = null,
     prominent: Boolean = false,
-) {
+) = Snug {
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.height(32.dp).semantics {
+        modifier = Modifier.heightIn(min = 32.dp).semantics {
             if (hint != null) {
                 if (enabled) {
                     onClick(label = hint) {
@@ -400,7 +409,7 @@ fun SmallButton(
             }
         },
         shape = CircleShape,
-        contentPadding = PaddingValues(horizontal = 14.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (prominent) color else color.copy(alpha = 0.13f),
             contentColor = if (prominent) Color.White else color,
@@ -412,7 +421,7 @@ fun SmallButton(
             GlyphIcon(glyph, tint = LocalContentColor.current, size = 16.dp)
             Spacer(Modifier.width(6.dp))
         }
-        Text(text, style = Type.subheadline.copy(fontWeight = FontWeight.Medium))
+        Text(text, style = Type.subheadline.copy(fontWeight = FontWeight.Medium), textAlign = TextAlign.Center)
     }
 }
 

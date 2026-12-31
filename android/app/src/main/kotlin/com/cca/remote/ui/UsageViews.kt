@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -81,7 +82,7 @@ fun QuotaTile(title: String, window: UsageWindow?, now: Double, modifier: Modifi
                 Text("%", style = Type.subheadline.copy(fontWeight = FontWeight.SemiBold), color = c, modifier = Modifier.padding(start = 1.dp).alignByBaseline())
             }
         } else {
-            Box(Modifier.height(34.dp), contentAlignment = Alignment.BottomStart) {
+            Box(Modifier.heightIn(min = 34.dp), contentAlignment = Alignment.BottomStart) {
                 Text(if (reset) "已重置" else "—", style = Type.title3, color = p.secondary)
             }
         }

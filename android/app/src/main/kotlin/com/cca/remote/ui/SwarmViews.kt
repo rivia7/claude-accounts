@@ -7,11 +7,12 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -172,25 +173,28 @@ private fun BoardRow(model: AppModel, page: SwarmBoardPage, e: BoardEntry) {
         }
         page.fullErrors[e.n]?.let { Warning(it, small = true) }
         if (e.full) {
-            TextButton(
-                onClick = { model.toggleBoardEntry(page.key, e) },
-                enabled = !fetching,
-                modifier = Modifier.height(36.dp).semantics {
-                    contentDescription = if (full == null) "全文。看这一条另存的全文（像队员这一轮的整段回复）" else "收起全文"
-                },
-            ) {
-                if (fetching) {
-                    Spinner(14.dp)
-                    Spacer(Modifier.width(6.dp))
-                    Text("正在向电脑要全文…", style = Type.subheadline, color = palette.secondary)
-                } else {
-                    if (full == null) {
-                        GlyphIcon(Glyph.TextLeft, size = 16.dp)
+            Snug {
+                TextButton(
+                    onClick = { model.toggleBoardEntry(page.key, e) },
+                    enabled = !fetching,
+                    modifier = Modifier.heightIn(min = 36.dp).semantics {
+                        contentDescription = if (full == null) "全文。看这一条另存的全文（像队员这一轮的整段回复）" else "收起全文"
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    if (fetching) {
+                        Spinner(14.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("正在向电脑要全文…", style = Type.subheadline, color = palette.secondary)
                     } else {
-                        GlyphIcon(Glyph.Chevron, Modifier.rotate(-90f), size = 14.dp)
+                        if (full == null) {
+                            GlyphIcon(Glyph.TextLeft, size = 16.dp)
+                        } else {
+                            GlyphIcon(Glyph.Chevron, Modifier.rotate(-90f), size = 14.dp)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (full == null) "全文" else "收起", style = Type.subheadline)
                     }
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (full == null) "全文" else "收起", style = Type.subheadline)
                 }
             }
         }

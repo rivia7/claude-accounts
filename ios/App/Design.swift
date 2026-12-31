@@ -78,7 +78,8 @@ struct FilterChipLabel: View {
         .font(.footnote.weight(on ? .semibold : .medium))
         .foregroundStyle(.primary)
         .padding(.horizontal, 11)
-        .frame(height: 30)
+        .padding(.vertical, 3)
+        .frame(minHeight: 30)
         .chipBackground(on: on)
     }
 }
@@ -352,7 +353,7 @@ struct PlanBadge: View {
             Text(plan).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
         }
         .padding(.horizontal, 7)
-        .frame(height: 18)
+        .frame(minHeight: 18)
         .background(Capsule().fill(.quaternary.opacity(0.7)))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Texts.planName(plan))

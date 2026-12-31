@@ -624,7 +624,7 @@ private struct CemeteryGoneRow: View {
             Image(systemName: "ellipsis")
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(.secondary)
-                .frame(width: 24, height: 24)
+                .frame(minWidth: 24, minHeight: 24)
                 .contentShape(Rectangle().inset(by: -8))
                 .accessibilityLabel("更多")
         }

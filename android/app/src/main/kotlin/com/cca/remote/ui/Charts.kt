@@ -100,6 +100,10 @@ fun <T> chartSlots(items: List<T>, span: (T) -> Pair<Double, Double>, domain: Cl
 @Composable
 private fun chartText(color: Color): TextStyle = Type.caption2.copy(fontFeatureSettings = Type.digits, color = color)
 
+/** 图上的小字比平常大几倍（系统的字号；调小了的照平常算）：给它留的高、日期隔多远照着放大（iPhone 的 ScaledMetric） */
+@Composable
+internal fun chartTextScale(): Float = with(LocalDensity.current) { maxOf(Type.caption2.fontSize.toDp().value / Type.caption2.fontSize.value, 1f) }
+
 /**
  * 骨架（iPhone 的 SlotChart）：每一项在横轴上占它那一段（横轴的范围由用的地方给：统计页所有行同一个，上下对得齐），柱子在这一段的正中间，
  * 一项太窄（中间重新计时的那一周）时柱子跟着变细；选中的那一列垫一层浅底；柱子下面可以写日期（dateRow 是 0 时不写）。
@@ -341,13 +345,15 @@ object CostChart {
 fun StatsTimeScale(domain: ClosedFloatingPointRange<Double>, now: Double, modifier: Modifier = Modifier, days: Boolean = false, today: Boolean = true) {
     val measurer = rememberTextMeasurer()
     val style = chartText(palette.secondary)
-    Canvas(modifier.fillMaxWidth().height(16.dp).clearAndSetSemantics {}) {
-        val ticks = CostChart.statsTicks(domain, now, (size.width / density).toDouble(), days)
+    // 字大几倍，日期隔多远、离两头多远也大几倍（照窄这么多倍的一栏排，再放回来），不叠在一起
+    val big = chartTextScale()
+    Canvas(modifier.fillMaxWidth().height(16.dp * big).clearAndSetSemantics {}) {
+        val ticks = CostChart.statsTicks(domain, now, (size.width / density / big).toDouble(), days)
         for ((i, tick) in ticks.withIndex()) {
             if (i == 0 && !today) continue
             val text = if (i == 0) "今天" else scaleDay(ticks[0].first - tick.first, now)
             val t = measurer.measure(text, style)
-            drawText(t, topLeft = Offset((tick.second * density).toFloat() - t.size.width / 2f, size.height / 2 - t.size.height / 2f))
+            drawText(t, topLeft = Offset((tick.second * density * big).toFloat() - t.size.width / 2f, size.height / 2 - t.size.height / 2f))
         }
     }
 }

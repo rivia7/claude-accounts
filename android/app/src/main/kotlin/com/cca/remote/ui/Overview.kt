@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -265,7 +266,7 @@ private fun PlanChipButton(c: AccountShelf.PlanChip?, shelf: AccountShelf, count
     val on = shelf.plan == plan
     val n = shelf.count(plan)
     Row(
-        Modifier.height(30.dp)
+        Modifier.heightIn(min = 30.dp)
             .clip(CircleShape)
             .background(if (on) p.primary.copy(alpha = 0.12f) else p.tile)
             .border(if (on) 1.dp else 0.5.dp, if (on) p.primary.copy(alpha = 0.28f) else p.hairline, CircleShape)
@@ -276,7 +277,7 @@ private fun PlanChipButton(c: AccountShelf.PlanChip?, shelf: AccountShelf, count
                 selected = on
                 role = Role.Button
             }
-            .padding(horizontal = 11.dp),
+            .padding(horizontal = 11.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {

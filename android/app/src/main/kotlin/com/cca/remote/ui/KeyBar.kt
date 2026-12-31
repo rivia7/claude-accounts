@@ -29,6 +29,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -47,6 +49,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.PopupProperties
@@ -208,7 +211,11 @@ private fun Key(k: BarKey, tablet: Boolean, lit: Boolean = false, hint: String? 
         if (k.glyph != null) {
             GlyphIcon(k.glyph, tint = fg, size = if (tablet) 18.dp else 16.dp)
         } else {
-            Text(k.label ?: "", color = fg, fontSize = if (tablet) 17.sp else 15.sp, maxLines = 1)
+            // 键和系统键盘一样就这么高（iPhone 的字也不跟着系统放大）：最多放大到 1.5 倍，再大「换行」的下沿就切掉了
+            val now = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(now.density, minOf(now.fontScale, 1.5f))) {
+                Text(k.label ?: "", color = fg, fontSize = if (tablet) 17.sp else 15.sp, maxLines = 1)
+            }
         }
     }
 }

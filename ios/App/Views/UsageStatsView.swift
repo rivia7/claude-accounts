@@ -103,6 +103,8 @@ private struct StatsHeader: View {
 struct StatsHeaderLayers<Lower: View>: View {
     let right: String
     @ViewBuilder let lower: () -> Lower
+    /// 下面一层的高，跟着字号放大
+    @ScaledMetric(relativeTo: .caption2) private var row = 16.0
 
     var body: some View {
         VStack(spacing: 2) {
@@ -113,7 +115,7 @@ struct StatsHeaderLayers<Lower: View>: View {
             }
             .padding(.horizontal, StatsColumns.inset)
             HStack(spacing: StatsColumns.spacing) { lower() }
-                .frame(height: 16)
+                .frame(height: max(row, 16))
                 .padding(.leading, StatsColumns.inset + StatsColumns.lead)
                 .padding(.trailing, StatsColumns.inset)
         }
@@ -197,8 +199,7 @@ private struct StatsRow: View {
                 }
                 HStack(spacing: StatsColumns.spacing) {
                     chart(uw)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 34)
+                        .frame(maxWidth: .infinity, minHeight: 34)
                     Text(uw?.weeks.last(where: \.current).map { Texts.percent($0.usedPercent) } ?? "—")
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(uw?.weeks.last(where: \.current) == nil ? .secondary : .primary)
@@ -220,7 +221,7 @@ private struct StatsRow: View {
     @ViewBuilder
     private func chart(_ uw: UsageWeeks?) -> some View {
         if let uw, !uw.weeks.isEmpty {
-            WeeklyChart(weeks: uw.weeks, domain: scale.domain, now: now, compact: true, top: scale.top)
+            WeeklyChart(weeks: uw.weeks, domain: scale.domain, now: now, compact: true, top: scale.top).frame(height: 34)
         } else {
             Text(uw != nil ? "最近 12 周没有记录" : row.host.weeksLeftOut ? "没有上传" : "还没有记录")
                 .font(.caption)

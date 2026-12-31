@@ -1,7 +1,7 @@
 #!/bin/bash
 # iOS App：编、查、在模拟器里截图。要 Xcode 和 iOS 模拟器的运行时（xcodebuild -downloadPlatform iOS）。见 docs/dev/ios.md「测试」。
 #   bash ios/test.sh               编（模拟器、调试版）、查 SwiftTerm 编进去的是去掉了图形协议的那一份、在模拟器里跑 SwiftTerm 的自检、
-#                                  演示模式各页浅色 / 深色截图（ios/build/shots/）
+#                                  演示模式各页浅色 / 深色截图，系统字号最大时的几页（ios/build/shots/）
 #   bash ios/test.sh --build       只编（模拟器的调试版 + 真机的正式版，不签名），不开模拟器
 #   bash ios/test.sh --check 派生数据目录 cca.app   不编，只查编好的正式版（SwiftTerm、TestDriver、ATS、通知扩展、提示音、小组件那六项）：testflight.sh 拿它查归档
 # 端到端（真的服务器、真的 cca、模拟器里的 App 配对、接入、敲键）在 tests/ios_kit.rs 的 in_the_simulator：它先跑这里的编译那一步
@@ -127,7 +127,10 @@ fi
 SIMS_UP=""
 sims_down() {
 	local s
-	for s in $SIMS_UP; do xcrun simctl shutdown "$s" >/dev/null 2>&1 || true; done
+	for s in $SIMS_UP; do
+		xcrun simctl ui "$s" content_size large >/dev/null 2>&1 || true   # 截大字号截到一半停了的，调回平常的
+		xcrun simctl shutdown "$s" >/dev/null 2>&1 || true
+	done
 }
 trap sims_down EXIT
 SIMS_UP="$UDID"
@@ -247,8 +250,16 @@ for mode in light dark; do
 	shot widgets -screen widgets
 	shot widgets-more -screen widgets-more
 done
-xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
+# 系统的字号调到最大（「辅助功能」里的）：胶囊、套餐徽章、改别名的圆按钮跟着长大，字没有被切掉、没有戳出来（docs/dev/ios.md「App」）。截完调回来。
+# 用量统计看的是表头（日期不叠在一起、「本周」没有被切掉），最大一档时它落到标签栏下面了，用小三档的
+mode=light
 xcrun simctl ui "$UDID" appearance light
+xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
+for screen in accounts account; do shot "$screen-bigtext" -screen "$screen" -tips off; done
+xcrun simctl ui "$UDID" content_size accessibility-large
+shot stats-bigtext -screen stats -tips off
+xcrun simctl ui "$UDID" content_size large
+xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
 # 关掉 iPhone 这台再开 iPad 那台：同时只开一台
 xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true
 SIMS_UP=""

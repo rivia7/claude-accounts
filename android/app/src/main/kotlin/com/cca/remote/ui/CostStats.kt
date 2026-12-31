@@ -17,9 +17,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -632,12 +632,13 @@ private fun CostRowFigures(cost: AccountCost?, days: Boolean) {
 @Composable
 private fun CostRowChart(cost: AccountCost?, scale: CostScale, now: Double, modifier: Modifier = Modifier, missing: String = "还没有记录", device: Boolean = false) {
     val p = palette
+    val tall = if (device) 24.dp else 34.dp
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(StatsColumns.spacing), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f).height(if (device) 24.dp else 34.dp), contentAlignment = Alignment.CenterStart) {
+        Box(Modifier.weight(1f).heightIn(min = tall), contentAlignment = Alignment.CenterStart) {
             val bars = cost?.periods(scale.days)
             when {
                 bars == null -> Text(missing, style = Type.caption, color = p.secondary)
-                bars.any { it.cents > 0 } -> CostBarChart(bars, scale.days, scale.domain, scale.top, now, Modifier.fillMaxSize(), compact = true)
+                bars.any { it.cents > 0 } -> CostBarChart(bars, scale.days, scale.domain, scale.top, now, Modifier.fillMaxWidth().height(tall), compact = true)
                 else -> Text(if (scale.days) "最近 30 天没有用量" else "最近 12 周没有用量", style = Type.caption, color = p.secondary)
             }
         }

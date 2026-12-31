@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
@@ -575,8 +576,8 @@ internal fun StatusBar(model: AppModel, t: TerminalSession, ui: TermUi, closable
 @Composable
 private fun PillButton(text: String, enabled: Boolean = true, hint: String? = null, onClick: () -> Unit) {
     Box(
-        Modifier.height(30.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f))
-            .clickable(enabled = enabled, onClickLabel = hint, role = Role.Button, onClick = onClick).padding(horizontal = PILL_PAD),
+        Modifier.heightIn(min = 30.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f))
+            .clickable(enabled = enabled, onClickLabel = hint, role = Role.Button, onClick = onClick).padding(horizontal = PILL_PAD, vertical = 3.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(text, style = PILL_TEXT, color = Color.White.copy(alpha = if (enabled) 1f else 0.45f), maxLines = 1)
