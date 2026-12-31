@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.2.6", title: "续接以前的会话：用原来的账号，在原来的文件夹里接着做", points: [
+            .init(symbol: "clock.arrow.circlepath",
+                  text: "「会话与评审」里以前的会话能接着做了：展开一个，点「续接」，就在终端里打开它，文件夹、账号都是原来的。评审导图的卡片上也有「续接」。"),
+            .init(symbol: "person.2",
+                  text: "原来的账号不在列表里了、Team 不再分配它，或者认不出是谁的会话，会让你先选一个账号。账号还在的也能换一个，或者带上并行评审。"),
+            .init(symbol: "iphone",
+                  text: "手机上也能续接：先在「远程会话」的「已配对的机器」里，给那台手机打开「允许续接会话」（默认关着）。手机的 App 要更新，Team 的服务器不用。"),
+            .init(symbol: "terminal",
+                  text: "终端里运行 cca resume，会列出最近的会话给你选。还开着的会话要先关掉才能续接；会话记录没了、原来的文件夹没了的，续接不了。"),
+        ], art: "open"),
         ReleaseNote(version: "4.2.5", title: "把一个远程会话共享给别人，Team 外面的人只能看", points: [
             .init(symbol: "person.2",
                   text: "「远程会话」里，这台 Mac 上的会话多了「共享…」：从 Team 里挑一台设备，对方的会话列表里就有它。可以只让对方看，也可以让对方操作（会先问你）。"),

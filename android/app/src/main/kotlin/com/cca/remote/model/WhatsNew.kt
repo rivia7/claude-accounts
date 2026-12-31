@@ -21,6 +21,17 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.2.6",
+            title = "续接以前的会话：用原来的账号接着做",
+            points = listOf(
+                CardPoint(Glyph.Terminal, "「会话与评审」里以前的会话，在手机上也能接着做：展开一个，点「续接」，那台电脑就在原来的文件夹里、用原来的账号打开它，手机接入它的终端。"),
+                CardPoint(Glyph.People, "原来的账号用不了的，先选一个；用得了的也能换一个，或者带上并行评审。评审导图的卡片上也有「续接」。"),
+                CardPoint(Glyph.Computer, "电脑上的 cca 更新到 4.2.6，再给这台手机打开「允许续接会话」（做法写在设置里）。Team 的服务器不用更新。"),
+                CardPoint(Glyph.Info, "还开着的会话不能续接：在「远程会话」里接入它，或者先在电脑上关掉。"),
+            ),
+            art = CardArt.Sessions,
+        ),
+        ReleaseNote(
             version = "4.2.5",
             title = "把一个远程会话共享给别人，Team 外面的人只能看",
             points = listOf(

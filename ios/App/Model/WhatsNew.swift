@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 79, date: "12 月 31 日", title: "续接以前的会话：用原来的账号接着做", points: [
+            .init(symbol: "terminal", text: "「会话与评审」里以前的会话，在手机上也能接着做：展开一个，点「续接」，那台电脑就在原来的文件夹里、用原来的账号打开它，手机接入它的终端。"),
+            .init(symbol: "person.2", text: "原来的账号用不了的，先选一个；用得了的也能换一个，或者带上并行评审。评审导图的卡片上也有「续接」。"),
+            .init(symbol: "desktopcomputer", text: "电脑上的 cca 更新到 4.2.6，再给这台手机打开「允许续接会话」（做法写在设置里）。Team 的服务器不用更新。"),
+            .init(symbol: "info.circle", text: "还开着的会话不能续接：在「远程会话」里接入它，或者先在电脑上关掉。"),
+        ], art: "sessions"),
         ReleaseNote(n: 78, date: "12 月 31 日", title: "把一个远程会话共享给别人，Team 外面的人只能看", points: [
             .init(symbol: "person.2", text: "会话的菜单里多了「共享…」：给 Team 里的设备，只能看或者能操作；给 Team 外面的人一个链接、二维码，只能看。那台电脑要允许这台手机远程管理。"),
             .init(symbol: "qrcode.viewfinder", text: "别人共享给你的会话：在配对那一页扫对方的二维码，或者粘贴链接，不用加入 Team。打开后在「共享给你的」一组里。"),
