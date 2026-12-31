@@ -32,10 +32,12 @@ struct UsageStatsView: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            StatsHeader(scale: scale, now: now)
-                            ForEach(Pages.groups(rows)) { g in
-                                StatsGroup(group: g, scale: scale, now: now)
+                        StatsRoom { tall in
+                            VStack(alignment: .leading, spacing: 8) {
+                                StatsHeader(scale: scale.tall(tall), now: now)
+                                ForEach(Pages.groups(rows)) { g in
+                                    StatsGroup(group: g, scale: scale.tall(tall), now: now)
+                                }
                             }
                         }
                         if rows.contains(where: { $0.host.weeksLeftOut }) {
@@ -67,22 +69,56 @@ struct UsageStatsView: View {
     }
 }
 
-/// 所有行的小图共用的：同一段时间（上下对得齐）、同一个纵轴高度（各行的高低才能比）；有几台电脑（两台以上时一行写上是哪台的）
+/// 所有行的小图共用的：同一段时间（上下对得齐）、同一个纵轴高度（各行的高低才能比）；有几台电脑（两台以上时一行写上是哪台的）；
+/// 字大了右边放不下、数写在名字下面（StatsRoom）
 struct StatsScale {
     let domain: ClosedRange<Double>
     let top: Double
     var machines = false
+    var tall = false
+
+    func tall(_ on: Bool) -> StatsScale {
+        var s = self
+        s.tall = on
+        return s
+    }
+}
+
+/// 两个统计页（用量统计、折合金额）的表头、各组：一行放得下名字和右边的几个数时照平常排；系统的字号调大以后放不下时，数写到名字下面
+/// （StatsFigures）、小图占满一行，表头只剩日期那一层
+struct StatsRoom<Content: View>: View {
+    @ViewBuilder let content: (_ tall: Bool) -> Content
+
+    var body: some View { RoomFor(fixed: StatsColumns.fixed, text: StatsColumns.text, content: content) }
 }
 
 /// 一行里几栏有多宽（表头和各组的行共用，上下对齐）
 enum StatsColumns {
-    /// 右边那一栏：本周（今天）
+    /// 右边那一栏：本周（今天）；字大了跟着宽（figureColumn）
     static let current: CGFloat = 58
     static let spacing: CGFloat = 10
     static let inset: CGFloat = 14
     /// 头像的宽和它后面的间距：表头的日期、各行的小图从这里开始，和名字对齐
     static let avatar: CGFloat = 28
     static let lead: CGFloat = avatar + 10
+    /// 名字和右边的几个数并排要多宽（StatsRoom）：两头的空、头像和间距；平常的字号下左边是套餐的徽章和看得出是哪台的电脑名（120），右边是
+    /// 「1 周用完 · 2 周不到一半」（130）
+    static let fixed: CGFloat = inset + lead + spacing + inset
+    static let text: CGFloat = 250
+}
+
+/// 右边写本周（今天）的那一栏，表头和各行一样宽：平常是 plain，字大了跟着宽，「100%」「$1,234」不折行、不缩小
+private struct FigureColumn: ViewModifier {
+    let plain: CGFloat
+    @Environment(\.dynamicTypeSize) private var size
+
+    func body(content: Content) -> some View {
+        content.lineLimit(1).frame(width: plain * size.scale(.callout), alignment: .trailing)
+    }
+}
+
+extension View {
+    func figureColumn(_ plain: CGFloat) -> some View { modifier(FigureColumn(plain: plain)) }
 }
 
 /// 表头（Mac App 的 StatsHeader：账号、时间刻度、平均每周、本周）：手机上一行分上下两层，表头也是两层：上面「账号」「平均每周」对着名字
@@ -92,28 +128,32 @@ private struct StatsHeader: View {
     let now: Double
 
     var body: some View {
-        StatsHeaderLayers(right: "平均每周") {
+        StatsHeaderLayers(right: "平均每周", tall: scale.tall) {
             StatsTimeScale(domain: scale.domain, now: now).frame(maxWidth: .infinity)
-            Text("本周").frame(width: StatsColumns.current, alignment: .trailing)
+            if !scale.tall { Text("本周").figureColumn(StatsColumns.current) }
         }
     }
 }
 
-/// 两层的表头（用量统计、折合金额共用）：上面一层「账号」和名字那一层右边的说明，下面一层对着小图那一层
+/// 两层的表头（用量统计、折合金额共用）：上面一层「账号」和名字那一层右边的说明，下面一层对着小图那一层。tall（各行的数写在名字下面，自己说了
+/// 是哪一项：StatsRoom）时只有下面一层
 struct StatsHeaderLayers<Lower: View>: View {
     let right: String
+    let tall: Bool
     @ViewBuilder let lower: () -> Lower
     /// 下面一层的高，跟着字号放大
     @ScaledMetric(relativeTo: .caption2) private var row = 16.0
 
     var body: some View {
         VStack(spacing: 2) {
-            HStack {
-                Text("账号")
-                Spacer(minLength: 8)
-                Text(right)
+            if !tall {
+                HStack {
+                    Text("账号")
+                    Spacer(minLength: 8)
+                    Text(right)
+                }
+                .padding(.horizontal, StatsColumns.inset)
             }
-            .padding(.horizontal, StatsColumns.inset)
             HStack(spacing: StatsColumns.spacing) { lower() }
                 .frame(height: max(row, 16))
                 .padding(.leading, StatsColumns.inset + StatsColumns.lead)
@@ -189,21 +229,25 @@ private struct StatsRow: View {
         let a = row.account
         let uw = line.weeks
         let summary = uw.flatMap { Texts.weeksSummary($0.summary) }
+        let current: String? = uw?.weeks.last(where: \.current).map { Texts.percent($0.usedPercent) }
         NavigationLink(value: row.ref) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .center, spacing: 10) {
                     AccountAvatar(account: a, size: StatsColumns.avatar)
-                    AccountName(row: row, machines: scale.machines, group: line.group?.displayName)
-                    Spacer(minLength: 6)
-                    average(uw?.summary)
+                    AccountName(row: row, machines: scale.machines, group: line.group?.displayName, tall: scale.tall)
+                    Spacer(minLength: scale.tall ? 0 : 6)
+                    if !scale.tall { average(uw?.summary) }
                 }
+                if scale.tall { figures(uw?.summary, current: current).padding(.leading, StatsColumns.lead) }
                 HStack(spacing: StatsColumns.spacing) {
                     chart(uw)
                         .frame(maxWidth: .infinity, minHeight: 34)
-                    Text(uw?.weeks.last(where: \.current).map { Texts.percent($0.usedPercent) } ?? "—")
-                        .font(.callout.monospacedDigit())
-                        .foregroundStyle(uw?.weeks.last(where: \.current) == nil ? .secondary : .primary)
-                        .frame(width: StatsColumns.current, alignment: .trailing)
+                    if !scale.tall {
+                        Text(current ?? "—")
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(current == nil ? .secondary : .primary)
+                            .figureColumn(StatsColumns.current)
+                    }
                 }
                 .padding(.leading, StatsColumns.lead)
             }
@@ -216,6 +260,13 @@ private struct StatsRow: View {
         .accessibilityLabel((Texts.nonEmpty(a.name) ?? "账号") + (line.group.map { "，" + $0.displayName } ?? ""))
         .accessibilityValue(summary ?? (uw == nil ? "还没有记录" : "最近 12 周没有记录"))
         .accessibilityHint("打开这个账号的页面")
+    }
+
+    /// 字大了写在名字下面的：本周、平均，几周用完、几周没用到一半
+    private func figures(_ s: UsageWeeksSummary?, current: String?) -> StatsFigures {
+        let average: String? = s.flatMap { Texts.weeksAverage($0) }
+        let notes: [String] = s.map { Texts.weeksNotes($0) } ?? []
+        return StatsFigures(figures: [("本周", current), ("平均", average)], note: notes.joined(separator: " · "))
     }
 
     @ViewBuilder
@@ -252,6 +303,33 @@ private struct StatsRow: View {
     }
 }
 
+/// 字大了、右边放不下时写在名字下面的几个数（StatsRoom）：「本周 63%」「平均 73%」挨着排，放不下的换到下一行（没有的不写），下面一行小字
+struct StatsFigures: View {
+    let figures: [(name: String, value: String?)]
+    var note: String?
+    /// 设备那几行的：小字、灰字
+    var small = false
+
+    var body: some View {
+        let shown = figures.compactMap { f in f.value.map { (name: f.name, value: $0) } }
+        VStack(alignment: .leading, spacing: 2) {
+            if !shown.isEmpty {
+                ChipFlow(spacing: small ? 10 : 14, lines: 2) {
+                    ForEach(shown, id: \.name) { f in
+                        Text("\(Text(f.name + " ").foregroundStyle(.secondary))\(Text(f.value).fontWeight(small ? .regular : .semibold))")
+                    }
+                }
+                .font((small ? Font.caption : Font.callout).monospacedDigit())
+                .foregroundStyle(small ? .secondary : .primary)
+            }
+            if let note, !note.isEmpty {
+                Text(note).font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 /// 一行左边的名字：名字，下面是套餐（和几台电脑时是哪台电脑的；几台电脑上都有的不写）；用量统计页上 Antigravity 的一组写组名，不写套餐
 struct AccountName: View {
     let row: HostedAccount
@@ -259,28 +337,38 @@ struct AccountName: View {
     var warn = false
     /// 用量统计页上 Antigravity 的一组：组名（Gemini 模型）
     var group: String?
+    /// 字大了、右边没有别的（StatsRoom）：长的折行，不截
+    var tall = false
 
     var body: some View {
-        let a = row.account
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 5) {
-                Text(Texts.nonEmpty(a.name) ?? "账号").font(.body.weight(.medium)).lineLimit(1)
+                Text(Texts.nonEmpty(row.account.name) ?? "账号").font(.body.weight(.medium)).lineLimit(tall ? 3 : 1)
                 if warn {
                     Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
                 }
             }
-            HStack(spacing: 6) {
-                if let group {
-                    Text(group).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                } else if !a.plan.isEmpty {
-                    PlanBadge(plan: a.plan, tier: a.tier)
-                } else if a.isAPI {
-                    Tag(text: "第三方 API", color: .blue, systemImage: "key.horizontal")   // 同账号页的标签（折合金额页上的第三方 API 账号）
-                }
-                if machines, !row.shared {
-                    Text(row.peer.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
+            if tall {
+                ChipFlow(spacing: 6, lines: 3) { under }
+            } else {
+                HStack(spacing: 6) { under }
             }
+        }
+    }
+
+    /// 名字下面的：组名、套餐，是哪台电脑的
+    @ViewBuilder
+    private var under: some View {
+        let a = row.account
+        if let group {
+            Text(group).font(.caption).foregroundStyle(.secondary).lineLimit(tall ? 3 : 1)
+        } else if !a.plan.isEmpty {
+            PlanBadge(plan: a.plan, tier: a.tier)
+        } else if a.isAPI {
+            Tag(text: "第三方 API", color: .blue, systemImage: "key.horizontal")   // 同账号页的标签（折合金额页上的第三方 API 账号）
+        }
+        if machines, !row.shared {
+            Text(row.peer.name).font(.caption).foregroundStyle(.secondary).lineLimit(tall ? 3 : 1)
         }
     }
 }

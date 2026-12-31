@@ -45,21 +45,31 @@ struct Staged<Key: Hashable, Content: View>: View {
     }
 }
 
-/// 几个小胶囊挨着排，放不下的换到下一行；一个就比整行宽的（名字很长的 Team）压到一行宽，里面的字自己省略
+/// 几个小胶囊、几小段字挨着排，放不下的换到下一行，一行里矮的对着中间；一个就比整行宽的（名字很长的 Team）压到一行宽，里面的字自己省略
 struct ChipFlow: PlainLayout {
     let spacing: CGFloat
+    /// 上下两行隔多远（不给就和左右一样）
+    var lines: CGFloat?
 
     private func place(_ width: CGFloat, _ subviews: Subviews) -> (at: [CGRect], size: CGSize) {
-        var at: [CGRect] = [], x: CGFloat = 0, y: CGFloat = 0, tall: CGFloat = 0, wide: CGFloat = 0
+        var at: [CGRect] = [], x: CGFloat = 0, y: CGFloat = 0, tall: CGFloat = 0, wide: CGFloat = 0, first = 0
+        func endLine() {
+            for i in first..<at.count { at[i].origin.y = y + (tall - at[i].height) / 2 }
+            first = at.count
+        }
         for s in subviews {
             var size = s.sizeThatFits(.unspecified)
             if size.width > width { size = s.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
             // 正好放得下的，别因为小数的零头换行
-            if x > 0, x + size.width > width + 0.5 { (x, y, tall) = (0, y + tall + spacing, 0) }
+            if x > 0, x + size.width > width + 0.5 {
+                endLine()
+                (x, y, tall) = (0, y + tall + (lines ?? spacing), 0)
+            }
             at.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
             (tall, wide) = (max(tall, size.height), max(wide, x + size.width))
             x += size.width + spacing
         }
+        endLine()
         return (at, CGSize(width: wide, height: y + tall))
     }
 

@@ -682,6 +682,39 @@ extension View {
     }
 }
 
+/// 一行里并排的几样（左边是名字，右边是几个数）放不放得下（Android 的同名一个）：系统的字号调大以后右边的把名字挤成「工…」，这时换一种排法
+/// （content(true)：右边的写到名字下面）。照这一块多宽、字大几倍算（fixed 是不跟字号的那几样，text 是平常的字号下字要多宽），不看写了什么，
+/// 所以一页里的几行一起换。平常的字号下总是并排，也不多量一遍
+struct RoomFor<Content: View>: View {
+    let fixed: CGFloat
+    let text: CGFloat
+    @ViewBuilder let content: (_ tall: Bool) -> Content
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        if size <= .large {
+            content(false)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                content(false).frame(idealWidth: fixed + text * size.scale(.caption1), maxWidth: .infinity, alignment: .leading)
+                content(true).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+}
+
+extension DynamicTypeSize {
+    /// 这一档下，这种字比平常大几倍：算几个字要多宽用它。@ScaledMetric 照的是行高，和字的大小不一样（caption2 调大一档，行高是 1.38 倍、
+    /// 字是 1.18 倍）：给字留多高才用那个。平常的字号（和调小了的）就是 1，不去查字体：一页几十行，每行都要问
+    func scale(_ style: UIFont.TextStyle) -> Double {
+        guard self > .large else { return 1 }
+        func points(_ c: UIContentSizeCategory) -> Double {
+            Double(UIFont.preferredFont(forTextStyle: style, compatibleWith: UITraitCollection(preferredContentSizeCategory: c)).pointSize)
+        }
+        return points(UIContentSizeCategory(self)) / points(.large)
+    }
+}
+
 private struct RowMenu: ViewModifier {
     @Environment(\.isEnabled) private var enabled
 

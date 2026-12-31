@@ -35,7 +35,7 @@ struct QuotaTile: View {
             }
             Meter(fraction: reset ? 0 : (pct ?? 0) / 100, color: color, height: 6, dim: dim)
             if let resetText {
-                Text(resetText).font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
+                Text(resetText).font(.caption).foregroundStyle(.secondary).monospacedDigit().fixedSize(horizontal: false, vertical: true)
             }
             // 过了重置时间，那句话（已占多少、用完了）是旧的：等下次查到再说
             if !reset, let note = Texts.nonEmpty(note) {
@@ -51,19 +51,23 @@ struct QuotaTile: View {
     }
 }
 
-/// 一行两块，单出来的最后一块占满一行；同一行的一样高
+/// 一行两块，单出来的最后一块占满一行；同一行的一样高。字大了一行两块写不下「2 小时 12 分后重置」时（RoomFor）一块占一行
 struct TileRows<Item, Tile: View>: View {
     let items: [Item]
     @ViewBuilder let tile: (Item) -> Tile
 
     var body: some View {
-        VStack(spacing: 10) {
-            ForEach(Array(stride(from: 0, to: items.count, by: 2)), id: \.self) { i in
-                HStack(alignment: .top, spacing: 10) {
-                    tile(items[i])
-                    if i + 1 < items.count { tile(items[i + 1]) }
+        // 两块并排要多宽：中间的空和每块两边的空（10 + 4 × 14），平常的字号下两句「2 小时 12 分后重置」（105）
+        RoomFor(fixed: 66, text: 210) { tall in
+            let each = tall ? 1 : 2
+            VStack(spacing: 10) {
+                ForEach(Array(stride(from: 0, to: items.count, by: each)), id: \.self) { i in
+                    HStack(alignment: .top, spacing: 10) {
+                        tile(items[i])
+                        if !tall, i + 1 < items.count { tile(items[i + 1]) }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -87,24 +91,56 @@ struct UsageSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("用量").font(.headline)
-                Spacer(minLength: 8)
-                if let u = shown, u.by == nil {
-                    freshness(u).lineLimit(1).layoutPriority(-1)   // 放不下时先让它省略，按钮不挤
-                }
-                if let peer, !account.isAPI, model.manageable(peer) {
-                    ManageAction(title: "刷新用量", busyTitle: "刷新中…", systemImage: "arrow.clockwise",
-                                 busy: Self.refreshing(model.managingOp(on: peer), account), blocked: model.manageBlocked(peer),
-                                 hint: account.usageSynced ? Texts.usageFromTeamHint : "请电脑经这个账号的出口查一次最新的用量") {
-                        model.manage(.usage(tool: nil, account: account.id), on: peer)
+            if let u = shown {
+                // 什么时候查的写在标题右边；放不下（系统的字号大、手机窄）、是别的设备查到的（带着那台设备的名字）时另起一行
+                ViewThatFits(in: .horizontal) {
+                    if u.by == nil { title(u) }
+                    VStack(alignment: .leading, spacing: 12) {
+                        title(nil)
+                        // 会折行，挑排法时不算它多宽
+                        freshness(u).fixedSize(horizontal: false, vertical: true).frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
                     }
+                    stacked(u)
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    title(nil)
+                    stacked(nil)
                 }
             }
-            // 别的设备查到的：带着那台设备的名字，标题右边放不下，另起一行
-            if let u = shown, u.by != nil { freshness(u).fixedSize(horizontal: false, vertical: true) }
             content
             rows
+        }
+    }
+
+    /// 标题，右边是什么时候查的（给了才写）、「刷新用量」
+    private func title(_ u: AccountUsage?) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text("用量").font(.headline)
+            Spacer(minLength: 8)
+            if let u { freshness(u).lineLimit(1) }
+            refresh
+        }
+    }
+
+    /// 标题右边连「刷新用量」也放不下时（最大的几档字号）：一样一行
+    private func stacked(_ u: AccountUsage?) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("用量").font(.headline)
+            refresh
+            if let u { freshness(u).fixedSize(horizontal: false, vertical: true) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var refresh: some View {
+        if let peer, !account.isAPI, model.manageable(peer) {
+            ManageAction(title: "刷新用量", busyTitle: "刷新中…", systemImage: "arrow.clockwise",
+                         busy: Self.refreshing(model.managingOp(on: peer), account), blocked: model.manageBlocked(peer),
+                         hint: account.usageSynced ? Texts.usageFromTeamHint : "请电脑经这个账号的出口查一次最新的用量") {
+                model.manage(.usage(tool: nil, account: account.id), on: peer)
+            }
         }
     }
 
@@ -370,18 +406,25 @@ struct WeeklySection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(title.map { "每周用量 · " + $0 } ?? "每周用量").font(.headline)
-                Spacer(minLength: 8)
-                if let since = weeks?.sinceEpoch {
-                    Text(Texts.weeksSince(since, now: now)).font(.caption).foregroundStyle(.secondary)
+            let name = Text(title.map { "每周用量 · " + $0 } ?? "每周用量").font(.headline)
+            let since = weeks?.sinceEpoch.map { Text(Texts.weeksSince($0, now: now)).font(.caption).foregroundStyle(.secondary) }
+            // 字大了一行放不下时，从什么时候开始记的写在标题下面
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    name
+                    Spacer(minLength: 8)
+                    since
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    name
+                    since
                 }
             }
             if let uw = weeks, !uw.weeks.isEmpty {
                 let hit = uw.weeks.first { $0.endEpoch == picked }
                 VStack(alignment: .leading, spacing: 10) {
                     WeeklyChart(weeks: uw.weeks, now: now, picked: $picked)
-                        .frame(height: 128)
+                        .chartHeight(128)
                     Text(hit.map { Texts.weekDetail($0, now: now) } ?? Texts.weeksSummary(uw.summary) ?? "这一周过完就有第一周的统计。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -425,6 +468,8 @@ struct WeeklyChart: View {
     var picked: Binding<Double?>?
     /// 账号页：右边留出和下面折合金额的纵轴一样宽的一栏（AccountDetailView 设的）
     @Environment(\.weeklyGutter) private var gutter
+    /// 100 照字号放大成多少：图上的小字比平常大几倍，给它留的高跟着放大（和 CostBarChart 一样）
+    @ScaledMetric(relativeTo: .caption2) private var hundred = 100.0
 
     static let week: Double = 7 * 86400
 
@@ -444,8 +489,9 @@ struct WeeklyChart: View {
         if compact {
             MiniBars(weeks: weeks, domain: domain, top: top, barWidth: 5).equatable()
         } else {
+            let big = max(hundred / 100, 1)
             HStack(alignment: .top, spacing: 8) {
-                SlotChart(items: weeks, domain: domain, barWidth: 10, topInset: 6, dateRow: 18, picked: picked,
+                SlotChart(items: weeks, domain: domain, barWidth: 10, topInset: ChartRoom.top * big, dateRow: ChartRoom.dates * big, picked: picked,
                           label: { w, p in CostChart.weekLabel(Texts.weekLabel(w), p) },
                           accessibility: { w in (Texts.weekLabel(w), Texts.weekDetail(w, now: now)) }) { w in
                     WeekBar(percent: w.usedPercent, top: top, color: w.partial ? Meter.dimColor : Palette.usage(percent: w.usedPercent))

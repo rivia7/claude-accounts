@@ -87,20 +87,27 @@ fun QuotaTile(title: String, window: UsageWindow?, now: Double, modifier: Modifi
             }
         }
         Meter(if (reset) 0.0 else (pct ?: 0.0) / 100, color, height = 6.dp, dim = dim)
-        resetText?.let { Text(it, style = Type.caption.copy(fontFeatureSettings = Type.digits), color = p.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        resetText?.let { Text(it, style = Type.caption.copy(fontFeatureSettings = Type.digits), color = p.secondary) }
         // 过了重置时间，那句话（已占多少、用完了）是旧的：等下次查到再说
         if (!reset) Texts.nonEmpty(note)?.let { Text(it, style = Type.caption, color = p.secondary) }
     }
 }
 
-/** 一行两块，单出来的最后一块占满一行；同一行的一样高（tile 拿到的 Modifier 要用上：占一半、和旁边的一样高） */
+/**
+ * 一行两块，单出来的最后一块占满一行；同一行的一样高（tile 拿到的 Modifier 要用上：占一半、和旁边的一样高）。字大了一行两块写不下
+ * 「2 小时 12 分后重置」时（RoomFor）一块占一行
+ */
 @Composable
 fun <T> TileRows(items: List<T>, tile: @Composable (T, Modifier) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        for (i in items.indices step 2) {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                tile(items[i], Modifier.weight(1f).fillMaxHeight())
-                if (i + 1 < items.size) tile(items[i + 1], Modifier.weight(1f).fillMaxHeight())
+    // 两块并排要多宽：中间的空和每块两边的空（10 + 4 × 14），平常的字号下两句「2 小时 12 分后重置」（105）
+    RoomFor(66.dp, 210.dp) { tall ->
+        val each = if (tall) 1 else 2
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            for (i in items.indices step each) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    tile(items[i], Modifier.weight(1f).fillMaxHeight())
+                    if (!tall && i + 1 < items.size) tile(items[i + 1], Modifier.weight(1f).fillMaxHeight())
+                }
             }
         }
     }
@@ -126,16 +133,12 @@ fun UsageSection(model: AppModel, state: AppState, account: AccountStatus, now: 
     val managed = !account.isAPI && state.manageable(peer)
     val blocked = state.manageBlocked(peer)
     val running = state.managingOp(peer)
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    // 标题，右边是什么时候查的（给了才写）、「刷新用量」
+    val title: @Composable (AccountUsage?) -> Unit = { fresh ->
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("用量", style = Type.headline, color = p.primary, modifier = Modifier.semantics { heading() })
-            // 放不下时先让多久以前查的那一句省略，按钮不挤
             Spacer(Modifier.width(8.dp))
-            if (shown != null && shown.by == null) {
-                UsageFreshness(shown, now, Modifier.weight(1f), Alignment.End, maxLines = 1)
-            } else {
-                Spacer(Modifier.weight(1f))
-            }
+            if (fresh != null) UsageFreshness(fresh, now, Modifier.weight(1f), Alignment.End, maxLines = 1) else Spacer(Modifier.weight(1f))
             if (managed) {
                 Spacer(Modifier.width(8.dp))
                 ManageAction(
@@ -146,8 +149,21 @@ fun UsageSection(model: AppModel, state: AppState, account: AccountStatus, now: 
                 ) { model.manage(ManageOp.Usage(null, account.id), peer) }
             }
         }
-        // 别的设备查到的：带着那台设备的名字，标题右边放不下，另起一行
-        if (shown != null && shown.by != null) UsageFreshness(shown, now)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (shown != null && shown.by == null) {
+            // 标题右边放不下什么时候查的（系统的字号大、手机窄）时另起一行
+            FirstThatFits(Modifier.fillMaxWidth(), { title(shown) }, {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    title(null)
+                    UsageFreshness(shown, now)
+                }
+            })
+        } else {
+            title(null)
+            // 别的设备查到的：带着那台设备的名字，标题右边放不下，另起一行
+            if (shown != null) UsageFreshness(shown, now)
+        }
         if (u != null && u.hasQuota) {
             QuotaGroupsView(u, now, dim = u.isOld)
         } else if (shown != null) {
@@ -389,14 +405,32 @@ fun WeeklySection(weeks: UsageWeeks?, now: Double, title: String? = null, leftOu
     val p = palette
     var picked by remember { mutableStateOf<Double?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title?.let { "每周用量 · $it" } ?: "每周用量", style = Type.headline, color = p.primary, modifier = Modifier.weight(1f).semantics { heading() })
-            weeks?.sinceEpoch?.let { Text(Texts.weeksSince(it, now), style = Type.caption, color = p.secondary, modifier = Modifier.padding(start = 8.dp)) }
+        val name: @Composable (Modifier) -> Unit = {
+            Text(title?.let { "每周用量 · $it" } ?: "每周用量", style = Type.headline, color = p.primary, modifier = it.semantics { heading() })
         }
+        val since: @Composable (Modifier) -> Unit = { room ->
+            weeks?.sinceEpoch?.let { Text(Texts.weeksSince(it, now), style = Type.caption, color = p.secondary, modifier = room) }
+        }
+        // 字大了一行放不下时，从什么时候开始记的写在标题下面
+        FirstThatFits(
+            Modifier.fillMaxWidth(),
+            {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    name(Modifier.weight(1f))
+                    since(Modifier.padding(start = 8.dp))
+                }
+            },
+            {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    name(Modifier)
+                    since(Modifier)
+                }
+            },
+        )
         if (weeks != null && weeks.weeks.isNotEmpty()) {
             val hit = weeks.weeks.firstOrNull { it.endEpoch == picked }
             Column(Modifier.fillMaxWidth().tile(p.tile).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                WeeklyChart(weeks.weeks, now, Modifier.fillMaxWidth().height(128.dp), picked = picked, onPick = { picked = it })
+                WeeklyChart(weeks.weeks, now, Modifier.fillMaxWidth().height(chartHeight(128.dp)), picked = picked, onPick = { picked = it })
                 Text(
                     hit?.let { Texts.weekDetail(it, now) } ?: Texts.weeksSummary(weeks.summary) ?: "这一周过完就有第一周的统计。",
                     style = Type.caption, color = p.secondary,
@@ -445,10 +479,11 @@ fun WeeklyChart(
     val p = palette
     val t = top ?: WeeklyChart.scaleTop(listOf(weeks))
     val gutter = LocalWeeklyGutter.current
+    val big = chartTextScale()
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         SlotChart(
             weeks, { it.startEpoch to it.endEpoch }, domain ?: WeeklyChart.domain(listOf(weeks), now), if (compact) 5.dp else 10.dp,
-            Modifier.weight(1f).fillMaxHeight(), topInset = if (compact) 0.dp else 6.dp, dateRow = if (compact) 0.dp else 18.dp,
+            Modifier.weight(1f).fillMaxHeight(), topInset = if (compact) 0.dp else ChartRoom.top * big, dateRow = if (compact) 0.dp else ChartRoom.dates * big,
             picked = picked, onPick = onPick,
             label = { w, place -> CostChart.weekLabel(Texts.weekLabel(w), place) },
             accessibility = { w -> Texts.weekLabel(w) to Texts.weekDetail(w, now) },

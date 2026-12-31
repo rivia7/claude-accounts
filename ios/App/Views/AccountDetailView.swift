@@ -134,6 +134,7 @@ private struct AccountHeader: View {
     let now: Double
     @State private var renaming = false
     @State private var draft = ""
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         let a = account
@@ -143,16 +144,10 @@ private struct AccountHeader: View {
                 HStack(spacing: 14) {
                     AccountAvatar(account: a, size: 58)
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(Texts.nonEmpty(a.name) ?? "账号").font(.title2.weight(.semibold)).lineLimit(1)
-                        HStack(spacing: 6) { tags(a, m) }
-                        // 哪台电脑；Team 给的账号后面是哪个 Team（总览按 Team 筛照它）
-                        HStack(spacing: 10) {
-                            Label(peer.name, systemImage: "desktopcomputer")
-                            if let team = a.team { TeamTag(name: team, tier: model.teamTier(team, on: peer)) }
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        // 字大了长的别名折行；下面两排放不下一行的（字大、名字长）换到下一行，不挤成「…」
+                        Text(Texts.nonEmpty(a.name) ?? "账号").font(.title2.weight(.semibold)).lineLimit(size > .large ? 3 : 1)
+                        ChipFlow(spacing: 6) { tags(a, m) }
+                        if !size.isAccessibilitySize { place }
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -181,6 +176,8 @@ private struct AccountHeader: View {
                     }
                 }
             }
+            // 「辅助功能」里的那几档：头像和笔的中间太窄，写在它们下面
+            if size.isAccessibilitySize { place }
             if m.busy {
                 // 绿只表示在用（和 Mac App 的「在用」标签一样）
                 Label(Texts.working(a, now: now), systemImage: "bolt.circle.fill")
@@ -197,6 +194,16 @@ private struct AccountHeader: View {
         } message: {
             Text("请「\(peer.name)」修改这个账号的别名：登录、资料和端口都不变。留空则去掉别名。")
         }
+    }
+
+    /// 哪台电脑；Team 给的账号后面是哪个 Team（总览按 Team 筛照它）
+    private var place: some View {
+        ChipFlow(spacing: 10, lines: 6) {
+            Label(peer.name, systemImage: "desktopcomputer").lineLimit(3)
+            if let team = account.team { TeamTag(name: team, tier: model.teamTier(team, on: peer)) }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
 
     private var pencil: some View {

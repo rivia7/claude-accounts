@@ -32,7 +32,8 @@ struct CostSection: View {
         let scope = model.costScopeShown(for: c)
         let options = c.map(Self.options) ?? []
         VStack(alignment: .leading, spacing: 12) {
-            // 一行放不下时「刷新」只画图标；还放不下（设备的名字长、手机窄）时选设备、按周按日换到第二行，不把它们挤成省略号
+            // 一行放不下时「刷新」只画图标；还放不下（设备的名字长、手机窄）时选设备、按周按日换到第二行，再放不下（系统的字号大）时一样一行：
+            // 不把它们挤成省略号
             ViewThatFits(in: .horizontal) {
                 header(c, scope: scope, options: options, compact: false)
                 header(c, scope: scope, options: options, compact: true)
@@ -43,6 +44,20 @@ struct CostSection: View {
                         refresh(compact: false)
                     }
                     HStack(alignment: .center, spacing: 10) { pickers(c, scope: scope, options: options) }
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .center, spacing: 10) {
+                            title
+                            Spacer(minLength: 8)
+                            refresh(compact: false)
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            title
+                            refresh(compact: false)
+                        }
+                    }
+                    pickers(c, scope: scope, options: options)
                 }
             }
             if let c {
@@ -112,7 +127,7 @@ struct CostSection: View {
             if bars.contains(where: { $0.cents > 0 }) {
                 CostBarChart(bars: bars, days: days, domain: CostChart.domain([full.periods(days: days)], days: days, now: now),
                              top: CostChart.niceTop(CostChart.maxUSD([bars])), requests: all, now: now, picked: $picked)
-                    .frame(height: 150)
+                    .chartHeight(150)
                 Text(hit.map { Texts.costBarDetail($0, days: days, all: all, now: now) } ?? Texts.costCaption(c, days: days))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)

@@ -1020,11 +1020,22 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		emu shell settings put system font_scale 2.0
 		sleep 4
 		shot "$d-bigtext"
-		# 还是 2 倍时再看几页：按钮、套餐徽章、表头、终端上面那一排和按键条的字，下沿都没有被切掉（docs/dev/android.md「App」）
-		for s in account stats browsers; do
+		# 还是 2 倍时再看几页：按钮、套餐徽章、表头、终端上面那一排和按键条的字，下沿都没有被切掉；用量统计、折合金额的名字、金额没有被挤成
+		# 省略号，图下面的日期不碰到一起（docs/dev/android.md「App」）
+		for s in account account-cost stats cost browsers; do
 			page "$d" "$s" --es tips off
 			shot "$d-bigtext-$s"
 		done
+		# 账号页往下一屏：额度一块占一行
+		page "$d" account --es tips off
+		emu shell input swipe 540 1700 540 700 600
+		sleep 2
+		shot "$d-bigtext-account-usage"
+		# 折合金额的最底下：各行的数写在名字下面
+		page "$d" cost --es tips off
+		for _ in 1 2 3 4 5 6; do emu shell input swipe 540 1900 540 300 100; done
+		sleep 2
+		shot "$d-bigtext-cost-end"
 		app --ez demo true --es screen terminal-review
 		said 'terminal ready' 30 >/dev/null || die "${d}：2 倍字号的终端没摆好"
 		shot "$d-bigtext-terminal"

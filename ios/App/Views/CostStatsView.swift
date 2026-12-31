@@ -35,24 +35,7 @@ struct CostStatsView: View {
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                        if !rows.isEmpty {
-                            HStack(spacing: 12) {
-                                // 让这台手机远程管理的电脑：请它们立即统计（Mac App 的「刷新」：并与各账号的其他设备同步）
-                                let managed = model.peers.filter { model.manageable($0) && model.status($0)?.cost != nil }
-                                if !managed.isEmpty {
-                                    let ready = managed.filter { model.manageBlocked($0) == nil }
-                                    ManageAction(title: "刷新", busyTitle: "刷新中…", systemImage: "arrow.clockwise",
-                                                 busy: managed.contains { model.managingOp(on: $0) == .cost },
-                                                 blocked: ready.isEmpty ? managed.compactMap { model.manageBlocked($0) }.first : nil,
-                                                 hint: "请电脑立即统计，并与各账号的其他设备同步") {
-                                        for p in ready { model.manage(.cost, on: p) }
-                                    }
-                                }
-                                Spacer(minLength: 0)
-                                if devices.count >= 2 { CostScopePicker(options: devices.map(\.option), shown: scope) }
-                                CostGranularityPicker()
-                            }
-                        }
+                        if !rows.isEmpty { controls(devices: devices, scope: scope) }
                     }
                     TipCard(id: .costStats, message: "按 Anthropic、OpenAI、Google 官方 API 的价格，把每个账号用掉的 token 折算成美元，方便比较哪个账号用得多；"
                         + "订阅并不按此收费。右边可以选择设备（所有设备或其中一台），以及按周或按天查看。每个账号一行，一根竖条代表一周（或一天），"
@@ -98,12 +81,16 @@ struct CostStatsView: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             if !listed.isEmpty || !orphans.isEmpty || !removed.isEmpty {
-                                CostHeader(scale: scale, now: now)
-                                ForEach(Pages.costGroups(listed, removed: removed)) { g in
-                                    CostGroup(group: g, removed: removed.filter { $0.tool == g.tool }, scale: scale, now: now)
-                                }
-                                if !orphans.isEmpty {
-                                    CostOrphanGroup(orphans: orphans, scale: scale, now: now)
+                                StatsRoom { tall in
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        CostHeader(scale: scale.tall(tall), now: now)
+                                        ForEach(Pages.costGroups(listed, removed: removed)) { g in
+                                            CostGroup(group: g, removed: removed.filter { $0.tool == g.tool }, scale: scale.tall(tall), now: now)
+                                        }
+                                        if !orphans.isEmpty {
+                                            CostOrphanGroup(orphans: orphans, scale: scale.tall(tall), now: now)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -119,6 +106,50 @@ struct CostStatsView: View {
         .navigationTitle("折合金额")
         .refreshable { await model.fetch() }
         .toolbar { PageToolbar(mark: { CostMark(size: 22) }) }
+    }
+
+    /// 「刷新」、看哪台设备、按周按日：一行放不下（系统的字号大、设备的名字长、手机窄）时「刷新」自己占一行，还放不下时一样一行，不把它们挤成省略号
+    private func controls(devices: [CostDeviceEntry], scope: CostScope) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                refresh
+                Spacer(minLength: 0)
+                picker(devices, scope: scope)
+                CostGranularityPicker()
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                refresh
+                HStack(spacing: 12) {
+                    picker(devices, scope: scope)
+                    CostGranularityPicker()
+                }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                refresh
+                picker(devices, scope: scope)
+                CostGranularityPicker()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func picker(_ devices: [CostDeviceEntry], scope: CostScope) -> some View {
+        if devices.count >= 2 { CostScopePicker(options: devices.map(\.option), shown: scope) }
+    }
+
+    /// 让这台手机远程管理的电脑：请它们立即统计（Mac App 的「刷新」：并与各账号的其他设备同步）
+    @ViewBuilder
+    private var refresh: some View {
+        let managed = model.peers.filter { model.manageable($0) && model.status($0)?.cost != nil }
+        if !managed.isEmpty {
+            let ready = managed.filter { model.manageBlocked($0) == nil }
+            ManageAction(title: "刷新", busyTitle: "刷新中…", systemImage: "arrow.clockwise",
+                         busy: managed.contains { model.managingOp(on: $0) == .cost },
+                         blocked: ready.isEmpty ? managed.compactMap { model.manageBlocked($0) }.first : nil,
+                         hint: "请电脑立即统计，并与各账号的其他设备同步") {
+                for p in ready { model.manage(.cost, on: p) }
+            }
+        }
     }
 
     /// 合计下面的几句（Mac App 的 costUnattributed、「不在列表里的账号」那一行的提示、账号太多没放的）：有「不在列表里的账号」的说那是什么、
@@ -155,13 +186,21 @@ struct CostStatsView: View {
     }
 }
 
-/// 所有行共用的：看谁的、按周还是按天，小图的坐标（同一段时间，上下对得齐；同一个纵轴，各行的高低才能比）
+/// 所有行共用的：看谁的、按周还是按天，小图的坐标（同一段时间，上下对得齐；同一个纵轴，各行的高低才能比）；字大了右边放不下、数写在名字下面
+/// （StatsRoom）
 struct CostScale {
     let days: Bool
     var scope: CostScope = .all
     let domain: ClosedRange<Double>
     let top: Double
     var machines = false
+    var tall = false
+
+    func tall(_ on: Bool) -> CostScale {
+        var s = self
+        s.tall = on
+        return s
+    }
 
     /// 账号那几行、「不在列表里的账号」「无法识别账号」那几行一起定（Mac App 的 CostStatsScale.make）：横轴照各项的起止（看一台设备时也
     /// 一样），纵轴照画出来的（看一台设备时是那一台的）；各台设备那几行的柱子不比整个账号的高，不用看
@@ -177,7 +216,7 @@ struct CostScale {
 
 /// 顶上的合计（Mac App 的 CostTotalTile）：三个数（按周：本周、平均每周、近 12 周合计；按日：今天、平均每天、近 30 天合计）和缓存命中率
 /// （几个账号的照 token 先加起来再算：CostChart.combinedHit；算不出来时不写），有两种以上工具时下面按工具分开列；手机窄、四栏放不下时缓存
-/// 命中率写在下面一行。按日时再下面是最近 30 天每天的柱子（各账号加起来；各账号的周期不一样，所以按周时没有加起来的柱子），点一天，下面那一行
+/// 命中率写在下面一行；系统的字号调大以后再放不下时字小一点、挤紧一点，还放不下时不排成表，一项一行（FigureList）。按日时再下面是最近 30 天每天的柱子（各账号加起来；各账号的周期不一样，所以按周时没有加起来的柱子），点一天，下面那一行
 /// 换成那一天的；最下面是按模型的（各账号加起来：CostChart.combinedModels）。看一台设备时都是那一台的。「不在列表里的账号」也算进合计、
 /// 算进它那个工具（Mac App 的 cost_total 一样，3.9.8 起）；「无法识别账号」不算进合计（cca 3.9.13 起的 cost_total 一样）
 private struct CostTotalTile: View {
@@ -191,6 +230,7 @@ private struct CostTotalTile: View {
     /// Codex 的自动审查用的模型（电脑给的 cost_review）：按模型那一块里估算的说法和新模型分开
     var review: String? = nil
     @State private var picked: Double?
+    @Environment(\.dynamicTypeSize) private var size
 
     private var titles: [String] { days ? ["今天", "平均每天", "近 30 天合计"] : ["本周", "平均每周", "近 12 周合计"] }
     private var hitTitle: String { days ? "近 30 天缓存命中" : "近 12 周缓存命中" }
@@ -219,16 +259,19 @@ private struct CostTotalTile: View {
         VStack(alignment: .leading, spacing: 14) {
             ViewThatFits(in: .horizontal) {
                 grid(costs, tools: tools, hit: hit, hitColumn: true)
-                VStack(alignment: .leading, spacing: 10) {
-                    grid(costs, tools: tools, hit: hit, hitColumn: false)
-                    if let hit { hitLine(hit, tools: tools) }
+                table(costs, tools: tools, hit: hit)
+                // 平常的字号下到这里为止：窄的手机上放不下时数字自己缩小一点
+                if size > .large {
+                    table(costs, tools: tools, hit: hit, tight: true)
+                    FigureList(items: items(costs, tools: tools, hit: hit), stacked: false)
+                    FigureList(items: items(costs, tools: tools, hit: hit), stacked: true)
                 }
             }
             if bars.contains(where: { $0.cents > 0 }) {
                 VStack(alignment: .leading, spacing: 8) {
                     CostBarChart(bars: bars, days: true, domain: CostChart.domain([bars], days: true, now: now),
                                  top: CostChart.niceTop(CostChart.maxUSD([bars])), now: now, picked: $picked)
-                        .frame(height: 104)
+                        .chartHeight(104)
                     Text(pickedBar.map { Texts.costBarDetail($0, days: true, now: now) } ?? "点一根柱子查看那一天的金额。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -249,11 +292,30 @@ private struct CostTotalTile: View {
         .onChange(of: scope) { picked = nil }
     }
 
-    /// 三个数（hitColumn 时和缓存命中率一共四栏）：上面一行是说明，下面是金额；分开列时左边多一栏写合计和各个工具。读屏：每个数自己说是哪一项
-    private func grid(_ costs: [AccountCost], tools: [(String, [AccountCost])], hit: String?, hitColumn: Bool) -> some View {
+    /// 三栏，缓存命中率在下面一行（会折行，挑排法时不算它多宽：不然一整句不折行要那么宽，总是「放不下」）；tight：挤紧一点
+    private func table(_ costs: [AccountCost], tools: [(String, [AccountCost])], hit: String?, tight: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            grid(costs, tools: tools, hit: hit, hitColumn: false, tight: tight)
+            if let hit { hitLine(hit, tools: tools).frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading) }
+        }
+    }
+
+    /// 不排成表时一项一项的（FigureList）
+    private func items(_ costs: [AccountCost], tools: [(String, [AccountCost])], hit: String?) -> [FigureList.Item] {
+        func text(_ v: Int?) -> String { v.map { Texts.money(cents: $0) } ?? "—" }
+        let all = figures(costs)
+        let each = tools.map { (name: Texts.toolName($0.0), figures: figures($0.1), hit: Texts.costCacheHit(CostChart.combinedHit($0.1, days: days))) }
+        let sums = titles.indices.map { i in FigureList.Item(title: titles[i], total: text(all[i]), tools: each.map { ($0.name, text($0.figures[i])) }) }
+        guard let hit else { return sums }
+        return sums + [FigureList.Item(title: hitTitle, total: hit, tools: each.compactMap { t in t.hit.map { (t.name, $0) } })]
+    }
+
+    /// 三个数（hitColumn 时和缓存命中率一共四栏）：上面一行是说明，下面是金额；分开列时左边多一栏写合计和各个工具；tight：合计那一行的字小一点。
+    /// 读屏：每个数自己说是哪一项
+    private func grid(_ costs: [AccountCost], tools: [(String, [AccountCost])], hit: String?, hitColumn: Bool, tight: Bool = false) -> some View {
         let hits = hitColumn && hit != nil
         let split = !tools.isEmpty
-        return Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 6) {
+        return Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: tight ? 8 : 14, verticalSpacing: 6) {
             GridRow {
                 if split { Color.clear.gridCellUnsizedAxes([.horizontal, .vertical]) }
                 ForEach(titles, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true) }
@@ -263,9 +325,9 @@ private struct CostTotalTile: View {
                 if split { Text("合计").font(.callout).foregroundStyle(.secondary).accessibilityHidden(true) }
                 let vs = figures(costs)
                 ForEach(titles.indices, id: \.self) { i in
-                    value(vs[i].map { Texts.money(cents: $0) } ?? "—", label: (split ? "合计 " : "") + titles[i], big: true)
+                    FigureValue(text: vs[i].map { Texts.money(cents: $0) } ?? "—", label: (split ? "合计 " : "") + titles[i], big: true, tight: tight)
                 }
-                if hits { value(hit ?? "—", label: (split ? "合计 " : "") + hitTitle, big: true) }
+                if hits { FigureValue(text: hit ?? "—", label: (split ? "合计 " : "") + hitTitle, big: true) }
             }
             ForEach(tools, id: \.0) { t, cs in
                 GridRow {
@@ -273,24 +335,14 @@ private struct CostTotalTile: View {
                         .accessibilityHidden(true)
                     let vs = figures(cs)
                     ForEach(titles.indices, id: \.self) { i in
-                        value(vs[i].map { Texts.money(cents: $0) } ?? "—", label: Texts.toolName(t) + " " + titles[i], big: false)
+                        FigureValue(text: vs[i].map { Texts.money(cents: $0) } ?? "—", label: Texts.toolName(t) + " " + titles[i], big: false)
                     }
                     if hits {
-                        value(Texts.costCacheHit(CostChart.combinedHit(cs, days: days)) ?? "—", label: Texts.toolName(t) + " " + hitTitle, big: false)
+                        FigureValue(text: Texts.costCacheHit(CostChart.combinedHit(cs, days: days)) ?? "—", label: Texts.toolName(t) + " " + hitTitle, big: false)
                     }
                 }
             }
         }
-    }
-
-    private func value(_ v: String, label: String, big: Bool) -> some View {
-        Text(v)
-            .font(big ? .title3.weight(.semibold).monospacedDigit() : .callout.monospacedDigit())
-            .foregroundStyle(big ? .primary : .secondary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
-            .accessibilityLabel(label)
-            .accessibilityValue(v)
     }
 
     /// 四栏放不下时缓存命中率写在下面一行：「近 12 周缓存命中 97.3%」，分开列时后面跟着各个工具的（算不出来的不写）
@@ -307,6 +359,65 @@ private struct CostTotalTile: View {
     }
 }
 
+/// 合计里的一个数；big 是合计那一行的，tight 时字小一点
+private struct FigureValue: View {
+    let text: String
+    /// 读屏念的：是哪一项
+    let label: String
+    let big: Bool
+    var tight = false
+
+    var body: some View {
+        Text(text)
+            .font((!big ? Font.callout : tight ? .callout.weight(.semibold) : .title3.weight(.semibold)).monospacedDigit())
+            .foregroundStyle(big ? .primary : .secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .accessibilityLabel(label)
+            .accessibilityValue(text)
+    }
+}
+
+/// 合计排不成表时（系统的字号大）：一项一块，左边是哪一项、右边是金额，分开列时下面一个工具一行；这样也放不下（stacked）时金额接在说明
+/// 后面，放不下的换到下一行。读屏和表里一样，每个数自己说是哪一项
+private struct FigureList: View {
+    /// 一项（本周、平均每周、合计、缓存命中率）：总数，和各个工具的（分开列时才有；算不出来的缓存命中率不列）
+    struct Item {
+        let title: String
+        let total: String
+        let tools: [(name: String, value: String)]
+    }
+
+    let items: [Item]
+    let stacked: Bool
+
+    var body: some View {
+        let split = items.contains { !$0.tools.isEmpty }
+        VStack(alignment: .leading, spacing: split ? 12 : 6) {
+            ForEach(items, id: \.title) { item in
+                VStack(alignment: .leading, spacing: 3) {
+                    line(item.title, item.total, label: (split ? "合计 " : "") + item.title, big: true)
+                    ForEach(item.tools, id: \.name) { t in line(t.name, t.value, label: t.name + " " + item.title, big: false) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func line(_ name: String, _ v: String, label: String, big: Bool) -> some View {
+        let title = Text(name).font(.callout).foregroundStyle(big ? .primary : .secondary).accessibilityHidden(true)
+        let value = FigureValue(text: v, label: label, big: big)
+        if stacked {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) { title; value }
+                VStack(alignment: .leading, spacing: 0) { title; value }
+            }
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 12) { title; Spacer(minLength: 0); value }
+        }
+    }
+}
+
 /// 表头（Mac App 的 CostStatsHeader：账号、时间刻度、平均、本周、合计）：两层，上面「账号」「平均每周 · 合计」对着名字和右上那两个数，
 /// 下面是小图的时间刻度（按日时每隔几天一个日期）和「本周」（「今天」）
 private struct CostHeader: View {
@@ -314,15 +425,15 @@ private struct CostHeader: View {
     let now: Double
 
     var body: some View {
-        StatsHeaderLayers(right: scale.days ? "平均每天 · 合计" : "平均每周 · 合计") {
+        StatsHeaderLayers(right: scale.days ? "平均每天 · 合计" : "平均每周 · 合计", tall: scale.tall) {
             // 按天看时最右边一根就是今天，右边那一栏写着「今天」：刻度上不再写一遍
-            StatsTimeScale(domain: scale.domain, now: now, days: scale.days, today: !scale.days).frame(maxWidth: .infinity)
-            Text(scale.days ? "今天" : "本周").frame(width: CostColumns.current, alignment: .trailing)
+            StatsTimeScale(domain: scale.domain, now: now, days: scale.days, today: !scale.days || scale.tall).frame(maxWidth: .infinity)
+            if !scale.tall { Text(scale.days ? "今天" : "本周").figureColumn(CostColumns.current) }
         }
     }
 }
 
-/// 金额那一栏比百分比宽
+/// 金额那一栏比百分比宽（字大了跟着宽：figureColumn）
 enum CostColumns {
     static let current: CGFloat = 70
 }
@@ -375,9 +486,9 @@ private struct CostRow: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .center, spacing: 10) {
                     AccountAvatar(account: a, size: StatsColumns.avatar)
-                    AccountName(row: row, machines: scale.machines, warn: notes.contains(where: \.warning))
-                    Spacer(minLength: 6)
-                    CostRowFigures(cost: c, days: scale.days)
+                    AccountName(row: row, machines: scale.machines, warn: notes.contains(where: \.warning), tall: scale.tall)
+                    Spacer(minLength: scale.tall ? 0 : 6)
+                    CostRowFigures(cost: c, scale: scale)
                 }
                 CostRowChart(cost: c, scale: scale, now: now, missing: row.host.costLeftOut ? "电脑上的账号较多，没有上传" : "还没有记录")
                     .padding(.leading, StatsColumns.lead)
@@ -432,22 +543,28 @@ private struct CostDeviceItem: View {
         if let detail = device.detail {
             CostDeviceRow(device: device, cost: detail, scale: scale, now: now)
         } else {
-            CostDeviceLine(device: device, days: scale.days, now: now)
+            CostDeviceLine(device: device, scale: scale, now: now)
         }
     }
 }
 
-/// 一行右上：平均（加粗），下面一行小字是合计
+/// 一行右上：平均（加粗），下面一行小字是合计；字大了放不下时不在这里，写在小图上面（CostRowChart）
 private struct CostRowFigures: View {
     let cost: AccountCost?
-    let days: Bool
+    let scale: CostScale
+
+    /// 「12 周合计 $9,642」「30 天合计 $3,120」
+    static func total(_ c: AccountCost, days: Bool) -> String { (days ? "30 天合计 " : "12 周合计 ") + Texts.money(cents: c.total(days: days)) }
 
     var body: some View {
-        if let c = cost {
+        let days = scale.days
+        if scale.tall {
+            EmptyView()
+        } else if let c = cost {
             VStack(alignment: .trailing, spacing: 2) {
                 Text("\(Text("平均 ").foregroundStyle(.secondary))\(Text(c.average(days: days).map { Texts.money(cents: $0) } ?? "—").monospacedDigit().fontWeight(.semibold))")
                     .font(.callout)
-                Text((days ? "30 天合计 " : "12 周合计 ") + Texts.money(cents: c.total(days: days)))
+                Text(Self.total(c, days: days))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -459,7 +576,7 @@ private struct CostRowFigures: View {
 }
 
 /// 一行里的小图和右边的本周（今天）：最近 12 周每周一根或者最近 30 天每天一根（所有行同一个时间范围、同一个纵轴）；没有记录、都是 0 时
-/// 写一句。设备那几行矮一点、灰字
+/// 写一句。设备那几行矮一点、灰字。字大了放不下时（StatsRoom）本周、平均、合计写在小图上面，小图占满一行
 private struct CostRowChart: View {
     let cost: AccountCost?
     let scale: CostScale
@@ -469,28 +586,47 @@ private struct CostRowChart: View {
     var device = false
 
     var body: some View {
-        let tall: CGFloat = device ? 24 : 34
-        HStack(spacing: StatsColumns.spacing) {
-            Group {
-                if let c = cost {
-                    let bars = c.periods(days: scale.days)
-                    if bars.contains(where: { $0.cents > 0 }) {
-                        CostBarChart(bars: bars, days: scale.days, domain: scale.domain, top: scale.top, compact: true, now: now).frame(height: tall)
-                    } else {
-                        note(scale.days ? "最近 30 天没有用量" : "最近 12 周没有用量")
-                    }
-                } else {
-                    note(missing)
-                }
+        if scale.tall {
+            VStack(alignment: .leading, spacing: device ? 3 : 8) {
+                if let c = cost { figures(c) }
+                chart
             }
-            .frame(maxWidth: .infinity, minHeight: tall)
-            Text(cost.map { Texts.money(cents: $0.current(days: scale.days)) } ?? "—")
-                .font((device ? Font.caption : Font.callout).monospacedDigit())
-                .foregroundStyle(cost == nil || device ? .secondary : .primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(width: CostColumns.current, alignment: .trailing)
+        } else {
+            HStack(spacing: StatsColumns.spacing) {
+                chart
+                Text(cost.map { Texts.money(cents: $0.current(days: scale.days)) } ?? "—")
+                    .font((device ? Font.caption : Font.callout).monospacedDigit())
+                    .foregroundStyle(cost == nil || device ? .secondary : .primary)
+                    .minimumScaleFactor(0.8)
+                    .figureColumn(CostColumns.current)
+            }
         }
+    }
+
+    private var chart: some View {
+        let high: CGFloat = device ? 24 : 34
+        return Group {
+            if let c = cost {
+                let bars = c.periods(days: scale.days)
+                if bars.contains(where: { $0.cents > 0 }) {
+                    CostBarChart(bars: bars, days: scale.days, domain: scale.domain, top: scale.top, compact: true, now: now).frame(height: high)
+                } else {
+                    note(scale.days ? "最近 30 天没有用量" : "最近 12 周没有用量")
+                }
+            } else {
+                note(missing)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: high)
+    }
+
+    /// 字大了写在小图上面的几个数
+    private func figures(_ c: AccountCost) -> StatsFigures {
+        let days = scale.days
+        let shown: [(name: String, value: String?)] = [(days ? "今天" : "本周", Texts.money(cents: c.current(days: days))),
+                                                       ("平均", c.average(days: days).map { Texts.money(cents: $0) })]
+        return device ? StatsFigures(figures: shown + [("合计", Texts.money(cents: c.total(days: days)))], small: true)
+            : StatsFigures(figures: shown, note: CostRowFigures.total(c, days: days))
     }
 
     private func note(_ text: String) -> some View {
@@ -511,16 +647,18 @@ private struct CostDeviceRow: View {
         let d = device
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 5) {
-                CostDeviceName(device: d)
+                CostDeviceName(device: d, tall: scale.tall)
                 if Texts.costStale(d, now: now) != nil {
                     Image(systemName: "clock.badge.exclamationmark").foregroundStyle(.orange)
                 }
-                Spacer(minLength: 6)
-                Text("平均 " + (cost.average(days: scale.days).map { Texts.money(cents: $0) } ?? "—") + " · 合计 "
-                     + Texts.money(cents: cost.total(days: scale.days)))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .layoutPriority(1)
+                if !scale.tall {
+                    Spacer(minLength: 6)
+                    Text("平均 " + (cost.average(days: scale.days).map { Texts.money(cents: $0) } ?? "—") + " · 合计 "
+                         + Texts.money(cents: cost.total(days: scale.days)))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                }
             }
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -530,28 +668,48 @@ private struct CostDeviceRow: View {
 }
 
 /// 用过这个账号的一台设备（以前的 cca 放上来的：没有这台设备自己的那一份，只有近 12 周、近 30 天的金额）：缩进、灰字；很久没同步上来的
-/// 名字后面一个橙色的钟
-struct CostDeviceLine: View {
+/// 名字后面一个橙色的钟。字大了放不下时（StatsRoom）金额写在名字下面
+private struct CostDeviceLine: View {
     let device: CostDevice
-    let days: Bool
+    let scale: CostScale
     let now: Double
 
     var body: some View {
-        let d = device
+        let d = device, days = scale.days
         let stale = Texts.costStale(d, now: now)
-        HStack(spacing: 5) {
-            CostDeviceName(device: d)
-            if stale != nil {
-                Image(systemName: "clock.badge.exclamationmark").foregroundStyle(.orange)
+        let money = Text(Texts.money(cents: days ? d.days : d.weeks)).monospacedDigit()
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+                CostDeviceName(device: d, tall: scale.tall)
+                if stale != nil {
+                    Image(systemName: "clock.badge.exclamationmark").foregroundStyle(.orange)
+                }
+                if !scale.tall {
+                    Spacer(minLength: 6)
+                    money
+                }
             }
-            Spacer(minLength: 6)
-            Text(Texts.money(cents: days ? d.days : d.weeks)).monospacedDigit()
+            if scale.tall { money }
         }
         .font(.caption)
         .foregroundStyle(.secondary)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Texts.costDeviceName(d))
         .accessibilityValue(((days ? "近 30 天 " : "近 12 周 ") + Texts.money(cents: days ? d.days : d.weeks)) + (stale.map { "；" + $0 } ?? ""))
+    }
+}
+
+/// 不是哪个账号的那几行左边的名字（AccountName 的样子，没有套餐）：名字，下面一行小字；字大了右边没有别的，长的折行、不截
+private struct PlainName: View {
+    let name: String
+    let note: String
+    let tall: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(name).font(.body.weight(.medium)).lineLimit(tall ? 3 : 1)
+            Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(tall ? 3 : 1)
+        }
     }
 }
 
@@ -574,12 +732,9 @@ private struct CostRemovedRow: View {
                     .frame(width: StatsColumns.avatar, height: StatsColumns.avatar)
                     .background(Circle().fill(Color.primary.opacity(0.08)))
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(Texts.costRemovedName).font(.body.weight(.medium)).lineLimit(1)
-                    Text(caption).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 6)
-                CostRowFigures(cost: c, days: scale.days)
+                PlainName(name: Texts.costRemovedName, note: caption, tall: scale.tall)
+                Spacer(minLength: scale.tall ? 0 : 6)
+                CostRowFigures(cost: c, scale: scale)
             }
             CostRowChart(cost: c, scale: scale, now: now)
                 .padding(.leading, StatsColumns.lead)
@@ -635,12 +790,9 @@ private struct CostOrphanRow: View {
                     .frame(width: StatsColumns.avatar, height: StatsColumns.avatar)
                     .background(Circle().fill(Color.primary.opacity(0.08)))
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(orphan.name).font(.body.weight(.medium)).lineLimit(1)
-                    Text("未计入合计" + machine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 6)
-                CostRowFigures(cost: c, days: scale.days)
+                PlainName(name: orphan.name, note: "未计入合计" + machine, tall: scale.tall)
+                Spacer(minLength: scale.tall ? 0 : 6)
+                CostRowFigures(cost: c, scale: scale)
             }
             CostRowChart(cost: c, scale: scale, now: now)
                 .padding(.leading, StatsColumns.lead)

@@ -5,6 +5,7 @@ package com.cca.remote.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -34,7 +35,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasurePolicy
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -43,6 +51,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.cca.remote.kit.Peer
@@ -242,4 +251,46 @@ fun FirstThatFits(modifier: Modifier = Modifier, vararg choices: @Composable () 
         val placeable = measurables[pick].measure(constraints.copy(minWidth = 0))
         layout(maxOf(placeable.width, constraints.minWidth), placeable.height) { placeable.place(0, 0) }
     }
+}
+
+/**
+ * 同 FirstThatFits，只是排到了才组合：后面几种平常用不到、东西又多时用它（折合金额的合计）。外面的不能照内容量它：放在 IntrinsicSize、
+ * FirstThatFits 里面会出错
+ */
+@Composable
+fun FirstThatFitsLazily(modifier: Modifier = Modifier, vararg choices: @Composable () -> Unit) {
+    SubcomposeLayout(modifier) { constraints ->
+        fun choice(i: Int): Measurable = subcompose(i) { Box { choices[i]() } }.first()
+        var i = 0
+        var pick = choice(0)
+        while (i < choices.lastIndex && pick.maxIntrinsicWidth(constraints.maxHeight) > constraints.maxWidth) pick = choice(++i)
+        val placeable = pick.measure(constraints.copy(minWidth = 0))
+        layout(maxOf(placeable.width, constraints.minWidth), placeable.height) { placeable.place(0, 0) }
+    }
+}
+
+/** 挑排法时不算它多宽：会自己折行的一句话。算进去的话一整句不折行要那么宽，总是「放不下」 */
+@Composable
+fun Folding(content: @Composable () -> Unit) = Layout(content, measurePolicy = FoldingPolicy)
+
+private object FoldingPolicy : MeasurePolicy {
+    override fun MeasureScope.measure(measurables: List<Measurable>, constraints: Constraints): MeasureResult {
+        val all = measurables.map { it.measure(constraints) }
+        return layout(all.maxOfOrNull { it.width } ?: 0, all.maxOfOrNull { it.height } ?: 0) { for (p in all) p.place(0, 0) }
+    }
+
+    override fun IntrinsicMeasureScope.minIntrinsicWidth(measurables: List<IntrinsicMeasurable>, height: Int): Int = 0
+
+    override fun IntrinsicMeasureScope.maxIntrinsicWidth(measurables: List<IntrinsicMeasurable>, height: Int): Int = 0
+}
+
+/**
+ * 一行里并排的几样（左边是名字，右边是几个数）放不放得下（iPhone 的同名一个）：系统的字号调大以后右边的把名字挤成「工…」，这时换一种排法
+ * （content(true)：右边的写到名字下面）。照这一块多宽、字大几倍算（fixed 是不跟字号的那几样，text 是平常的字号下字要多宽），不看写了什么，
+ * 所以一页里的几行一起换。平常的字号下总是并排，也不多量一遍。要量时里面是另外组合的，外面的不能照内容量它（同 FirstThatFitsLazily）
+ */
+@Composable
+fun RoomFor(fixed: Dp, text: Dp, content: @Composable (tall: Boolean) -> Unit) {
+    val big = textScale(Type.caption)
+    if (big <= 1f) content(false) else BoxWithConstraints(Modifier.fillMaxWidth()) { content(maxWidth < fixed + text * big) }
 }

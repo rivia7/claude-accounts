@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -242,11 +243,16 @@ private fun AccountHeader(model: AppModel, state: AppState, peer: Peer, a: Accou
             Row(Modifier.weight(1f).semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 AccountAvatar(a, 58.dp)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(Texts.nonEmpty(a.name) ?: "账号", style = Type.title2, color = p.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // 字大了长的别名折行，不截
+                    Text(Texts.nonEmpty(a.name) ?: "账号", style = Type.title2, color = p.primary, maxLines = if (textScale(Type.title2) > 1f) 3 else 1, overflow = TextOverflow.Ellipsis)
                     FirstThatFits(Modifier, { Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { AccountTags(a, m) } }, {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { AccountTags(a, m) }
                     })
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // 哪台电脑；Team 给的账号后面是哪个 Team。放不下一行的（系统的字号大、名字长）换到下一行，不挤成「…」
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
                         SmallLabel(peer.name, Glyph.Computer)
                         a.team?.let { TeamTag(it, state.teamTier(it, peer)) }
                     }
@@ -668,7 +674,7 @@ private fun AccountTags(a: AccountStatus, m: AccountMood) {
 private fun SmallLabel(text: String, glyph: Glyph) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         GlyphIcon(glyph, tint = palette.secondary, size = 13.dp)
-        Text(text, style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text, style = Type.caption, color = palette.secondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
     }
 }
 

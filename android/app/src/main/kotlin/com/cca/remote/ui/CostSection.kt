@@ -56,7 +56,7 @@ fun CostSection(model: AppModel, state: AppState, account: AccountStatus, host: 
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // 一行放不下时「刷新」只画图标；还放不下（设备的名字长、手机窄）时选设备、按周按日换到第二行，不把它们挤成省略号
+        // 一行放不下时「刷新」只画图标；还放不下（设备的名字长、手机窄）时选设备、按周按日换到第二行，再放不下（系统的字号大）时一样一行：不把它们挤成省略号
         FirstThatFits(
             Modifier.fillMaxWidth(),
             {
@@ -80,6 +80,15 @@ fun CostSection(model: AppModel, state: AppState, account: AccountStatus, host: 
                         refresh(false)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { CostPickers(model, c, scope, options, days) }
+                }
+            },
+            {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SectionTitle("折合金额", Modifier.weight(1f))
+                        refresh(false)
+                    }
+                    CostPickers(model, c, scope, options, days)
                 }
             },
         )
@@ -138,7 +147,7 @@ private fun CostChartTile(full: AccountCost, host: HostStatus?, scope: CostScope
         if (bars.any { it.cents > 0 }) {
             CostBarChart(
                 bars, days, CostChart.domain(listOf(full.periods(days)), days, now), CostChart.niceTop(CostChart.maxUSD(listOf(bars))), now,
-                Modifier.height(150.dp), requests = all, picked = picked, onPick = onPick,
+                Modifier.height(chartHeight(150.dp)), requests = all, picked = picked, onPick = onPick,
             )
             Text(hit?.let { Texts.costBarDetail(it, days, all, now) } ?: Texts.costCaption(c, days), style = small, color = p.secondary)
             if (all) {

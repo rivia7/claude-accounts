@@ -247,6 +247,10 @@ android/
 - 系统的字号（最大 2 倍，`sp` 跟着放大）：里面有字的按钮、胶囊、徽章只写最低多高（`heightIn(min = …)`，字的上下留几 dp），不写死 `height`：字比它高时下沿被切掉，折下去的第二行整个看不见
   （2026-12-31 以前 2 倍时「全部」「退出演示」「交给 ChatGPT」缺下沿，徽章「Ultra」只剩上半截，「全部备份」少一个字，看板的「收起」1.3 倍就缺）。Material 的按钮矮于 48dp 的套一层 `Snug`（`Design.kt`），不然上下多占出来；
   统计页表头那一行照 `chartTextScale` 放大（日期隔多远也照它）；定死多高的给字的放大封顶（分段按钮 1.2 倍、终端的按键条 1.5 倍）。平常的字号下都和写死时一样大。iPhone 一样：`.frame(minHeight:)`、`@ScaledMetric`
+- 并排的几样，字大了放不下时改成上下排，不把名字、金额挤成「工…」「$11,…」（2026-12-31 以前 2 倍时用量统计、折合金额两页这样）；平常的字号下一律照旧并排。`RoomFor`（`Page.kt`）照这一块多宽、字大几倍定（不看写了什么，
+  所以一页一起换）：用量统计、折合金额的表头和各行（`StatsRoom`：名字折行、几个数写在名字下面的 `StatsFigures`、小图占满一行，表头只剩日期），按模型的几行（名字自己一行，金额和细条在下面）。折合金额的合计一种一种试：
+  表格、缓存命中率写到下面一行的、字紧一点的、一项一行（`FigureList`，再窄就名字和数都靠左）。账号页的额度一块占一行（`TileRows`），「用量」右边什么时候查的、名字下面的电脑和 Team 放不下时换到下一行。柱子下面的日期跟着隔远（`weekLabelStride`、`dayLabelStride`），挨着两头的往里挪，会碰到一起的不写（`datePlaces`）。
+  `RoomFor`、`FirstThatFitsLazily` 里面是量的时候才组合的，不能放进 `IntrinsicSize`、`FirstThatFits`（一量就崩）。iPhone 一样，做法是 `ViewThatFits`；两边的数一样，成对修改在 `.claude/rules/big-text.md`
 - App 有新版本时会话列表上面提示、设置的「关于」里能下载（`AppVersion.kt`、`AppModel.kt` 的 `appUpdateOf`；iPhone 经 TestFlight 更新，没有这一样）：下面「新版本的提示」
 - `src/debug` 的 `TestDriver.kt`（iPhone 的 `TestDriver.swift`）：只在调试版里，`am start` 带的参数（`--es pair 链接`、`--ez demo true`、`--es screen 哪一页`……，说明在文件开头）让 App 自己走一遍、不点界面
   （账号的几页：`--es screen accounts|account|account-cost|account-fp|account-actual|stats|cost|cost-sessions|cost-sessions-usd|review-map|review-guide|sharing`，筛选照默认的、或者 `--es tool|plan|team|layout|days|scope` 给的，`--ei account N` 是照配对的先后第几个账号，摆好了、真的画到屏幕上了说 `screen ready`
@@ -282,7 +286,7 @@ A6：照 iPhone 的 `TabView`，底下五个标签：总览、用量统计、折
   其中的折合金额 `ui/CostSection.kt` ↔ `Views/CostSection.swift`；`ui/UsageStats.kt` ↔ `Views/UsageStatsView.swift`；`ui/CostStats.kt` ↔ `Views/CostStatsView.swift`；
   `ui/CostSessions.kt` ↔ `Views/CostSessions.swift`；`ui/ReviewMap.kt` ↔ `Views/ReviewMap.swift`，`ui/ReviewTexts.kt` ↔ `ReviewTexts.swift`（评审的说法，一字不差）；`ui/Sharing.kt` ↔ `Views/SharingView.swift`；`ui/Risk.kt` ↔ `Views/RiskView.swift`，`ui/Safeguard.kt` ↔ `Views/SafeguardView.swift`，`ui/Cemetery.kt` ↔ `Views/CemeteryView.swift`（最上面的夜景 `CemeteryScene.kt`、`CemeteryArt.kt`、`CemeteryCard.kt` ↔ `Views/` 的同名三份，iPhone 和 Mac App 用同一份：risk.md「那张夜景」）；夜景、总览的画里一直在动的照 `ui/Stage.kt` 走 ↔ `Views/LayerStage.swift`（各是各的走法：下面「一直在动的画」）；`ui/Charts.kt` ↔ `Views/Charts.swift`（`CostChart` 的纵轴、横轴、表头的日期，
   和 Mac App 的 `CostChart` 同一套）；`ui/UsageViews.kt` ↔ `Views/UsageViews.swift`；`ui/CostTexts.kt` ↔ `CostTexts.swift`，`ui/AccountTexts.kt` 是 `Texts.swift` 里账号的那一半（`Texts` 的同名扩展函数）
-- 这边自己的：`ui/Page.kt`（标签页 `TabPage`：大标题，往下滚收进顶上一栏；推进去的页 `PushedPage`；`FirstThatFits` 是 SwiftUI 的 `ViewThatFits`；`InfoLabel`）、`ui/Marks.kt`（各标签页左上角的小标记；版心 `PageColumn`：和 iPhone 的 `pageColumn` 一样最宽 640、含两边的页边）。
+- 这边自己的：`ui/Page.kt`（标签页 `TabPage`：大标题，往下滚收进顶上一栏；推进去的页 `PushedPage`；`FirstThatFits` 是 SwiftUI 的 `ViewThatFits`，`FirstThatFitsLazily` 只组合试到的；`InfoLabel`）、`ui/Marks.kt`（各标签页左上角的小标记；版心 `PageColumn`：和 iPhone 的 `pageColumn` 一样最宽 640、含两边的页边）。
   SwiftUI 的 `Grid`（折合金额的合计、会话用量展开以后的几行）在这边是 `FigureGrid`：每栏照最宽的那一格，按第一行字的基线对齐，最后一栏拿剩下的宽。演示模式的提示条和 iPhone 一样只在总览、远程会话上
 - 一直在动的画（夜景、总览的插画）和滚动：iPhone 上怎么挪交给系统的渲染进程，App 每一帧什么都不做；这边没有给 App 用的这一套，有一处动了 Compose 就把整个窗口重画一遍，这一页上画的东西越多越贵。所以：
   - 照一个钟走（`ui/Stage.kt` 的 `Beat`）：一秒 12 次，动得慢的 6 次，流星走的那一会儿 24 次，几处都踩在同一格上、同一帧里一起画；上面盖着一整页（`AppState.covered`）、系统不让动时停下（`rememberMotion`）；
@@ -705,7 +709,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   设置里再打开，提示卡片关掉了记着、重新显示，演示模式另一份只在内存里，总览那张小图的三个账号，弹着时盖着下面那几页、快捷键用不了，
   什么时候能自己弹（`AppState.guideReady`：配对、新建会话、问着的那几句、看着终端……一样一样盖上去看）），
   再开 api37、api26 两台模拟器：先让 App 把真的密钥库试一遍（TestDriver 的 `--es selftest store`：封了能开、换了实例还能开、对调的开不了、重开以后身份不变，不过就停），再截演示的数据的每一页
-  （欢迎页、会话列表、排序、配对的几步、设置、开源许可、终端（演示的会话：整页、全屏、只看）、账号的几页（总览、账号页、用量统计、折合金额、共享与同步：顶上带着提示卡片）、新手教程的第一张、更新说明；api37 另有深色的七张（多了新手教程）、App 开着时把系统字号调到 2 倍的总览（`bigtext`：看底下那一排，五个标签的字一样大、没有少字）和 2 倍时的另外几页（`bigtext-…`：按钮、徽章、表头、终端的字没有被切掉）、
+  （欢迎页、会话列表、排序、配对的几步、设置、开源许可、终端（演示的会话：整页、全屏、只看）、账号的几页（总览、账号页、用量统计、折合金额、共享与同步：顶上带着提示卡片）、新手教程的第一张、更新说明；api37 另有深色的七张（多了新手教程）、App 开着时把系统字号调到 2 倍的总览（`bigtext`：看底下那一排，五个标签的字一样大、没有少字）和 2 倍时的另外几页（`bigtext-…`：按钮、徽章、表头、终端的字没有被切掉，用量统计、折合金额、账号页（另有往下一屏的 `bigtext-account-usage`）的名字、金额、额度没有挤成「…」，图下面的日期不碰到一起）、
   新手教程的最后一张、不带提示卡片的总览和账号页（照坐标点、照位置滚的那几张都带 `--es tips off`，和 iPhone 的 `ios/test.sh` 一样不带提示卡片）、
   收起键盘以后的终端（`--es screen terminal-keys`：「一直显示按键条」开着，按键条还在终端下面，多一个回车）、
   并行评审有意见等着定的 Codex 会话（`--es screen terminal-review`：演示的 `DemoReview`，终端上面那一排「交给 ChatGPT」「不交」）、

@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -74,8 +75,8 @@ fun UsageStats(model: AppModel, state: AppState, openSettings: () -> Unit) {
                 Text("电脑上还没有 Claude、ChatGPT、Gemini 账号（或电脑还没上传账号状态）。第三方 API 账号没有订阅的额度，不在这里统计。", style = Type.body, color = palette.secondary)
             }
         } else {
-            pageItem("header", top = 22.dp) { StatsHeader(scale, now) }
-            for (g in Pages.groups(rows)) pageItem("group " + g.tool, top = 8.dp) { StatsGroup(model, g, scale, now) }
+            pageItem("header", top = 22.dp) { StatsRoom { StatsHeader(scale.tall(it), now) } }
+            for (g in Pages.groups(rows)) pageItem("group " + g.tool, top = 8.dp) { StatsRoom { StatsGroup(model, g, scale.tall(it), now) } }
             if (rows.any { it.host.weeksLeftOut }) {
                 pageItem("left-out", top = 22.dp) { InfoLabel("有电脑上的账号较多，每周用量没有上传（请在电脑上的 cca App 中查看）。") }
             }
@@ -97,12 +98,24 @@ object UsageStats {
     }
 }
 
-/** 所有行的小图共用的：同一段时间（上下对得齐）、同一个纵轴高度（各行的高低才能比）；有几台电脑（两台以上时一行写上是哪台的） */
-data class StatsScale(val domain: ClosedFloatingPointRange<Double>, val top: Double, val machines: Boolean = false)
+/**
+ * 所有行的小图共用的：同一段时间（上下对得齐）、同一个纵轴高度（各行的高低才能比）；有几台电脑（两台以上时一行写上是哪台的）；
+ * 字大了右边放不下、数写在名字下面（StatsRoom）
+ */
+data class StatsScale(val domain: ClosedFloatingPointRange<Double>, val top: Double, val machines: Boolean = false, val tall: Boolean = false) {
+    fun tall(on: Boolean): StatsScale = if (on) copy(tall = true) else this
+}
+
+/**
+ * 两个统计页（用量统计、折合金额）的表头、每一组：一行放得下名字和右边的几个数时照平常排；系统的字号调大以后放不下时，数写到名字下面
+ * （StatsFigures）、小图占满一行，表头只剩日期那一层。表头和各组照同一个宽、同一个字号算，一起换
+ */
+@Composable
+internal fun StatsRoom(content: @Composable (tall: Boolean) -> Unit) = RoomFor(StatsColumns.fixed, StatsColumns.text, content)
 
 /** 一行里几栏有多宽（表头和各组的行共用，上下对齐） */
 object StatsColumns {
-    /** 右边那一栏：本周（今天） */
+    /** 右边那一栏：本周（今天）；字大了跟着宽（figureColumn） */
     val current = 58.dp
     val spacing = 10.dp
     val inset = 14.dp
@@ -110,7 +123,18 @@ object StatsColumns {
     /** 头像的宽和它后面的间距：表头的日期、各行的小图从这里开始，和名字对齐 */
     val avatar = 28.dp
     val lead = avatar + 10.dp
+
+    /**
+     * 名字和右边的几个数并排要多宽（StatsRoom）：两头的空、头像和间距；平常的字号下左边是套餐的徽章和看得出是哪台的电脑名（120），右边是
+     * 「1 周用完 · 2 周不到一半」（130）
+     */
+    val fixed = inset + lead + spacing + inset
+    val text = 250.dp
 }
+
+/** 右边写本周（今天）的那一栏多宽，表头和各行一样：平常是 plain，字大了跟着宽，「100%」「$1,234」不折行、不被切掉 */
+@Composable
+internal fun figureColumn(plain: Dp): Dp = plain * textScale(Type.callout)
 
 /**
  * 表头（Mac App 的 StatsHeader：账号、时间刻度、平均每周、本周）：手机上一行分上下两层，表头也是两层：上面「账号」「平均每周」对着名字
@@ -118,21 +142,31 @@ object StatsColumns {
  */
 @Composable
 private fun StatsHeader(scale: StatsScale, now: Double) {
-    StatsHeaderLayers("平均每周", current = StatsColumns.current) {
+    StatsHeaderLayers("平均每周", scale.tall) {
         StatsTimeScale(scale.domain, now, Modifier.weight(1f))
-        Text("本周", style = Type.caption2, color = palette.secondary, textAlign = TextAlign.End, modifier = Modifier.width(StatsColumns.current))
+        if (!scale.tall) StatsCurrentTitle("本周", StatsColumns.current)
     }
 }
 
-/** 两层的表头（用量统计、折合金额共用）：上面一层「账号」和名字那一层右边的说明，下面一层对着小图那一层。读屏不念 */
+/** 表头里小图右边那一栏的名字：「本周」（「今天」） */
 @Composable
-fun StatsHeaderLayers(right: String, current: Dp, lower: @Composable RowScope.() -> Unit) {
+internal fun StatsCurrentTitle(text: String, width: Dp) =
+    Text(text, style = Type.caption2, color = palette.secondary, textAlign = TextAlign.End, modifier = Modifier.width(figureColumn(width)))
+
+/**
+ * 两层的表头（用量统计、折合金额共用）：上面一层「账号」和名字那一层右边的说明，下面一层对着小图那一层。tall（各行的数写在名字下面，自己说了
+ * 是哪一项：StatsRoom）时只有下面一层。读屏不念
+ */
+@Composable
+internal fun StatsHeaderLayers(right: String, tall: Boolean, lower: @Composable RowScope.() -> Unit) {
     val p = palette
     Column(Modifier.fillMaxWidth().clearAndSetSemantics {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = StatsColumns.inset)) {
-            Text("账号", style = Type.caption2, color = p.secondary)
-            Spacer(Modifier.weight(1f).width(8.dp))
-            Text(right, style = Type.caption2, color = p.secondary)
+        if (!tall) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = StatsColumns.inset)) {
+                Text("账号", style = Type.caption2, color = p.secondary)
+                Spacer(Modifier.weight(1f).width(8.dp))
+                Text(right, style = Type.caption2, color = p.secondary)
+            }
         }
         Row(
             Modifier.fillMaxWidth().height(16.dp * chartTextScale()).padding(start = StatsColumns.inset + StatsColumns.lead, end = StatsColumns.inset),
@@ -193,21 +227,56 @@ private fun StatsRow(model: AppModel, line: StatsLine, scale: StatsScale, now: D
             .padding(horizontal = StatsColumns.inset, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(StatsColumns.spacing)) {
             AccountAvatar(a, StatsColumns.avatar)
-            AccountName(row, scale.machines, Modifier.weight(1f), group = line.group?.displayName)
-            Average(uw?.summary)
+            AccountName(row, scale.machines, Modifier.weight(1f), group = line.group?.displayName, tall = scale.tall)
+            if (!scale.tall) Average(uw?.summary)
+        }
+        if (scale.tall) {
+            StatsFigures(
+                listOf("本周" to current?.let { Texts.percent(it.usedPercent) }, "平均" to uw?.summary?.let { Texts.weeksAverage(it) }),
+                uw?.summary?.let { Texts.weeksNotes(it).joinToString(" · ") },
+                Modifier.padding(start = StatsColumns.lead),
+            )
         }
         Row(Modifier.padding(start = StatsColumns.lead), horizontalArrangement = Arrangement.spacedBy(StatsColumns.spacing), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f).heightIn(min = 34.dp), contentAlignment = Alignment.CenterStart) { StatsChart(row, uw, scale, now) }
-            Text(
-                current?.let { Texts.percent(it.usedPercent) } ?: "—",
-                style = Type.callout.copy(fontFeatureSettings = Type.digits),
-                color = if (current == null) p.secondary else p.primary,
-                textAlign = TextAlign.End,
-                modifier = Modifier.width(StatsColumns.current),
-            )
+            if (!scale.tall) {
+                Text(
+                    current?.let { Texts.percent(it.usedPercent) } ?: "—",
+                    style = Type.callout.copy(fontFeatureSettings = Type.digits),
+                    color = if (current == null) p.secondary else p.primary,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.width(figureColumn(StatsColumns.current)),
+                )
+            }
         }
+    }
+}
+
+/**
+ * 字大了、右边放不下时写在名字下面的几个数（StatsRoom）：「本周 63%」「平均 73%」挨着排，放不下的换到下一行（没有的不写），下面一行小字。
+ * small：设备那几行的小字、灰字
+ */
+@Composable
+internal fun StatsFigures(figures: List<Pair<String, String?>>, note: String?, modifier: Modifier = Modifier, small: Boolean = false) {
+    val p = palette
+    val shown = figures.mapNotNull { (k, v) -> v?.let { k to it } }
+    if (shown.isEmpty() && note.isNullOrEmpty()) return
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(if (small) 10.dp else 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            for ((k, v) in shown) {
+                Text(
+                    buildAnnotatedString {
+                        withStyle(SpanStyle(color = p.secondary)) { append("$k ") }
+                        withStyle(SpanStyle(fontWeight = if (small) null else FontWeight.SemiBold, fontFeatureSettings = Type.digits)) { append(v) }
+                    },
+                    style = if (small) Type.caption else Type.callout,
+                    color = if (small) p.secondary else p.primary,
+                )
+            }
+        }
+        if (!note.isNullOrEmpty()) Text(note, style = Type.caption.copy(fontFeatureSettings = Type.digits), color = p.secondary)
     }
 }
 
@@ -249,12 +318,13 @@ private fun Average(s: UsageWeeksSummary?) {
 
 /**
  * 一行左边的名字：名字，下面是套餐（和几台电脑时是哪台电脑的；几台电脑上都有的不写）；用量统计页上 Antigravity 的一组写组名，不写套餐。
- * warn：名字后面一个橙色的叹号（折合金额页：这个账号的同步有问题）
+ * warn：名字后面一个橙色的叹号（折合金额页：这个账号的同步有问题）；tall：字大了、右边没有别的（StatsRoom），长的折行、不截
  */
 @Composable
-fun AccountName(row: HostedAccount, machines: Boolean, modifier: Modifier = Modifier, warn: Boolean = false, group: String? = null) {
+fun AccountName(row: HostedAccount, machines: Boolean, modifier: Modifier = Modifier, warn: Boolean = false, group: String? = null, tall: Boolean = false) {
     val p = palette
     val a = row.account
+    val lines = if (tall) 3 else 1
     Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(
@@ -262,21 +332,26 @@ fun AccountName(row: HostedAccount, machines: Boolean, modifier: Modifier = Modi
                 style = Type.body,
                 fontWeight = FontWeight.Medium,
                 color = p.primary,
-                maxLines = 1,
+                maxLines = lines,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
             if (warn) GlyphIcon(Glyph.WarningFill, tint = p.orange, size = 13.dp)
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        val under: @Composable () -> Unit = {
             if (group != null) {
-                Text(group, style = Type.caption, color = p.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(group, style = Type.caption, color = p.secondary, maxLines = lines, overflow = TextOverflow.Ellipsis)
             } else if (a.plan.isNotEmpty()) {
                 PlanBadge(a.plan, a.tier)
             } else if (a.isAPI) {
                 Tag("第三方 API", Glyph.Key, Brand.blue) // 同账号页的标签（折合金额页上的第三方 API 账号）
             }
-            if (machines && !row.shared) Text(row.peer.name, style = Type.caption, color = p.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (machines && !row.shared) Text(row.peer.name, style = Type.caption, color = p.secondary, maxLines = lines, overflow = TextOverflow.Ellipsis)
+        }
+        if (tall) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(3.dp), itemVerticalAlignment = Alignment.CenterVertically) { under() }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { under() }
         }
     }
 }
