@@ -21,6 +21,17 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.2.9",
+            title = "定时任务：到点自动开会话",
+            points = listOf(
+                CardPoint(Glyph.Clock, "「远程会话」页顶上多了「定时任务」：写好一句话、选好时间，到点那台电脑自己开一个会话去做。推荐的任务有 17 个，选一个改改就能用。"),
+                CardPoint(Glyph.People, "账号可以自动挑：先用额度快重置的、订阅快到期的，再用剩得最多的，基础套餐不用。每次都会用掉账号的额度。"),
+                CardPoint(Glyph.Branch, "项目在 git 仓库里的，改动放在单独的分支里。在手机上看它说了什么，决定合并还是不要，也能接进那个会话接着说。"),
+                CardPoint(Glyph.Computer, "电脑上的 cca 要更新到 4.2.9，允许这台手机远程管理；新建、修改、运行还要允许远程启动。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Sessions,
+        ),
+        ReleaseNote(
             version = "4.2.8",
             title = "新建会话时再选项目，字号调大也写得全",
             points = listOf(

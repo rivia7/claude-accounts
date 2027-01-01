@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.2.9-beta.1", title: "定时任务：到点自动开一个会话，把写好的一句话交给它做", points: [
+            .init(symbol: "clock",
+                  text: "「远程会话」页里多了「定时任务」：写好一句话，选好会话模板、项目和时间，到点就在这台 Mac 上开一个会话去做，Claude Code、Codex、Antigravity 都行。"),
+            .init(symbol: "person.2",
+                  text: "账号可以自动挑：先用本周额度快重置的、订阅快到期的，再用剩得最多的，20 美元一档的基础套餐不用。也能指定一个。每次都会用掉账号的额度。"),
+            .init(symbol: "arrow.triangle.branch",
+                  text: "项目在 git 仓库里的，改动放在单独的分支里，不动你正在改的文件，也不推送；看过再点「合并」或者「不要了」。做完了、等你确认时会通知你。"),
+            .init(symbol: "list.bullet",
+                  text: "推荐的任务有 17 个，选一个改改就能用，比如简化新代码、维护 CLAUDE.md。手机上也能加，手机的 App 要更新，Team 的服务器不用。"),
+        ], art: "open"),
         ReleaseNote(version: "4.2.8", title: "远程启动时再选项目，手机上续接会话不用先打开开关", points: [
             .init(symbol: "folder",
                   text: "远程启动的模板不用写文件夹了：在手机或另一台电脑上启动时，从这台 Mac 的授权目录里选一个项目，最近用过的排在前面，也能按名字找。"),

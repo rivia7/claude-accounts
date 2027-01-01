@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 82, date: "1 月 2 日", title: "定时任务：到点自动开会话", points: [
+            .init(symbol: "clock", text: "「远程会话」页顶上多了「定时任务」：写好一句话、选好时间，到点那台电脑自己开一个会话去做。推荐的任务有 17 个，选一个改改就能用。"),
+            .init(symbol: "person.2", text: "账号可以自动挑：先用额度快重置的、订阅快到期的，再用剩得最多的，基础套餐不用。每次都会用掉账号的额度。"),
+            .init(symbol: "arrow.triangle.branch", text: "项目在 git 仓库里的，改动放在单独的分支里。在手机上看它说了什么，决定合并还是不要，也能接进那个会话接着说。"),
+            .init(symbol: "desktopcomputer", text: "电脑上的 cca 要更新到 4.2.9-beta.1，允许这台手机远程管理；新建、修改、运行还要允许远程启动。Team 的服务器不用更新。"),
+        ], art: "sessions"),
         ReleaseNote(n: 81, date: "1 月 1 日", title: "新建会话时再选项目，字号调大也写得全", points: [
             .init(symbol: "folder", text: "模板不用写文件夹了：启动时从那台电脑的授权目录里挑一个项目，最近用过的在前，也能按名字找。"),
             .init(symbol: "terminal", text: "续接以前的会话，电脑上不用先打开开关了：能操作那台电脑的手机都行。"),
