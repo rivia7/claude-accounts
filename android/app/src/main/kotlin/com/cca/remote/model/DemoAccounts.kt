@@ -104,6 +104,8 @@ object DemoAccounts {
             doc["relay"] = tweaks.relayDoc(pid, now)
             // 能开多账号协作（「⋯」里有「判别器…」）
             doc["swarm"] = 1
+            // 有定时任务（「远程会话」页上多一个切换）：DemoSchedule
+            doc["schedule"] = 1
             // 启动前风控设置与账号关联图谱、30 天封号防连坐墓碑、Claude 墓碑
             doc["risk_settings"] = tweaks.riskSettingsDoc(pid)
             doc["risk"] = tweaks.hostRiskDoc(pid, accounts, now)

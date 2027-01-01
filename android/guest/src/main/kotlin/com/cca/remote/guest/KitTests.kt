@@ -901,6 +901,8 @@ fun kitTests(input: File, output: File): Int {
     entryChecks(v)
     // 会话共享（Share.kt）
     shareChecks(v, macc, macc2)
+    // 定时任务（KitTests3.kt）
+    scheduleChecks(macc, macc2)
 
     put("通过 ${passed}，失败 ${failed}")
     return if (failed == 0) 0 else 1

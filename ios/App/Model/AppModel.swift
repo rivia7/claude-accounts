@@ -312,6 +312,14 @@ final class AppModel {
     var routeFor: SwarmRoutePage?
     /// 「共享会话」那一页（nil 是没开；Share.swift）
     var shareFor: SharePage?
+    /// 各台电脑的定时任务（配对的 pid；Schedule.swift）：「定时任务」看得见时向它的启动器要，要到的留着，下次先看着它。什么时候要到的、正在要的、没要到的原因
+    private(set) var schedules: [String: HostSchedule] = [:]
+    private var schedulesAt: [String: Date] = [:]
+    private(set) var schedulesAsking: Set<String> = []
+    private(set) var scheduleFailures: [String: String] = [:]
+    /// 「新建定时任务」「修改定时任务」那一页、一次运行的详情那一页（nil 是没开）
+    var scheduleDraft: ScheduleDraft?
+    var scheduleRunFor: ScheduleRunPage?
     /// 上次进这台电脑的启动器的时候（远程启动、远程管理）：同一台手机两次进同一个启动器要隔 3 秒（launch.rs 的 JOIN_GAP），不然它回 rate
     @ObservationIgnored private var launcherJoined: [String: Date] = [:]
     nonisolated static let joinGap: TimeInterval = 3.2
@@ -332,6 +340,7 @@ final class AppModel {
             UserDefaults.standard.set(tab.rawValue, forKey: "tab")
             if oldValue != tab, wide ? tab != .sessions : tab != terminalTab { detach(terminals) }
             syncFill()
+            if oldValue != tab { followSchedules() }
         }
     }
     /// 「总览」「用量统计」「折合金额」「共享与同步」各自推进去的：账号（AccountRef）、一台电脑的账号风控（RiskRef）、一台电脑上所有账号的浏览器
@@ -351,6 +360,14 @@ final class AppModel {
     /// 「会话与评审」页看用量还是评审导图（Mac App 的 sessionsView，默认用量），记着；电脑上的 cca 都没有并行评审时只有用量（Pages.reviewsOffered）
     var sessionsMode: SessionsMode {
         didSet { UserDefaults.standard.set(sessionsMode.rawValue, forKey: "sessionsMode") }
+    }
+    /// 「远程会话」页看会话还是定时任务（Mac App 的 remoteView，默认会话），记着；没有一台电脑有定时任务时只有会话（remoteModeShown）
+    var remoteMode: RemoteMode {
+        didSet {
+            UserDefaults.standard.set(remoteMode.rawValue, forKey: "remoteMode")
+            sortingSessions = false
+            if oldValue != remoteMode { followSchedules() }
+        }
     }
     /// 「账号风控」页看哪一样（Mac App 的 riskView，默认风险检测），记着；那台电脑没有这一样时看第一样（riskModeShown）
     var riskMode: RiskMode {
@@ -436,6 +453,7 @@ final class AppModel {
         keysPinned = d.object(forKey: "keysPinned") == nil || d.bool(forKey: "keysPinned")
         costScope = CostScope(rawValue: d.string(forKey: "costScope") ?? "") ?? .all
         sessionsMode = SessionsMode(rawValue: d.string(forKey: "sessionsMode") ?? "") ?? .usage
+        remoteMode = RemoteMode(rawValue: d.string(forKey: "remoteMode") ?? "") ?? .sessions
         riskMode = RiskMode(rawValue: d.string(forKey: "riskMode") ?? "") ?? .check
         switch d.string(forKey: "reviewGuide") {
         case "open": reviewGuideOpen = true
@@ -503,6 +521,12 @@ final class AppModel {
         boardFor = nil
         routeFor = nil
         shareFor = nil
+        schedules = [:]
+        schedulesAt = [:]
+        schedulesAsking = []
+        scheduleFailures = [:]
+        scheduleDraft = nil
+        scheduleRunFor = nil
         launcherJoined = [:]
         dismissToast()
         guide.reset(demo: b.isDemo)
@@ -599,6 +623,7 @@ final class AppModel {
         // 开着的「看板」：领队的说明里看板的编号比看到的新了，再要一次
         if let page = boardFor, let n = boardMark(page), n > (page.board?.latest ?? 0) { loadBoard(page) }
         if let page = shareFor { followShare(page) }
+        followSchedules()
     }
 
     func listing(_ p: Peer) -> PeerListing? { listings[p.pid] }
@@ -953,6 +978,7 @@ final class AppModel {
 
     /// 那台电脑刚起来的会话（远程启动、续接会话）：打开它的终端（fresh：服务器上可能还没有它）
     private func openFresh(_ sid: String, _ info: SessionInfo, on peer: Peer) {
+        scheduleRunFor = nil   // 在一次定时任务的详情里点的：那一页收起来，不盖着终端
         let b = backend
         let s = TerminalSession(backend: b, peer: peer, session: RemoteSession(sid: sid, info: info, online: true, viewers: 0),
                                 readOnly: false, fresh: true)
@@ -1321,7 +1347,7 @@ final class AppModel {
         case .riskBan(let a), .riskUnbanAccount(let a), .riskMark(let a, _, _): id = a
         case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .browserBackupAll, .relayUse,
              .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .swarmBoard, .swarmRoute, .shareList, .share, .shareLink, .unshare,
-             .riskWatch, .riskIntercept, .riskSafeguard, .riskKnob, .riskDefault, .riskUnmute, .riskUnbanTomb: id = nil
+             .riskWatch, .riskIntercept, .riskSafeguard, .riskKnob, .riskDefault, .riskUnmute, .riskUnbanTomb, .schedule: id = nil
         }
         guard let id, let st = status(p) else { return nil }
         let gone = st.cemetery.map { $0.tombs + $0.retired } ?? []
@@ -1362,6 +1388,336 @@ final class AppModel {
         launcherJoined[p.pid] = at
         let wait = at.timeIntervalSince(now)
         if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+    }
+
+    // MARK: 定时任务（Schedule.swift；Mac App「远程会话」页的「定时任务」）
+
+    /// 隔多久再要一次（秒；跟着列表一起，有任务在跑的每次都要）：带着手里那一份的摘要，没变的电脑不再给一遍
+    nonisolated static let scheduleEvery: TimeInterval = 28
+
+    /// 有电脑有定时任务（新版的 cca）：「远程会话」页上才有「会话」「定时任务」的切换
+    var scheduleOffered: Bool { peers.contains(where: hasSchedule) }
+    /// 「远程会话」页现在看的（没有定时任务时是会话）；记着的（remoteMode）不改
+    var remoteModeShown: RemoteMode { scheduleOffered ? remoteMode : .sessions }
+
+    private func hasSchedule(_ p: Peer) -> Bool { status(p)?.hasSchedule == true }
+
+    /// 看得见「定时任务」：iPad 分栏时列表一直在旁边，看着终端也算
+    private var scheduleVisible: Bool { foreground && tab == .sessions && remoteModeShown == .schedule && (terminal == nil || wide) }
+
+    /// 页上的几组：一台电脑一组（同一台电脑经几个 Team 配对的合成一组）
+    var scheduleShelves: [ScheduleShelf] {
+        ScheduleShelf.make(peers.filter(hasSchedule).map { p in
+            ScheduleShelf.Source(peer: p, me: status(p)?.cost?.me ?? "", manageable: manageable(p), doc: schedules[p.pid],
+                                 at: schedulesAt[p.pid]?.timeIntervalSince1970 ?? 0)
+        })
+    }
+
+    /// 查到了状态、上面的 cca 还没有定时任务的电脑
+    var scheduleMissing: [String] { peers.filter { status($0).map { !$0.off && !$0.hasSchedule } ?? false }.map(\.name) }
+
+    /// 看得见时跟着列表一起要（fetch）；刚换过来的马上要
+    private func followSchedules() {
+        guard scheduleVisible else { return }
+        for p in peers where hasSchedule(p) && manageable(p) {
+            let live = schedules[p.pid]?.runs.contains(where: \.live) == true
+            if let at = schedulesAt[p.pid], Date().timeIntervalSince(at) < (live ? 10 : Self.scheduleEvery) { continue }
+            loadSchedule(p)
+        }
+    }
+
+    func loadSchedule(_ p: Peer) {
+        Task { await fetchSchedule(p) }
+    }
+
+    /// 「定时任务」下拉：列表和各台电脑的定时任务都再问一遍
+    func refreshSchedules() async {
+        await fetch()
+        await withTaskGroup(of: Void.self) { g in
+            for p in peers where hasSchedule(p) && manageable(p) { g.addTask { await self.fetchSchedule(p) } }
+        }
+    }
+
+    /// 要一台电脑的定时任务。没要到的记下原因，上次要到的照样留着
+    func fetchSchedule(_ p: Peer) async {
+        guard schedulesAsking.insert(p.pid).inserted else { return }
+        guard let l = listings[p.pid]?.launcher, l.info.canManage, l.usable else {
+            schedulesAsking.remove(p.pid)
+            schedulesAt[p.pid] = Date()
+            scheduleFailures[p.pid] = manageOffline(p)
+            return
+        }
+        let b = backend
+        await joinGap(p)
+        let ask = ScheduleAsk.list(have: schedules[p.pid]?.digest)
+        let r = await b.schedule(peer: p, launcher: l, ask: ask)
+        guard b === backend else { return }   // 中途切了演示
+        schedulesAsking.remove(p.pid)
+        // 下拉的那一次被系统取消了（那一页关了）：不算没要到
+        if case .failed(let f) = r, f.code == "cancelled" { return }
+        schedulesAt[p.pid] = Date()
+        scheduleFailures[p.pid] = nil
+        switch r {
+        case .same: break
+        case .done(_, let doc?, _): take(doc, on: p)
+        default:
+            // 手里的摘要不算了：下次要整个的
+            if let why = scheduleWhy(ask, r, on: p) { scheduleFailures[p.pid] = why }
+        }
+    }
+
+    /// 换成新的一份；正开着的那一次运行变了的，全文再要一次
+    private func take(_ doc: HostSchedule, on p: Peer) {
+        let old = schedules[p.pid]
+        schedules[p.pid] = doc
+        schedulesAt[p.pid] = Date()
+        scheduleFailures[p.pid] = nil
+        if let page = scheduleRunFor, page.peer.pid == p.pid, let now = doc.run(page.run.id), now != old?.run(page.run.id) { loadScheduleRun(page) }
+    }
+
+    /// 没做成的原因；列表过时了的（任务、运行、模板没了，不让管理、不让启动了）顺手刷新。做成了的是 nil
+    private func scheduleWhy(_ ask: ScheduleAsk, _ r: ScheduleReply, on p: Peer) -> String? {
+        switch r {
+        case .refused(let code, let text):
+            if ["no_template", "no_account", "denied", "no_launch"].contains(code) { refresh() }
+            if ["no_task", "no_run", "no_launch"].contains(code) { schedulesAt[p.pid] = nil }
+            return Texts.scheduleFailure(ask, code: code, text: text)
+        case .failed(let f):
+            if f.code == "no_session" || f.code == "nohost" { refresh() }
+            return Texts.manageUnreached(f.code)
+        case .consent: return Texts.manageFailure(.schedule(ask), code: "host_consent", text: "")
+        case .same, .done, .run, .picked, .pending: return nil
+        }
+    }
+
+    /// 正在请那台电脑改的定时任务的哪一样
+    func scheduleAsked(_ p: Peer) -> ScheduleAsk? {
+        if case .schedule(let ask)? = managingOps[p.pid] { return ask }
+        return nil
+    }
+
+    /// 一个任务开着没有：正在请电脑打开、关掉的是要改成的样子
+    func scheduleOn(_ t: ScheduleTask, on p: Peer) -> Bool {
+        if case .turn(let id, let on)? = scheduleAsked(p), id == t.id { return on }
+        return t.on
+    }
+
+    /// 请那台电脑改（打开、关掉、现在就跑、删除、合并、不要了）：和别的远程管理一样一次一样，结果在底下的提示里说。page：在一次运行的详情那一页上点的，
+    /// cca 要先问的在那一页上问
+    func schedule(_ ask: ScheduleAsk, on p: Peer, page: ScheduleRunPage? = nil) {
+        if let why = manageBlocked(p) {
+            showToast(why, .warning)
+            return
+        }
+        guard let l = listings[p.pid]?.launcher else { return }
+        managingOps[p.pid] = .schedule(ask)
+        let b = backend
+        Task {
+            await joinGap(p)
+            let r = await b.schedule(peer: p, launcher: l, ask: ask)
+            guard b === backend else { return }   // 中途切了演示
+            managingOps[p.pid] = nil
+            defer { nextMark(on: p) }
+            switch r {
+            case .done(let text, let doc, let started): scheduleDone(ask, text, doc, on: p, soon: started != nil)
+            case .pending:
+                showToast(Texts.managePending(.schedule(ask), machine: p.name), .info)
+                scheduleSoon(p, after: [8, 20])
+            case .consent(let title, let question, let detail) where page != nil && page === scheduleRunFor:
+                page?.ask = ScheduleRunPage.Ask(title: title, question: question, detail: detail)
+            default:
+                if let why = scheduleWhy(ask, r, on: p) { showToast(why, .warning) }
+                if schedulesAt[p.pid] == nil { loadSchedule(p) }
+            }
+        }
+    }
+
+    /// 做完了：换成新的一份，底下说一句；现在就跑的过一会儿再看几次（会话要几秒才起来）
+    private func scheduleDone(_ ask: ScheduleAsk, _ text: String, _ doc: HostSchedule?, on p: Peer, soon: Bool) {
+        if let doc { take(doc, on: p) } else { loadSchedule(p) }
+        // 同一台电脑的别的配对手里的那一份旧了
+        if let shelf = scheduleShelves.first(where: { $0.peers.contains { $0.pid == p.pid } }) {
+            for other in shelf.peers where other.pid != p.pid { schedulesAt[other.pid] = nil }
+        }
+        followSchedules()
+        showToast(Texts.manageDone(.schedule(ask), machine: p.name, account: nil, text: text), .success)
+        if soon { scheduleSoon(p, after: [5, 15]) }
+    }
+
+    /// 过几秒再要几次；多出来、结束了的会话列表里也看得到
+    private func scheduleSoon(_ p: Peer, after seconds: [Double]) {
+        let b = backend
+        Task {
+            var waited = 0.0
+            for s in seconds {
+                try? await Task.sleep(for: .seconds(s - waited))
+                waited = s
+                guard b === backend, scheduleVisible || scheduleRunFor != nil else { return }
+                await fetchSchedule(p)
+                await fetch()
+            }
+        }
+    }
+
+    /// 打开「新建定时任务」：preset 是照着加的现成任务，自己写的是 nil。先选上头一个合适的模板（和 Mac App 一样：话照它的工具填好），可以换
+    func newScheduleTask(_ preset: SchedulePreset? = nil, on p: Peer) {
+        guard let l = launcher(p) else {
+            showToast(Texts.scheduleViewOnly, .warning)
+            return
+        }
+        let d = ScheduleDraft(peer: p, preset: preset)
+        if let t = scheduleTemplates(d, l).first { d.choose(t) }
+        openDraft(d)
+    }
+
+    /// 打开「修改定时任务」
+    func editScheduleTask(_ t: ScheduleTask, on p: Peer) {
+        let d = ScheduleDraft(peer: p, original: t, preset: t.preset.flatMap { schedules[p.pid]?.preset($0) })
+        if let now = launcher(p)?.info.templates.first(where: { $0.id == t.template }) { d.choose(now) }
+        openDraft(d)
+    }
+
+    private func openDraft(_ d: ScheduleDraft) {
+        projectsFailure[d.peer.pid] = nil
+        scheduleDraft = d
+        if d.fixedDir == nil, launcher(d.peer) != nil { loadProjects(d.peer) }
+    }
+
+    /// 那一页上能选的模板：能带一句话的，照现成的任务加的只列做得了它的工具的；改的时候原来的那个总列着
+    func scheduleTemplates(_ d: ScheduleDraft, _ l: HostLauncher) -> [LaunchTemplate] {
+        l.info.templates.filter { t in
+            t.id == d.original?.template || (t.line && (d.original != nil || d.preset.map { $0.prompt(t.tool) != nil } ?? true))
+        }
+    }
+
+    /// 「看看会用哪个」：照选着的模板、现在的额度排一遍（太旧的那台电脑先重新查，要等一会儿）；等着的时候换了模板的，回来的不要
+    func loadSchedulePicks(_ d: ScheduleDraft) {
+        guard !d.picksLoading, let t = d.template else { return }
+        guard let l = listings[d.peer.pid]?.launcher, l.info.canManage else {
+            d.picksError = Texts.manageUnreached("no_session")
+            return
+        }
+        d.picksLoading = true
+        d.picksError = nil
+        let b = backend
+        let ask = ScheduleAsk.pick(template: t.id)
+        Task {
+            await joinGap(d.peer)
+            let r = await b.schedule(peer: d.peer, launcher: l, ask: ask)
+            guard b === backend else { return }
+            d.picksLoading = false
+            guard d.template?.id == t.id else { return }
+            switch r {
+            case .picked(let p): d.take(p)
+            case .pending: d.picksError = Texts.schedulePicksPending
+            default: d.picksError = scheduleWhy(ask, r, on: d.peer) ?? Texts.manageUnreached("timeout")
+            }
+        }
+    }
+
+    /// 存好那一页上的任务。那台电脑说不行时把原因写在那一页上，接着改；存好了关掉那一页、底下说一句
+    func saveScheduleTask(_ d: ScheduleDraft) {
+        guard !d.saving, d.lacks == nil else { return }
+        let c = d.change
+        if d.original != nil, c == ScheduleChange() {
+            scheduleDraft = nil
+            return
+        }
+        let p = d.peer
+        if let why = manageBlocked(p) {
+            d.error = why
+            return
+        }
+        guard let l = listings[p.pid]?.launcher else { return }
+        let ask = d.original.map { ScheduleAsk.edit(task: $0.id, c) } ?? .add(c)
+        d.saving = true
+        d.error = nil
+        managingOps[p.pid] = .schedule(ask)
+        let b = backend
+        Task {
+            await joinGap(p)
+            let r = await b.schedule(peer: p, launcher: l, ask: ask)
+            guard b === backend else { return }   // 中途切了演示
+            managingOps[p.pid] = nil
+            defer { nextMark(on: p) }
+            d.saving = false
+            let open = scheduleDraft === d
+            switch r {
+            case .done(let text, let doc, _):
+                if open { scheduleDraft = nil }
+                scheduleDone(ask, text, doc, on: p, soon: false)
+            case .pending:
+                if open { scheduleDraft = nil }
+                showToast(Texts.managePending(.schedule(ask), machine: p.name), .info)
+                scheduleSoon(p, after: [8, 20])
+            default:
+                let why = scheduleWhy(ask, r, on: p) ?? Texts.manageUnreached("timeout")
+                // 那一页已经关了的在底下说
+                if open { d.error = why } else { showToast(Texts.scheduleNotSaved(d.name) + why, .warning) }
+            }
+        }
+    }
+
+    /// 打开一次运行的详情：先显示列表里的那一份，全文再要一次
+    func openScheduleRun(_ r: ScheduleRun, on p: Peer) {
+        let page = ScheduleRunPage(peer: p, run: r)
+        scheduleRunFor = page
+        loadScheduleRun(page)
+    }
+
+    func loadScheduleRun(_ page: ScheduleRunPage) {
+        Task { await fetchScheduleRun(page) }
+    }
+
+    /// 要全文（打开时、这一次又变了、下拉）；正在要的时候又要了，这一次回来再要一次。看不到账号的那几次只有列表里的那些
+    func fetchScheduleRun(_ page: ScheduleRunPage) async {
+        if page.run.hidden {
+            if let now = schedules[page.peer.pid]?.run(page.run.id) { page.take(now) }
+            return
+        }
+        if page.loading {
+            page.again = true
+            return
+        }
+        page.loading = true
+        defer { page.loading = false }
+        repeat {
+            page.again = false
+            guard let l = listings[page.peer.pid]?.launcher, l.info.canManage else {
+                page.error = Texts.manageUnreached("no_session")
+                return
+            }
+            let b = backend
+            await joinGap(page.peer)
+            let ask = ScheduleAsk.log(run: page.run.id)
+            let r = await b.schedule(peer: page.peer, launcher: l, ask: ask)
+            guard b === backend else { return }   // 中途切了演示
+            if case .run(let now) = r { page.take(now) } else if let why = scheduleWhy(ask, r, on: page.peer) { page.error = why }
+        } while page.again && scheduleRunFor === page
+    }
+
+    /// 详情那一页上 cca 问的（不要这些改动了）：同意了带着同意再请一次
+    func answerScheduleDrop(_ page: ScheduleRunPage, yes: Bool) {
+        page.ask = nil
+        if yes { schedule(.drop(run: page.run.id, granted: true), on: page.peer, page: page) }
+    }
+
+    /// 接着看一次运行的会话（还开着的）：打开它的终端。列表里还没有它的（刚起来）照刚启动的那样接
+    func openScheduleSession(_ r: ScheduleRun, on p: Peer) {
+        guard let sid = r.sid else { return }
+        scheduleRunFor = nil
+        if let s = listings[p.pid]?.sessions.first(where: { $0.sid == sid }) {
+            attach(s, on: p, readOnly: false)
+            return
+        }
+        openFresh(sid, SessionInfo(machine: p.name, tool: r.tool ?? "", name: r.accountName ?? "", cwd: r.dir ?? "",
+                                   since: r.beganEpoch ?? Date().timeIntervalSince1970, viewOnly: false, aid: "", topic: r.name), on: p)
+    }
+
+    /// 结束了的会话请电脑续接（「会话与评审」里的「续接」同一路）；接不了的是 nil
+    func scheduleSession(_ r: ScheduleRun, on p: Peer) -> PastSession? {
+        guard let resume = r.resume, let tool = r.tool, resumer(p) != nil else { return nil }
+        return PastSession(peer: p, tool: tool, resume: resume, topic: r.name, dir: r.dir)
     }
 
     // MARK: 多账号协作的看板、判别器（Swarm.swift；Mac App「协作」一节的「看板」「判别器…」）

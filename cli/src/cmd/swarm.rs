@@ -4,29 +4,33 @@
 //!
 //! - `state.rs`：一次协作的记录（`~/.cca/swarm/<编号>/swarm.json`）；`git.rs`：worktree、改动、提交；`reply.rs`：队员最后一轮的回复；
 //!   `quota.rs`：圈定的账号各剩多少额度；`mcp.rs`：领队、队员的 MCP 服务；`board.rs`：共享的看板和钩子；`inject.rs`：看板接进三种
-//!   工具（钩子、Codex 的信任记录、agy 的插件）；`route.rs`：判别器（一件活交给哪个工具、哪个模型合适）
+//!   工具（钩子、Codex 的信任记录、agy 的插件）；`route.rs`：判别器（一件活交给哪个工具、哪个模型合适）；`crew.rs`：定时任务的宿主看队员
 //! - 队员的会话宿主是 `remote-host --headless --detach --swarm 编号:worker:名字`（remote/host.rs 的 `Worker`）：跟着领队走，记着这一轮
 //!   怎么样了
 
 mod board;
-mod git;
+mod crew;
+/// 队员的 worktree、分支：定时任务在单独的分支里做的也用它
+pub(crate) mod git;
 pub mod inject;
 mod mcp;
 pub mod quota;
-mod reply;
-mod result;
+/// 照会话记录读最后一轮的回复：定时任务的摘要也用它
+pub(crate) mod reply;
+pub(crate) mod result;
 mod route;
 mod state;
 
 pub use board::latest as board_latest;
-pub use mcp::lead_args;
-pub use reply::limit_of;
+pub use crew::{crew, Crew, Waiting};
+pub use mcp::{claude_knows_stop_failure, lead_args};
+pub use reply::{limit_of, worker_file};
 pub use result::{post_result, untrusted, Stopped};
-pub use state::lead_gone;
+pub use state::{lead_gone, over};
 
 use super::{arity, Cmd};
-use crate::cmd::remote::local::{self, Status};
-use crate::cmd::remote::spawn;
+use crate::cmd::remote::local::{self, Asked, Status};
+use crate::cmd::remote::{scheduled_apart, scheduled_retire, scheduled_run, scheduled_swept, spawn, SCHEDULE_INSIDE};
 use crate::cmd::session::proc_starts;
 use crate::cmd::table::account_named;
 use crate::cmd::usage::sync::Synced;
@@ -37,9 +41,10 @@ use crate::core::tool::{t, Using};
 use crate::dict;
 use crate::py::json;
 use crate::py::obj::{List, V};
+use crate::py::path;
 use crate::py::proc;
 use crate::py::rand::token_hex;
-use crate::py::time::time;
+use crate::py::time::{monotonic, sleep, time};
 use crate::py::{die, R};
 use state::{Allowed, Lead, Swarm, WorkerRec, SWARM_KEEP};
 pub use state::{MAX_DEFAULT, MAX_LIMIT};
@@ -130,7 +135,7 @@ pub fn template_specs(specs: &[String]) -> R<Vec<String>> {
 pub fn new_id() -> String {
     loop {
         let id = token_hex(8);
-        if state::load(&id).is_none() && !crate::py::path::exists(&state::dir_of(&id)) {
+        if state::load(&id).is_none() && !path::exists(&state::dir_of(&id)) {
             return id;
         }
     }
@@ -217,7 +222,7 @@ pub fn cmd_swarm_new(args: &[String]) -> R<()> {
     let start = proc_starts(&[pid]).get(&pid).copied().unwrap_or(0);
     let lead = Lead { tool: t().name.to_string(), key: args[0].clone(), pid, start };
     let allow = allowed(&args[4..], &lead)?;
-    let dir = crate::py::path::realpath(&args[2]);
+    let dir = path::realpath(&args[2]);
     let (repo, base) = git::repo_of(&dir).unwrap_or_default();
     let rows: Vec<String> =
         allow.iter().map(|a| format!("{} {}", quota::tool_named(&a.tool).map_or("", |x| x.label), quota::shown(&a.key))).collect();
@@ -227,7 +232,9 @@ pub fn cmd_swarm_new(args: &[String]) -> R<()> {
         return Ok(());
     }
     let keep = |k: &str| spawn::kept(k) || SWARM_KEEP.contains(&k);
-    let env: Vec<(String, String)> = proc::environ().into_iter().filter(|(k, _)| keep(k)).collect();
+    let mut env: Vec<(String, String)> = proc::environ().into_iter().filter(|(k, _)| keep(k)).collect();
+    // 领队就是定时任务开的：这时还没有 bash 给工具的那个变量
+    env.extend(scheduled_run().map(|run| (SCHEDULE_INSIDE.to_string(), run)));
     let sw = Swarm {
         id: given.unwrap_or_else(new_id),
         dir,
@@ -246,24 +253,48 @@ pub fn cmd_swarm_new(args: &[String]) -> R<()> {
     Ok(())
 }
 
-/// 结束一个队员的会话（不等它收场）
+/// 叫队员收场以后最多等这么久（秒）：里面的程序不理的，宿主过 `END_GRACE` 秒强行结束它，再留一点收尾
+const PART_WAIT: f64 = local::END_GRACE + 3.0;
+
+/// 结束一个队员的会话（不等它收场：[`parted`]）
 fn end_worker(w: &WorkerRec) {
-    let _ = local::tell(&local::dir(), &format!("{}.sock", local::short(&w.sid)), local::END, b"", None, 0.0);
+    let _ = local::tell(&local::dir(), &mcp::sock_of(w), local::END, b"", None, 0.0);
+}
+
+/// 记下协作结束了，结束还没结束的队员（worktree、分支、对话都留着）。返回全部队员；没有这次协作是 None
+fn dismiss(id: &str) -> Option<Vec<WorkerRec>> {
+    let workers = state::locked(id, |s| {
+        s.ended = true;
+        s.workers.clone()
+    })?;
+    workers.iter().filter(|w| !w.stopped).for_each(end_worker);
+    Some(workers)
+}
+
+/// 等这几个队员的会话都没了，最多 [`PART_WAIT`] 秒
+fn parted(workers: &[WorkerRec]) -> bool {
+    let end = monotonic() + PART_WAIT;
+    while workers.iter().any(running) {
+        if monotonic() >= end {
+            return false;
+        }
+        sleep(0.1);
+    }
+    true
+}
+
+/// 领队的会话要结束了（remote/host/job.rs）：叫队员都收场，等它们走了才回来。返回叫它们以前各在做什么
+pub fn part(id: &str) -> Crew {
+    let were = crew(id);
+    parted(&dismiss(id).unwrap_or_default());
+    were
 }
 
 /// `swarm-end 编号`：领队退出了（bash 的 `run_account` 收尾）。记下协作结束了，结束全部队员（worktree、分支、对话都留着）；
 /// 有过队员的话说一句（给 bash 原样打出来）
 pub fn cmd_swarm_end(args: &[String]) -> R<()> {
     arity("cmd_swarm_end", args, 1, 1)?;
-    let Some(workers) = state::locked(&args[0], |s| {
-        s.ended = true;
-        s.workers.clone()
-    }) else {
-        return Ok(());
-    };
-    for w in workers.iter().filter(|w| !w.stopped) {
-        end_worker(w);
-    }
+    let workers = dismiss(&args[0]).unwrap_or_default();
     if workers.is_empty() {
         return Ok(());
     }
@@ -281,9 +312,18 @@ pub fn cmd_swarm_end(args: &[String]) -> R<()> {
 
 /// 这台机器上一个会话的样子（找不到是 None）
 fn session_of(w: &WorkerRec) -> Option<Status> {
-    match local::ask_status(&local::dir(), &format!("{}.sock", local::short(&w.sid))) {
-        local::Asked::Alive(st) if st.meta.sid == w.sid => Some(*st),
+    match local::ask_status(&local::dir(), &mcp::sock_of(w)) {
+        Asked::Alive(st) if st.meta.sid == w.sid => Some(*st),
         _ => None,
+    }
+}
+
+/// 它的会话还在（一时没答的算在）
+fn running(w: &WorkerRec) -> bool {
+    match local::ask_status(&local::dir(), &mcp::sock_of(w)) {
+        Asked::Alive(st) => st.meta.sid == w.sid,
+        Asked::Busy => true,
+        Asked::Gone => false,
     }
 }
 
@@ -463,10 +503,7 @@ pub fn cmd_swarm_stop(args: &[String]) -> R<()> {
         });
         return Ok(());
     }
-    state::locked(&sw.id, |s| s.ended = true);
-    for w in sw.workers.iter().filter(|w| !w.stopped) {
-        end_worker(w);
-    }
+    dismiss(&sw.id);
     // 领队在会话宿主里（`--swarm 编号:lead`）：也结束它
     for s in local::sessions(false) {
         if s.meta.swarm.as_ref().is_some_and(|t| t.id == sw.id && !t.worker) {
@@ -476,47 +513,57 @@ pub fn cmd_swarm_stop(args: &[String]) -> R<()> {
     Ok(())
 }
 
-/// `swarm-clean 编号`：清掉结束了的协作留下的：没有没提交的改动的 worktree 删掉，分支上没有新提交的分支也删掉（有提交的分支留着：
-/// 那是队员的活）；都清干净了记录也删掉。还在进行的不清。说清楚了什么、留了什么
+/// `swarm-clean 编号`：清掉结束了的协作留下的（[`clean`]）。还在进行的不清。说清楚了什么、留了什么
 pub fn cmd_swarm_clean(args: &[String]) -> R<()> {
     arity("cmd_swarm_clean", args, 1, 1)?;
     let sw = swarm_named(&args[0])?;
     if active(&sw) {
         return die("这次协作还在进行（领队还开着）：先结束它（cca swarm stop）");
     }
+    clean(&sw, |said| crate::out!("{said}"));
+    Ok(())
+}
+
+/// 定时任务开的协作（remote/schedule/branch.rs 的 `sweep`）：那一次收拾掉了，留下的照 `swarm-clean` 清一遍，不用人来一个个清。还开着的不管
+pub fn tidy(id: &str) {
+    if let Some(sw) = state::load(id).filter(|sw| !active(sw)) {
+        clean(&sw, |_| {});
+    }
+}
+
+/// 领队直接在你的文件夹里做的（定时任务关掉了「单独的分支」）：队员的改动各在哪里；没有的是空的
+pub fn left(id: &str) -> String {
+    let Some(sw) = state::load(id).filter(|sw| !sw.repo.is_empty()) else { return String::new() };
+    let all = sw.workers.iter().filter(|w| !w.branch.is_empty()).map(|w| (w.dir.clone(), w.branch.clone()));
+    scheduled_apart(&sw.repo, &all.collect::<Vec<_>>(), "在")
+}
+
+/// 清掉一次协作留下的：队员的 worktree 收掉（没提交的、只在那里有的，或者有人在里面开着程序的，整个留着，说为什么），分支上没有别处没有的提交的也
+/// 收掉（有的留着：那是队员的活）；都收掉了记录也删掉
+fn clean(sw: &Swarm, say: impl Fn(String)) {
+    sw.workers.iter().filter(|w| running(w)).for_each(end_worker);
+    parted(&sw.workers);
+    let all: Vec<&WorkerRec> = sw.workers.iter().filter(|w| !w.branch.is_empty()).collect();
+    let gone = !path::isdir(&sw.repo);
+    // 在定时任务单独检出来的那一份里的：它收拾掉了，队员的也跟着没了
+    if gone && !all.is_empty() && !scheduled_swept(&sw.repo) {
+        say(format!("仓库不在了（{}）：队员的 worktree、分支没有动", sw.repo));
+    }
     let mut kept = 0;
-    for w in sw.workers.iter().filter(|w| !w.branch.is_empty()) {
-        if session_of(w).is_some() {
-            end_worker(w);
-        }
-        if crate::py::path::isdir(&w.dir) {
-            match git::pending(&w.dir) {
-                Some(p) if p.is_empty() => {}
-                _ => {
-                    crate::out!("留着 {}：worktree 里有没提交的改动（{}）", w.name, w.dir);
-                    kept += 1;
-                    continue;
-                }
+    for w in all.into_iter().filter(|_| !gone) {
+        match scheduled_retire(&sw.repo, &w.dir, &w.branch, w.since, &sw.base) {
+            Ok(left) if left.is_empty() => {}
+            Ok(left) => say(format!("删了 {} 的 worktree，分支 {} 上有提交，留着", w.name, left.join("、"))),
+            Err(why) => {
+                say(format!("留着 {}：{why}（{}）", w.name, w.dir));
+                kept += 1;
             }
-        }
-        let has_commits = !git::commits(&w.dir, &sw.base).is_empty()
-            || git::git(&sw.repo, &["log", "--oneline", "-1", &format!("{}..{}", sw.base, w.branch)], 30.0)
-                .is_some_and(|r| r.ok() && !r.out.trim().is_empty());
-        let branch = if has_commits { "" } else { w.branch.as_str() };
-        if !git::remove_worktree(&sw.repo, &w.dir, branch) {
-            crate::out!("没清掉 {} 的 worktree（{}）", w.name, w.dir);
-            kept += 1;
-            continue;
-        }
-        if has_commits {
-            crate::out!("删了 {} 的 worktree，分支 {} 上有提交，留着", w.name, w.branch);
         }
     }
     if kept == 0 {
         let _ = std::fs::remove_dir_all(state::dir_of(&sw.id));
-        crate::out!("清好了：协作 {} 的记录也删了", sw.id);
+        say(format!("清好了：协作 {} 的记录也删了", sw.id));
     }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -9,7 +9,8 @@
 //!   像 agy 画状态栏那样起 `$CCA_HELPER agy-statusline 账号 会话标记`（stdin 是状态栏的 JSON：working，做完了 idle、出错了 error、
 //!   等确认 tool_confirmation_pending），带着 `CCA_AGY_NOTE_WAIT=0`（排上的通知当场推）
 //!
-//! 用法：cca-test fake-agent 脚本的路径 [codex|agy] @账号 -- 参数…（脚本两行，exec 过来：像 kit::term::write_client 那样）
+//! 用法：cca-test fake-agent 脚本的路径 [codex|agy] [swarm] @账号 [--allow … --max N --id 编号] -- 参数…（脚本两行，exec 过来：像
+//! kit::term::write_client 那样）
 //!
 //! 一启动在 `$HOME/agent.log` 里记一行 JSON（tool、key、args、cwd、env：整个环境），在终端里说 `<agent 工具 账号>`、开括号粘贴
 //! （`SAY` 照它把话包起来），然后把开场白（Claude Code、Codex 是 `--` 后面那一个，Antigravity 是 `--prompt-interactive=` 的值）当头
@@ -18,16 +19,32 @@
 //!   @write 相对路径 内容   在工作目录里写这个文件（内容后面加一个换行）
 //!   @reply 文字           这一轮最后的回复（没写是「做完了」）
 //!   @limit               这一轮额度用完了（API 报 429 那样）
-//!   @ask                 这一轮停在确认框上
+//!   @ask [quiet]         这一轮停在确认框上；quiet：没有钩子来说（用户的设置里关了钩子的 Claude Code）
+//!   @no                  （停在确认框上时在终端里打的，单独一行）在确认框上选了「不许」：像下面 @esc 那样停下来
 //!   @flag [类别]          这一轮被 Claude 的 safeguards 拦下（只有 Claude Code；类别没写是 cyber）：会话记录照 2.1.341 写，重试一次
 //!                        还拦、换成 Opus 4.8 做完；和 @ask 一起是停在「换模型还是改了重试」上（Notification 的 permission_prompt）
 //!   @hang                这一轮一直不完
+//!   @esc [early]         这一轮做到一半被按 Esc 打断了：停下来，什么都不说（Claude Code 的 Stop 钩子、Codex 的 done 都没有），只在会话记录
+//!                        里记一条（照 2.1.358、0.174.0 的）；early：一个字都还没回就按的，Claude Code 连记录里都没有
+//!   @dialog 文字          （只认开场白里的）先停在启动时问的一样上：终端标题、状态都还没有，打了回车才开始头一轮
 //!   @sleep 秒            做完以前等这么久
-//!   @exit N              马上退出，退出码 N
+//!   @until 名字          做完以前等 `$HOME/名字` 这个文件出现（用例说什么时候接着做，最多 2 分钟）
+//!   @exit N              马上退出，退出码 N（这一轮还没开始）
+//!   @quit N              这一轮做到一半（开始了、@sleep 过了）自己退出，退出码 N
 //!   @post 给谁 文字       经这个队员自己的 MCP 服务（cca 交给工具的那一份：Claude Code 的 --mcp-config=、Codex 的
 //!                        -c mcp_servers.cca_swarm.args=、agy 是 worktree 里插件的 mcp_config.json）在看板上贴一句；给谁是 lead、
 //!                        队员的名字，* 是大家。在终端里说 `<post #编号>` 或者 `<post refused 那句话>`
 //!   @board               经同一个 MCP 服务看看板（swarm_board）：说 `<board 最新的编号>`，再一行一条 `<| 那一行>`
+//!   @start 工具 账号 话   当领队的（`cca [codex] swarm @账号 --id 编号 …`：一启动像 bash 的 `cmd_swarm` 那样开好协作）派一个队员，话里的
+//!                        几行用「；」隔开。在终端里说 `<start 名字>` 或者 `<start refused 那句话>`
+//!   @take 队员            当领队的：等那个队员停下来，要它的改动（swarm_commit）。说 `<take 提交号>` 或者 `<take refused 那句话>`
+//!   @schedule 参数…       在会话里跑 `$CCA_HELPER remote-schedule 参数…`（空格隔开；@template 是 remote-template）：退出码和它说的在
+//!                        `$HOME/schedule.log` 里记一行 JSON
+//!
+//! 没有人看着的会话（环境里有 `CCA_SCHEDULED`：定时任务的，tests/schedule.rs；`CCA_SWARM_WORKER`：协作的队员）另照真的那样在终端里说在不在干活：
+//! Claude Code 在终端标题前面（◐ 在干活；✳ 停着，停在确认框上也是；Stop 钩子跑着时还是 ◐），Antigravity 报 OSC 7501（真的要
+//! `AGY_CLI_OSC7501=on`，bash 的 `agy_env` 给）。定时任务的一启动先照 `$HOME/agent-fails`（一行一个账号的键）看这个账号起不起得来：在里面的
+//! 说一句就退出（退出码 1；后面带着 `|原因码` 的，像 cca 那样另记一条 fail 事件）
 //!
 //! 每一轮开头在终端里说 `<turn N>`，完了说 `<done N>`、`<limit N>`、`<ask N>` 或者 `<hang N>`（每句以 \r\n 结尾）。读到头退出码 9。
 
@@ -35,7 +52,7 @@ use kit::json::{Obj, Value};
 use kit::{list, obj};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const CMDS: &[(&str, crate::Run)] = &[("fake-agent", run)];
 
@@ -50,6 +67,13 @@ struct Agent {
     turns: u32,
     /// 起它的参数（找协作的 MCP 服务）
     args: Vec<String>,
+    /// 当领队的：领队的 MCP 服务的命令
+    lead: Option<String>,
+}
+
+/// 没有人看着的会话：cca 看它在终端里说的
+fn unattended() -> bool {
+    ["CCA_SCHEDULED", "CCA_SWARM_WORKER"].iter().any(|k| !env(k).is_empty())
 }
 
 fn say(text: &str) {
@@ -129,6 +153,9 @@ impl Agent {
     /// 这个队员的 MCP 服务的命令（`/bin/sh -c` 的那一句）：Claude Code 在 --mcp-config= 的 JSON 里，Codex 在
     /// `-c mcp_servers.cca_swarm.args=[…]`（值是 JSON 的写法），agy 在 worktree 里插件的 mcp_config.json
     fn mcp_command(&self) -> Option<String> {
+        if self.lead.is_some() {
+            return self.lead.clone();
+        }
         let from_doc =
             |doc: &Value| doc.get("mcpServers")?.get("cca_swarm")?.get("args")?.list().get(1).map(|c| c.str().to_string());
         match self.tool.as_str() {
@@ -216,7 +243,22 @@ impl Agent {
         }
     }
 
+    /// Claude Code 的终端标题：前面的记号说在不在干活
+    fn mark(&self, mark: &str) {
+        if self.tool == "claude" && unattended() {
+            raw(&format!("\x1b]0;{mark} 手上的活\x07"));
+        }
+    }
+
     fn agy_status(&self, state: &str, ask: bool) {
+        if unattended() {
+            let word = match state {
+                _ if ask => "blocked:kind=question",
+                "working" => "working",
+                _ => "done",
+            };
+            raw(&format!("\x1b]7501;app=antigravity:state={word}\x07"));
+        }
         let ident = kit::sandbox::ident(kit::sandbox::email_of(&self.key));
         let mut d = Obj::new();
         d.insert("agent_state", state);
@@ -228,12 +270,55 @@ impl Agent {
         helper(&["agy-statusline", &ident, &self.mark], &Value::Obj(d), &[("CCA_TOOL", "agy"), ("CCA_AGY_NOTE_WAIT", "0")]);
     }
 
+    /// 用户打断了这一轮。asked：停在确认框上时（选了「不许」）
+    fn cut(&self, asked: bool) {
+        let log = self.transcript();
+        let user = |block: Value| obj! { "type" => "user", "message" => obj! { "role" => "user", "content" => list![block] } };
+        match self.tool.as_str() {
+            "codex" => {
+                let stop = obj! { "type" => "turn_aborted", "reason" => "interrupted" };
+                append(&log, &obj! { "type" => "event_msg", "payload" => stop });
+                raw("\x1b]7501;state=idle:app=codex\x1b\\");
+            }
+            "agy" => self.agy_status("idle", false),
+            _ => {
+                let mut text = "[Request interrupted by user]";
+                if asked {
+                    text = "[Request interrupted by user for tool use]";
+                    let said = "The user doesn't want to proceed with this tool use.";
+                    append(
+                        &log,
+                        &user(
+                            obj! { "type" => "tool_result", "tool_use_id" => self.call(), "is_error" => true, "content" => said },
+                        ),
+                    );
+                } else {
+                    let said = list![obj! { "type" => "text", "text" => "做到一半" }];
+                    append(
+                        &log,
+                        &obj! { "type" => "assistant", "message" => obj! { "role" => "assistant", "content" => said }, "isAbortedMidStream" => true },
+                    );
+                }
+                append(&log, &user(obj! { "type" => "text", "text" => text }));
+                self.mark("\u{2733}");
+            }
+        }
+    }
+
+    /// 这一轮停在确认框上的那个工具的编号（Claude Code）
+    fn call(&self) -> String {
+        format!("toolu_fake_{}", self.turns)
+    }
+
     /// 一轮：照话里的指令做，写会话记录，照这种工具的路子说这一轮怎么样了
     fn turn(&mut self, text: &str) {
         self.turns += 1;
         let n = self.turns;
         let (mut reply, mut limit, mut ask, mut hang, mut sleep) = ("做完了".to_string(), false, false, false, 0.0);
+        let (mut esc, mut early, mut silent) = (false, false, false);
+        let mut until: Option<PathBuf> = None;
         let mut flag: Option<String> = None;
+        let mut quit: Option<i32> = None;
         for line in text.lines().map(str::trim) {
             let (word, rest) = line.split_once(' ').map_or((line, ""), |(w, r)| (w, r.trim()));
             match word {
@@ -247,10 +332,12 @@ impl Agent {
                 }
                 "@reply" => reply = rest.to_string(),
                 "@limit" => limit = true,
-                "@ask" => ask = true,
+                "@ask" => (ask, silent) = (true, rest == "quiet"),
                 "@flag" => flag = Some(if rest.is_empty() { "cyber" } else { rest }.to_string()),
                 "@hang" => hang = true,
+                "@esc" => (esc, early) = (true, rest == "early"),
                 "@sleep" => sleep = rest.parse::<f64>().unwrap_or(0.0),
+                "@until" => until = Some(PathBuf::from(env("HOME")).join(rest)),
                 "@post" => {
                     let (to, body) = rest.split_once(' ').unwrap_or((rest, ""));
                     let mut a = Obj::new();
@@ -272,6 +359,39 @@ impl Agent {
                     }
                     Err(e) => say(&format!("<board refused {e}>")),
                 },
+                "@start" => {
+                    let mut of = rest.splitn(3, ' ').map(str::to_string);
+                    let (tool, account, task) = (of.next(), of.next(), of.next().unwrap_or_default().replace('；', "\n"));
+                    match self.mcp("swarm_start", obj! { "tool" => tool, "account" => account, "task" => task }) {
+                        Ok(v) => say(&format!("<start {}>", v["name"].str())),
+                        Err(e) => say(&format!("<start refused {e}>")),
+                    }
+                }
+                "@take" => {
+                    let take = || self.mcp("swarm_commit", obj! { "worker" => rest, "message" => "领队要的" });
+                    let mut got = take();
+                    while got.as_ref().is_err_and(|e| e.contains("还在干活")) {
+                        std::thread::sleep(Duration::from_millis(200));
+                        got = take();
+                    }
+                    match got {
+                        Ok(v) => say(&format!("<take {}>", v["commit"].str())),
+                        Err(e) => say(&format!("<take refused {e}>")),
+                    }
+                }
+                "@schedule" | "@template" => {
+                    let mut cmd = std::process::Command::new(env("CCA_HELPER"));
+                    cmd.arg(word.replace('@', "remote-")).args(rest.split_whitespace()).stdin(std::process::Stdio::null());
+                    let (code, said) = match cmd.output() {
+                        Ok(o) => {
+                            let all = [o.stdout, o.stderr].concat();
+                            (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&all).into_owned())
+                        }
+                        Err(e) => (-1, e.to_string()),
+                    };
+                    append(&PathBuf::from(env("HOME")).join("schedule.log"), &obj! { "code" => code, "said" => said });
+                }
+                "@quit" => quit = Some(rest.parse().unwrap_or(0)),
                 "@exit" => {
                     say(&format!("<exit {rest}>"));
                     std::process::exit(rest.parse().unwrap_or(0));
@@ -280,6 +400,7 @@ impl Agent {
             }
         }
         say(&format!("<turn {n}>"));
+        self.mark("\u{25d0}");
         let log = self.transcript();
         match self.tool.as_str() {
             "codex" => {
@@ -304,8 +425,27 @@ impl Agent {
         if sleep > 0.0 {
             std::thread::sleep(Duration::from_secs_f64(sleep));
         }
+        if let Some(gate) = until {
+            let end = Instant::now() + Duration::from_secs(120);
+            while !gate.exists() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        if let Some(code) = quit {
+            say(&format!("<quit {n}>"));
+            std::process::exit(code);
+        }
         if hang {
             say(&format!("<hang {n}>"));
+            return;
+        }
+        if esc {
+            if early && self.tool == "claude" {
+                self.mark("\u{2733}");
+            } else {
+                self.cut(false);
+            }
+            say(&format!("<esc {n}>"));
             return;
         }
         let cwd = self.cwd.to_string_lossy().into_owned();
@@ -400,7 +540,21 @@ impl Agent {
                     obj! { "hook_event_name" => "Stop", "session_id" => self.session.as_str(), "cwd" => cwd.as_str(),
                     "last_assistant_message" => reply.as_str() }
                 };
-                helper(&["remote-hook"], &hook, &[]);
+                if ask {
+                    if flag.is_none() {
+                        let input = obj! { "command" => "rm -rf build" };
+                        let call = list![obj! { "type" => "tool_use", "id" => self.call(), "name" => "Bash", "input" => input }];
+                        append(
+                            &log,
+                            &obj! { "type" => "assistant", "message" => obj! { "role" => "assistant", "content" => call } },
+                        );
+                    }
+                    self.mark("\u{2733}");
+                }
+                if !silent {
+                    helper(&["remote-hook"], &hook, &[]);
+                }
+                self.mark("\u{2733}");
             }
         }
         let what = if ask {
@@ -414,6 +568,18 @@ impl Agent {
     }
 }
 
+/// 像 bash 的 `cmd_swarm` 那样开一次协作，领队是这个进程：给出领队的 MCP 服务的命令。opts 是 `--allow … --max N --id 编号`
+fn open_swarm(cca: &str, tool: &str, key: &str, cwd: &Path, opts: &[String]) -> Option<String> {
+    let of = |name: &str| opts.iter().position(|o| o == name).and_then(|i| opts.get(i + 1)).cloned().unwrap_or_default();
+    let (helper, id, pid) = (env("CCA_HELPER"), of("--id"), std::process::id().to_string());
+    let mut cmd = std::process::Command::new(&helper);
+    cmd.args(["swarm-new", "--id", &id, key, &pid]).arg(cwd).args([of("--max"), of("--allow")]);
+    let out = cmd.env("CCA_TOOL", tool).env("CCA_SELF", cca).output().ok()?;
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let seal = said.lines().find_map(|l| l.strip_prefix("SWARM_SEAL="))?.trim_matches('\'');
+    Some(format!("CCA_TOOL={tool} CCA_SELF='{cca}' '{helper}' swarm-mcp {id} {seal}; exit $?"))
+}
+
 /// 括号粘贴的开头、结尾
 const PASTE_ON: &str = "\x1b[200~";
 const PASTE_OFF: &str = "\x1b[201~";
@@ -424,11 +590,16 @@ fn run(a: &[String]) -> i32 {
         Some("codex" | "agy") => args.remove(0),
         _ => "claude".to_string(),
     };
+    let lead = args.first().map(String::as_str) == Some("swarm");
+    if lead {
+        args.remove(0);
+    }
     let Some(key) = args.first().and_then(|k| k.strip_prefix('@')).map(str::to_string) else {
         eprintln!("fake-agent：要 @账号");
         return 2;
     };
     args.remove(0);
+    let swarm: Vec<String> = args.drain(..if lead { args.iter().position(|x| x == "--").unwrap_or(0) } else { 0 }).collect();
     if args.first().map(String::as_str) == Some("--") {
         args.remove(0);
     }
@@ -448,11 +619,33 @@ fn run(a: &[String]) -> i32 {
     let line = obj! { "tool" => tool.as_str(), "key" => key.as_str(), "args" => Value::List(args.iter().map(|x| Value::from(x.as_str())).collect()),
     "cwd" => cwd.to_string_lossy().into_owned(), "env" => Value::Obj(e) };
     append(&PathBuf::from(env("HOME")).join("agent.log"), &line);
-    let mut agent = Agent { tool, key, cwd, session, mark: kit::crypto::token_hex(8), turns: 0, args };
+    let fails = std::fs::read_to_string(PathBuf::from(env("HOME")).join("agent-fails")).unwrap_or_default();
+    let fail = fails.lines().map(|l| l.split_once('|').unwrap_or((l, ""))).find(|(k, _)| *k == key);
+    if let Some((_, code)) = fail.filter(|_| !env("CCA_SCHEDULED").is_empty()) {
+        if code.is_empty() {
+            say("出口检测没过：连不上");
+        } else {
+            let text = "出口被封过号的账号用过";
+            append(&PathBuf::from(env("CCA_EVENTS")), &obj! { "v" => 1, "ev" => "fail", "code" => code, "message" => text });
+            say(text);
+        }
+        return 1;
+    }
+    let lead = lead.then(|| open_swarm(&a[0], &tool, &key, &cwd, &swarm)).flatten();
+    let mut agent = Agent { tool, key, cwd, session, mark: kit::crypto::token_hex(8), turns: 0, args, lead };
     say(&format!("<agent {} {}>", agent.tool, agent.key));
     raw("\x1b[?2004h");
-    agent.turn(&opening);
     let stdin = std::io::stdin();
+    if let Some(what) = opening.lines().find_map(|l| l.trim().strip_prefix("@dialog ")) {
+        if !env("CCA_SCHEDULED").is_empty() {
+            let (pid, sid) = (std::process::id().to_string(), env("CCA_REMOTE_HOSTED"));
+            helper(&["session-open", &agent.key, &pid, "--sid", &sid], &Value::Null, &[("CCA_TOOL", &agent.tool)]);
+            // cca 起工具以前记的那一笔
+        }
+        say(what);
+        let _ = stdin.lock().read_line(&mut String::new());
+    }
+    agent.turn(&opening);
     let mut pasted: Option<String> = None;
     loop {
         let mut buf = String::new();
@@ -477,8 +670,13 @@ fn run(a: &[String]) -> i32 {
             continue;
         }
         let text = text.replace(PASTE_ON, "").replace(PASTE_OFF, "");
-        if !text.trim().is_empty() {
-            agent.turn(&text);
+        match text.trim() {
+            "" => {}
+            "@no" => {
+                agent.cut(true);
+                say(&format!("<no {}>", agent.turns));
+            }
+            _ => agent.turn(&text),
         }
     }
 }

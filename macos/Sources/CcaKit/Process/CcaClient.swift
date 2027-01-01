@@ -285,6 +285,25 @@ enum CcaCommand: Sendable, Hashable {
     case swarmRouteSet(kind: String, models: [String])
     /// 偏好表回到 cca 默认的（`cca swarm route --reset`）：不用同意
     case swarmRouteReset
+    /// 这台 Mac 上的定时任务（`cca schedule list --json`，PROTOCOL 9.8）：任务、每个任务最近几次、现成的任务。只读、不联网、不查额度。要 `hello.schedule`（下面几条
+    /// 都是）。和工具无关，没有前缀
+    case scheduleList
+    /// 一次运行，它最后说的话是全文（`cca schedule log <运行> --json`）：只读
+    case scheduleLog(run: String)
+    /// 现在会用哪个账号（`cca schedule pick <模板>|--tool <工具> [--account <账号>] --json`）：太旧的额度先重新查，最多 4 个账号
+    case schedulePick(ScheduleSession, account: String?)
+    /// 加一个、改一个定时任务（`cca schedule add|edit <任务> 选项…`，选项见 `ScheduleDraft.options`）：不用同意，emit `schedule_updated`
+    case scheduleSave(task: String?, options: [String])
+    /// 打开、关掉一个任务（`cca schedule on|off <任务>`）
+    case scheduleSwitch(task: String, on: Bool)
+    /// 删掉一个任务和它的记录（`cca schedule rm <任务>`；界面先问过）：还没合并的分支留在仓库里
+    case scheduleRemove(task: String)
+    /// 现在就跑一次（`cca schedule run <任务>`）：起了就回来，不等它做完
+    case scheduleRun(task: String)
+    /// 一次运行的改动合进仓库现在的分支（`cca schedule merge <运行>`：只在这台 Mac 上，不推送）；不要了（`cca schedule drop <运行>`：先发 `consent.schedule_drop`，
+    /// 范围是运行的编号，同意了重跑才删分支）
+    case scheduleMerge(run: String)
+    case scheduleDrop(run: String)
     /// 一个 Team 的设备和配置（`cca team devices <Team> --json`，PROTOCOL 4.14；只有管理员的设备问得到）：和服务器对一遍，可能发布。
     /// auto：这一页看得见时自己查的（低优先级）
     case teamDevices(team: String, auto: Bool)
@@ -356,7 +375,8 @@ enum CcaCommand: Sendable, Hashable {
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteDirs, .remoteLaunch, .remoteManage, .remoteProjects, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
              .teamForwarders, .teamMailOff, .teamMailDefault, .teamPasswordOff, .teamIOS, .teamExport, .teamImport, .teamDropped, .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet,
-             .swarmList, .swarmStop, .swarmClean, .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset: return nil
+             .swarmList, .swarmStop, .swarmClean, .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset,
+             .scheduleList, .scheduleLog, .schedulePick, .scheduleSave, .scheduleSwitch, .scheduleRemove, .scheduleRun, .scheduleMerge, .scheduleDrop: return nil
         }
     }
 
@@ -371,7 +391,8 @@ enum CcaCommand: Sendable, Hashable {
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteDirs, .remoteLaunch, .remoteManage, .remoteProjects, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
              .teamForwarders, .teamMailOff, .teamMailDefault, .teamPasswordOff, .teamIOS, .teamExport, .teamImport, .teamDropped, .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet,
-             .swarmList, .swarmStop, .swarmClean, .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset: return nil
+             .swarmList, .swarmStop, .swarmClean, .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset,
+             .scheduleList, .scheduleLog, .schedulePick, .scheduleSave, .scheduleSwitch, .scheduleRemove, .scheduleRun, .scheduleMerge, .scheduleDrop: return nil
         }
     }
 
@@ -535,6 +556,21 @@ enum CcaCommand: Sendable, Hashable {
         case .swarmRoute: return ["swarm", "route", "--show", "--json"]
         case .swarmRouteSet(let kind, let models): return ["swarm", "route", "--set", kind] + (models.isEmpty ? [] : [models.joined(separator: ",")])
         case .swarmRouteReset: return ["swarm", "route", "--reset"]
+        case .scheduleList: return ["schedule", "list", "--json"]
+        case .scheduleLog(let run): return ["schedule", "log", run, "--json"]
+        case .schedulePick(let s, let account):
+            let who: [String]
+            switch s {
+            case .template(let id): who = [id]
+            case .tool(let t): who = ["--tool", t.rawValue]
+            }
+            return ["schedule", "pick"] + who + (account.map { ["--account", $0] } ?? []) + ["--json"]
+        case .scheduleSave(let task, let options): return ["schedule"] + (task.map { ["edit", $0] } ?? ["add"]) + options
+        case .scheduleSwitch(let task, let on): return ["schedule", on ? "on" : "off", task]
+        case .scheduleRemove(let task): return ["schedule", "rm", task]
+        case .scheduleRun(let task): return ["schedule", "run", task]
+        case .scheduleMerge(let run): return ["schedule", "merge", run]
+        case .scheduleDrop(let run): return ["schedule", "drop", run]
         }
     }
 
@@ -588,6 +624,10 @@ enum CcaCommand: Sendable, Hashable {
         case .swarmStop: return 40   // 结束队员（各等宿主收场），在会话宿主里的领队也结束
         case .swarmClean: return 120   // 删 git worktree、分支
         case .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset: return 15   // 只读写这台 Mac 上的文件
+        case .scheduleList, .scheduleLog: return 30   // 只读这台 Mac 上的文件
+        case .schedulePick: return 260   // 太旧的额度要重新查：一个接一个，最多 6 个账号，180 秒以后不再查下一个，一个最多 60 秒
+        case .scheduleSave, .scheduleSwitch, .scheduleRemove, .scheduleRun: return 40   // 改任务，再照它装上 / 卸掉启动器（launchctl）
+        case .scheduleMerge, .scheduleDrop: return 120   // 在仓库里合并、删 worktree 和分支
         }
     }
 
@@ -603,9 +643,10 @@ enum CcaCommand: Sendable, Hashable {
              .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .riskIntercept, .riskWatch, .riskSafeguard, .riskKnob, .riskDefault, .riskUnmute, .riskBan, .riskUnban, .riskMark, .reviewer, .reviewerKnob, .relayTest, .mailForget, .mailTrustForwarderOff, .iosAuto, .iosForget, .iosScreen, .iosHelper, .exitTz, .fingerprint, .fpThreshold, .browserConfig, .browserKernelAuto, .browserSync, .browserSyncAll,
              .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteReview, .remoteReviewNew, .remoteShares, .remoteShare, .remoteShareLink, .remoteUnshare, .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteDirs, .remoteLaunch, .remoteManage, .remoteProjects,
              .remoteStart, .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport, .swarmList, .swarmStop,
-             .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset: return false
+             .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset,
+             .scheduleList, .scheduleLog, .schedulePick, .scheduleSave, .scheduleSwitch, .scheduleRemove, .scheduleRun: return false
         case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamMailDefault, .teamPasswordOff, .teamIOS, .teamImport, .teamDropped,
-             .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet, .iosImport, .swarmClean: return true   // 改账号表、同步路由器、删 worktree：半路杀掉会留下一半
+             .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet, .iosImport, .swarmClean, .scheduleMerge, .scheduleDrop: return true   // 改账号表、同步路由器、合并、删 worktree：半路杀掉会留下一半
         }
     }
 
@@ -637,14 +678,15 @@ enum CcaCommand: Sendable, Hashable {
         case .relayTest: return nil   // 只读；AppModel 保证一次一个
         case .relayUse, .relayPrefer, .relaySpeed, .relayIPs: return "router-sync"   // 可能同步路由器：和同步路由器排队
         case .fpThreshold: return "fp-threshold"
-        case .remoteList, .remoteTemplates, .swarmList: return nil   // AppModel 保证一次一个
+        case .remoteList, .remoteTemplates, .swarmList, .scheduleList, .scheduleLog, .schedulePick: return nil   // 只读：AppModel 保证同一份一次一个
         case .remoteShares: return nil   // 只读：AppModel 保证同一个弹层一次一个
         case .swarmBoard, .swarmBoardEntry, .swarmRoute: return nil   // 只读：AppModel 保证同一份一次一个
         case .swarmRouteSet, .swarmRouteReset: return "swarm-route"   // 改偏好表：一个接一个，最后改的写在最后
         case .remoteReview, .remoteReviewNew: return "remote-review"   // 定评审的意见、评审从头开始：一个接一个，不在改配对表、结束会话的后面排队（按了要马上有回话）
         case .remoteProjects, .remoteStart: return "remote-start"   // 问别的机器有哪些项目、在它上面起会话：一个接一个（那台机器的启动器 3 秒内只认同一台的一次），不和改配对表的排队
-        case .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteShare, .remoteShareLink, .remoteUnshare, .remoteLaunch, .remoteManage, .remoteTemplateSave, .remoteTemplateRemove, .remoteDirs, .swarmStop, .swarmClean:
-            return "remote"   // 改配对表、共享表、开关、模板、结束会话、改名、结束和清理协作：一个接一个
+        case .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteShare, .remoteShareLink, .remoteUnshare, .remoteLaunch, .remoteManage, .remoteTemplateSave, .remoteTemplateRemove, .remoteDirs, .swarmStop, .swarmClean,
+             .scheduleSave, .scheduleSwitch, .scheduleRemove, .scheduleRun, .scheduleMerge, .scheduleDrop:
+            return "remote"   // 改配对表、共享表、开关、模板、定时任务、结束会话、改名、结束和清理协作：一个接一个
         case .teamDevices: return nil   // AppModel 保证一次一个
         case .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport: return "team"   // 改管理员这边记着的设备、读它的配置：一个接一个
         case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamMailDefault, .teamPasswordOff, .teamIOS, .teamImport, .teamDropped,

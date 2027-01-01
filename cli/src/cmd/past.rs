@@ -1,6 +1,6 @@
 //! 续接以前的会话（`cca resume`；App「会话与评审」里的「续接」、手机上的都是它，docs/dev/accounts.md「续接以前的会话」）：照发布的会话
-//! 用量（cost/session-usage.json）和并行评审的记录（review/log.rs：折合金额关着时也有）认出近 30 天的一个会话是哪种工具的、原来在哪个文件夹、
-//! 用的是哪个账号，给出在那里用那个账号接着它的参数。
+//! 用量（cost/session-usage.json）、并行评审的记录（review/log.rs：折合金额关着时也有）和定时任务的记录（remote/schedule/again.rs）认出近 30 天的一个
+//! 会话是哪种工具的、原来在哪个文件夹、用的是哪个账号，给出在那里用那个账号接着它的参数。
 //!
 //! - 用哪个账号：最后用它的那个。不在账号表里了（`gone`）、Team 不再分配还没定删除还是保留（`dropped`）、认不出是谁的（`unknown`）要先选一个
 //! - 别的账号接着：Claude Code 的复制一份去掉原来账号的记号（启动时 `py claude-resume`，resume.rs），Codex 的 `fork`，agy 的对话各账号共用、
@@ -10,6 +10,7 @@
 use super::codex_resume::{ago, lines, path_tail};
 use super::cost::{agy as agy_db, cost_on, sessions_view, Published, SessOrder};
 use super::fingerprint::sample::claude_slug;
+use super::remote::ScheduledRuns;
 use super::review::{self, logs, Links, Logged};
 use super::session::cli_open_all;
 use super::settings::home_tilde;
@@ -64,6 +65,14 @@ impl Desk {
         Ok(Desk::new(&cfg_load()?, cli_open_all(), &Published::load(), logged))
     }
 
+    /// 定时任务跑过的也算上：用量、评审的记录里都没有的照它记的
+    pub fn with(mut self, ran: &ScheduledRuns) -> Desk {
+        for (id, last) in ran.last() {
+            self.last.entry(id).or_insert(last);
+        }
+        self
+    }
+
     pub fn gone(&self, tool: &Tool, id: &str) -> bool {
         self.gone.contains(&format!("{}:{id}", tool.name))
     }
@@ -85,6 +94,14 @@ impl Desk {
             "account" => some(account.filter(|_| why.is_none())), "why" => some(why), "was" => some(was.filter(|_| why.is_some())),
             "running" => self.open.contains(&key),
         }
+    }
+}
+
+#[cfg(test)]
+impl Desk {
+    pub fn test(last: &[(&str, Last)]) -> Desk {
+        let last = last.iter().map(|(id, l)| (id.to_string(), l.clone())).collect();
+        Desk { dropped: HashSet::new(), open: HashSet::new(), gone: HashSet::new(), last }
     }
 }
 
@@ -141,18 +158,19 @@ impl Miss {
     }
 }
 
-/// 近 30 天的会话（`cost_sessions[]` 那样的一项；只在评审的记录里有的少几项），最后使用的在前：只要 only 这种工具的（None：都要）。
+/// 近 30 天的会话（`cost_sessions[]` 那样的一项；只在评审、定时任务的记录里有的少几项），最后使用的在前：只要 only 这种工具的（None：都要）。
 /// 各张账号表要先读好（`ctx`）
 pub fn sessions(only: Option<&Tool>) -> R<Vec<Dict>> {
     let names: Vec<&str> = tools().iter().filter(|t| only.is_none_or(|o| o.kind == t.kind)).map(|t| t.name).collect();
-    let logged = logs();
-    let desk = Desk::now(&logged)?;
+    let (logged, ran) = (logs(), ScheduledRuns::load());
+    let desk = Desk::now(&logged)?.with(&ran);
     let rows = sessions_view(&names, usize::MAX, time(), SessOrder::Recent, &Links::new(&logged), &desk);
     let mut rows: Vec<Dict> = rows.iter().filter_map(|r| r.as_dict()).collect();
     let key = |r: &Dict| (r.str("tool"), r.str("id"));
-    let known: HashSet<_> = rows.iter().map(key).collect();
-    let more = review::sessions(&logged, &desk).into_iter().filter(|r| !known.contains(&key(r)));
-    rows.extend(more.filter(|r| r.str("tool").is_some_and(|t| names.contains(&&*t))));
+    let mut known: HashSet<_> = rows.iter().map(key).collect();
+    let more = review::sessions(&logged, &desk).into_iter().chain(ran.sessions(&desk));
+    let more = more.filter(|r| r.str("tool").is_some_and(|t| names.contains(&&*t)));
+    rows.extend(more.filter(|r| known.insert(key(r))));
     let last = |r: &Dict| r.get("last_epoch").and_then(|z| z.as_num()).unwrap_or(0.0);
     rows.sort_by(|a, b| last(b).total_cmp(&last(a)));
     Ok(rows)
@@ -193,7 +211,7 @@ pub fn look(r: &Dict) -> Result<Past, Miss> {
         Kind::Agy if !agy_db::conv_db(&agy_db::conv_dir(), &id).is_some_and(|db| path::isfile(&db)) => return Err(gone()),
         Kind::Agy => agy_dir(&id),
     };
-    if !dir.is_empty() && !path::isdir(&dir) {
+    if !dir.is_empty() && !path::isdir(&dir) && !super::remote::scheduled_back(tool, &id, &dir) {
         return Err(Miss::NoDir(dir));
     }
     let (account, why, was) = (get(&how, "account"), get(&how, "why"), get(&how, "was"));
@@ -308,7 +326,7 @@ pub fn cmd_past_find(args: &[String]) -> R<()> {
     let p = match pick(&rows, &args[0]).and_then(look) {
         Ok(p) => p,
         Err(Miss::NoRecord(why)) if !cost_on() => {
-            return fail(&Miss::NoRecord(format!("{why}。折合金额关着，只认得关掉以前统计过的和并行评审评过的")))
+            return fail(&Miss::NoRecord(format!("{why}。折合金额关着，只认得关掉以前统计过的、并行评审评过的和定时任务的")))
         }
         Err(miss) => return fail(&miss),
     };

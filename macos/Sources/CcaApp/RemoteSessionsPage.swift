@@ -3,6 +3,7 @@ import SwiftUI
 
 /// 「远程会话」一页（PROTOCOL 9）：这台 Mac 上和配对过的机器上可以接入的会话、配对过的机器；接入一个会话就是在这一页里开一块终端
 /// （`cca remote attach` 跑在 App 开的伪终端上，SwiftTerm 画）。有哪些会话、接不接得上、对方让做什么都是 cca 给的，这里不重算。
+/// cca 有定时任务（`hello.schedule`）时标题下面能换到「定时任务」（ScheduleList，PROTOCOL 9.8）。
 /// 可以同时接着几个：开着终端时页顶多出一排（`RemoteTabStrip`：会话列表、每个终端各一格），点哪个显示哪个，别的照样接着。
 /// 全屏显示（`AppModel.remoteFullScreenShown`）时只留终端：页顶那一排、终端上面那一行都收起来，整块是终端的黑底，窗口的标题换成这个会话
 /// （鼠标移到屏幕顶上、工具栏出来时看得到）。侧栏、工具栏、页顶的提示条在 MainWindow.swift 里收。
@@ -17,6 +18,8 @@ struct RemoteSessionsPage: View {
             if !model.remoteTerminals.isEmpty, !full { RemoteTabStrip() }
             if let t = shown {
                 RemoteTerminalPane(terminal: t).id(t.id)
+            } else if model.remoteViewShown == .schedule {
+                ScheduleList()
             } else {
                 RemoteSessionList()
             }
@@ -432,10 +435,7 @@ private struct RemoteSessionList: View {
         let snap = model.remote
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .center) { heading; Spacer(minLength: 20); refresh(snap) }
-                    VStack(alignment: .leading, spacing: 14) { heading; refresh(snap) }
-                }
+                RemotePageHeader(note: "关闭终端后会话仍会运行；可以在这里重新接入，也可以接入另一台已配对机器上的会话。") { refresh(snap) }
                 switchCard(snap.doc)
                 problems(snap)
                 TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -477,17 +477,6 @@ private struct RemoteSessionList: View {
             Button("取消", role: .cancel) { renaming.wrappedValue = nil }
         } message: { s in
             Text("「\(Texts.remoteTitle(s))」\(s.isLocal ? "" : "（在「\(nonEmpty(s.machine) ?? "另一台机器")」上）")。别名记在会话里：这台 Mac、别的机器、手机上都显示这个名字，会话结束后就没了。最多 \(RemoteSession.aliasMax) 个字。")
-        }
-    }
-
-    private var heading: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                Text("远程会话").font(.system(size: 24, weight: .semibold))
-                if model.remoteBusy { ProgressView().controlSize(.small) }
-            }
-            Text("关闭终端后会话仍会运行；可以在这里重新接入，也可以接入另一台已配对机器上的会话。")
-                .font(.callout).foregroundStyle(.secondary)
         }
     }
 
@@ -1071,7 +1060,7 @@ private struct RemotePeerLine: View {
         }
         .font(.callout)
         .padding(.leading, 30)   // 和机器的名字对齐（图标 20 + 间距 10）
-        .help(blocked ?? "打开以后，它能在手机上让这台 Mac 马上查一次用量、统计折合金额、开关远程会话和状态栏里的本次金额、改账号的别名（也能改回 Team 给的）和顺序、重置 ChatGPT 账号的额度（每次重置都先在手机上问）、换 Team 的代理中转和给它测速（要重载路由器的不在手机上做）")
+        .help(blocked ?? "打开以后，它能在手机上让这台 Mac 马上查一次用量、统计折合金额、开关远程会话和状态栏里的本次金额、改账号的别名（也能改回 Team 给的）和顺序、重置 ChatGPT 账号的额度（每次重置都先在手机上问）、换 Team 的代理中转和给它测速（要重载路由器的不在手机上做）\(model.scheduleAvailable ? "，看定时任务、合并或者不要它们做的改动（加、改、现在就跑还要允许它远程启动）" : "")")
     }
 }
 

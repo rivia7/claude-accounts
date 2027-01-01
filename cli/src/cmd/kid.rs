@@ -87,10 +87,15 @@ pub fn read_lines(from: impl std::io::Read + Send + 'static, mut each: impl FnMu
 
 /// 它退出了：cca 说的原因（`fail` 事件里的）
 pub fn failed_with(files: &str) -> Option<String> {
+    fail_event(files).map(|(_, text)| text)
+}
+
+/// 最后一条 `fail` 事件：原因码、说明
+pub fn fail_event(files: &str) -> Option<(String, String)> {
     let events = std::fs::read(format!("{files}.ev")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let fail = events.lines().rev().filter_map(|l| json::loads(l).ok().and_then(|v| v.as_dict()));
-    let fail = fail.filter(|d| d.str("ev").as_deref() == Some("fail")).find_map(|d| d.str("message"));
-    fail.filter(|m| !m.is_empty()).map(|m| m.to_string())
+    let fail = fail.filter(|d| d.str("ev").as_deref() == Some("fail")).find_map(|d| Some((d.str("code"), d.str("message")?)));
+    fail.filter(|(_, m)| !m.is_empty()).map(|(c, m)| (c.map(|c| c.to_string()).unwrap_or_default(), m.to_string()))
 }
 
 /// 它退出了：为什么（cca 说的，没有就是它自己最后说的一句）

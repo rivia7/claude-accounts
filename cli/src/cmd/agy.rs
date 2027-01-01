@@ -919,8 +919,9 @@ pub fn agy_launch_args(key: &str, args: &[String], inline: bool) -> (Vec<String>
         Err(why) => note(&why),
     };
     // 多账号协作的队员（无头的，没人答「Do you trust the contents of this project?」）：信任它的 worktree（父目录信任过也不算，
-    // docs/dev/swarm.md「worktree」）。用户自己信任的照留着（共享的 settings.json 不动）
-    if crate::py::proc::getenv("CCA_SWARM_WORKER").is_some_and(|w| !w.is_empty()) {
+    // docs/dev/swarm.md「worktree」），定时任务一样（主人给它定的文件夹）。用户自己信任的照留着（共享的 settings.json 不动）
+    let worker = crate::py::proc::getenv("CCA_SWARM_WORKER").is_some_and(|w| !w.is_empty());
+    if worker || super::remote::scheduled_run().is_some() {
         if let Ok(cwd) = std::env::current_dir() {
             let cwd = cwd.to_string_lossy().into_owned();
             let list = crate::py::obj::List::new();

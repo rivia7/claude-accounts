@@ -174,7 +174,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
 
 - bash 的 `remote_allow_launch`：`py remote-allow --show 名字`（`配对编号<TAB>名字<TAB>web<TAB>incoming<TAB>launch`）认出是谁；打开时不是 control 的直接停（3.7.6 不是手机的也停），
   先把要做的说清楚（能用几个模板、没写文件夹的从哪几个授权目录里选、模板里有 `--dangerously-skip-permissions` 这类参数的话那一头起的也不问就执行、要装一个后台进程），再 `consent remote_launch 配对编号 … n`
-- 改好（`py remote-allow 名字 launch on|off`，peers.json 那一行只在 true 时写 `"launch": true`）以后 `remote_launcher_sync`：`py remote-launcher wanted`（有要后台进程接着的配对：
+- 改好（`py remote-allow 名字 launch on|off`，peers.json 那一行只在 true 时写 `"launch": true`）以后 `remote_launcher_sync`：`py remote-launcher wanted`（有要后台进程接着的配对，或者有开着的定时任务：
   退出码 0）就 `remote_launcher_install`，没有了就 `remote_launcher_remove`。配好手机、改 `incoming`、取消配对、cca 换了版本以后（`update_after`）也照配对表装卸，但用 `remote_launcher_sync keep`：
   装着的 LaunchAgent 不重写（plist 里是装的时候的 PATH、LANG：在 App 里、ssh 进来时跑的命令环境不一样，重写要先 `bootout`，正在起的会话会被打断），
   只有开关远程启动时才照这一次的环境换。Linux 上没装（crontab 里没有那两行）时卸载不碰 crontab（`remote_launcher_installed`）
@@ -191,7 +191,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
 - 只有一个：`launcher.lock`（flock；别的进程问它在不在跑时只拿共享锁、一下就放开）。状态在 `launcher.json`（600：进程号、开始的时间、每个 Team 的会话编号 `sids`——
   重启以后照旧用它，那一头不会多看到一个启动器）。`cca remote launcher serve` 在终端里也能直接跑（已经有一个时说一句就退出）
 - 循环（`serve`）：每 3 秒（`CHECK_EVERY`）看配对表变了没有，照要接着的配对（`served_peers`：允许了远程启动、远程管理的，和能操作这台机器的手机——默认就能续接会话）算出要连哪几台服务器，一台一个转接进程（`remote-link --launcher`）；
-  一台都不用了就退出（退出码 0）。每 3 秒看辅助程序的文件还在不在、每 30 秒（`SELF_EVERY`）看 cca 换没换版本：没了、换了就收场、经 cca 重新执行自己（进程号不变，launchd 照旧管着）。
+  一台都不用了、也没有开着的定时任务就退出（退出码 0）。同一圈里看定时任务到点没有（`schedule/clock.rs`，schedule.md「到点」：另起一个进程去起它）。每 3 秒看辅助程序的文件还在不在、每 30 秒（`SELF_EVERY`）看 cca 换没换版本：没了、换了就收场、经 cca 重新执行自己（进程号不变，launchd 照旧管着）。
   转接进程退出码 3（这台服务器用不了：不在 Team 里了、太旧）的 600 秒后再试（`OFF_RETRY`；配对表变了马上试）。每 10 分钟顺带在后台和别的设备对一遍模型检测的结果（fingerprint.md「同步」）
 - 转接进程（和会话的转接进程合用 `link.rs` 的 `Link`：看配对表、连服务器和退避、分子进程、收场）：照会话那样拿票据、连数据端口，ANNOUNCE 里给每个要接着的配对一份启动器的说明（最多 6 台：`PEERS_MAX`；允许了远程启动、远程管理的在前，只是能续接的手机在后、新配的在前：`in_turn`）：看配对表的时候顺便看模板文件、授权目录、各个工具的账号表、各个 Team 的配置变了没有
   （`template::stamp`），变了马上重算，不然每 60 秒（`DOC_EVERY`）重算一遍（文件夹没了、账号的别名变了也跟着变）；重算之前重读各个 Team 的配置（`forget_grants`）。那一头接进来（JOIN）分出一个子进程（最多 4 个、10 秒内最多分 8 次：`link.rs` 的 `MAX_KIDS`、`FORKS_PER_10S`，超了不理）：握手（只认这一个配对）、
@@ -277,7 +277,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
 ## 远程管理（`cca remote allow 手机的名字 manage on|off`）
 
 手机（iOS 上的 cca App）让这台机器做 Mac 上的 cca App 做的那几样：马上查一次用量、马上统计折合金额、开关远程会话、开关状态栏里的本次金额（2026-11-30 起，和这个功能同一次做）、开关账号的时区跟出口（3.9.3 起，isolation.md「时区跟出口」）、改账号的别名、恢复默认别名（一个账号、所有账号一起：3.8.6 起，2026-11-30 维护者要的、和 Mac App 同一次做）、排账号的先后、
-重置 ChatGPT 账号的额度、检测模型（新加的，fingerprint.md：和这个功能同一次做）、改模型检测的阈值（3.9.20 起，fingerprint.md「阈值」：和阈值同一次做）、改会话限制（4.0.22 起，usage.md「命令行会话登记」：和能调同一次做）、备份和恢复账号浏览器的资料（4.0.27 起，browser.md：和这个功能同一次做）、换账号浏览器的配置、给它指定机型和系统、开关自动更新内核（4.1.0 起，browser.md「配置的同步」「指定机型和系统」「内核的自动更新」：都和功能同一次做）、一键备份所有账号的浏览器、开关和云端的自动同步（4.1.1 起，browser.md「一键备份」「自动同步」：和功能同一次做）、全部同步（4.1.2 起，browser.md「备份和同步分开」：和功能同一次做）、立即同步一个账号的（4.1.12 起，同上）、换并行评审的账号、模型、思考强度、快速模式（新加的，review.md：都和功能同一次做）、换代理中转、换优先用哪个 Team 的中转、给走 Cloudflare 的中转测速和改优选 IP、测延迟（新加的，relay.md：和这个功能同一次做）、共享会话和停止共享（新加的，remote.md「会话共享」：和这个功能同一次做）。
+重置 ChatGPT 账号的额度、检测模型（新加的，fingerprint.md：和这个功能同一次做）、改模型检测的阈值（3.9.20 起，fingerprint.md「阈值」：和阈值同一次做）、改会话限制（4.0.22 起，usage.md「命令行会话登记」：和能调同一次做）、备份和恢复账号浏览器的资料（4.0.27 起，browser.md：和这个功能同一次做）、换账号浏览器的配置、给它指定机型和系统、开关自动更新内核（4.1.0 起，browser.md「配置的同步」「指定机型和系统」「内核的自动更新」：都和功能同一次做）、一键备份所有账号的浏览器、开关和云端的自动同步（4.1.1 起，browser.md「一键备份」「自动同步」：和功能同一次做）、全部同步（4.1.2 起，browser.md「备份和同步分开」：和功能同一次做）、立即同步一个账号的（4.1.12 起，同上）、换并行评审的账号、模型、思考强度、快速模式（新加的，review.md：都和功能同一次做）、换代理中转、换优先用哪个 Team 的中转、给走 Cloudflare 的中转测速和改优选 IP、测延迟（新加的，relay.md：和这个功能同一次做）、共享会话和停止共享（新加的，remote.md「会话共享」：和这个功能同一次做）、看和加、改、开关、删、现在就跑定时任务，合并或者不要它改的东西（新加的，schedule.md「手机上」：和这个功能同一次做）。
 2026-11-28 维护者让做（「这几项继续做」，对着 ios.md「还没补的」里的〔操作〕：先是查用量、统计折合金额、开关远程会话，再往后是重置额度、改别名、排序）；
 下面的做法是 Claude 提的，维护者还没看过。辅助程序、cca、Mac 上的 App 这一半有测试（下面「测试」），手机那一半（iOS 上的 App：哪里有这几个按钮、等回话、重置额度前在手机上问）见 ios.md「远程管理」。
 
@@ -308,7 +308,10 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
 - 共享会话（remote.md「会话共享」）：手机先请 `share_list`（能共享给 Team 里的哪几台、现在共享给了谁）：只读，启动器自己答（`share_reply`），不起 cca。只动得了走这个配对那台服务器的会话（`share::session_on`，没有是 `no_session`）
   和它的共享（`given_on`，没有是 `no_share`）；给哪几台、只能看还是能操作、多久都要写清楚，少说一样是 `bad`，不当成默认的。给 Team 外面的 `share_link` 没有「能操作」这一项。
   让 Team 里的设备能操作、给链接要同意（`remote_share`）：范围启动器自己算（`会话:设备的编号_…:control`、`会话:link`），手机上同意了带 `g` 再来。链接只在这一次的回话里：`remote-manage-run --out` 把那条命令的 stdout 经管道交回来
-  （`written`：只拿已经写了的，不等还开着管道的后台进程），不写进文件、`launch.log`；读不出链接就算没做成。先回 `pending` 就拿不到链接了，所以也等 75 秒。做完了的回话带着现在共享给了谁（`shares`），手机不用再问一次
+  （`Piped`：边等边拿已经写了的，不等还开着管道的后台进程），不写进文件、`launch.log`；读不出链接就算没做成。先回 `pending` 就拿不到链接了，所以也等 75 秒。做完了的回话带着现在共享给了谁（`shares`），手机不用再问一次
+- 定时任务（schedule.md「手机上」，op 都叫 `schedule_…`，`schedule/phone.rs`）：看列表、看一次运行的全文由启动器的子进程读文件直接答，不起 cca，也不占远程管理的位子；看会用哪个账号（`cca schedule pick --json`，同样经 `--out` 照它说的答；要重新查几个账号的额度，等 75 秒）也不占。
+  改的是 `cca schedule add|edit|on|off|rm|run|merge|drop`，做完了的回话带着新的列表。加、改、打开、现在就跑等于让这台机器以后照手机说的开会话：另要允许它远程启动，没有的是 `no_launch`；文件夹只能在授权目录里。
+  不要一次运行的改动要同意（`schedule_drop`），范围启动器自己算
 - 回给手机的字（cca 说的原因、问的几句）照账号的状态的明文那样去掉邮箱（只留 @ 前面那一截）、地址、端口号（`ops.rs` 的 `tidy`）
 
 怎么做的（`cli/src/cmd/remote/ops.rs`）：

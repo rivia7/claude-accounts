@@ -84,6 +84,8 @@ import com.cca.remote.model.PageRoute
 import com.cca.remote.model.PairPhase
 import com.cca.remote.model.Pusher
 import com.cca.remote.model.ReorderTarget
+import com.cca.remote.model.ScheduleDraft
+import com.cca.remote.model.ScheduleRunPage
 import com.cca.remote.model.SharePage
 import com.cca.remote.model.SwarmBoardPage
 import com.cca.remote.model.SwarmRoutePage
@@ -101,7 +103,7 @@ object Routes {
 /**
  * 最外面一层（iPhone 的 RootView）：没配对过是欢迎页（只有别人共享来的会话时只有「远程会话」那一页，没有底下那一排），配对过是底下五页（Tabs）；设置、开源许可推进导航里；接入的会话的终端从右边推进来
  * 盖在上面（AppState.terminal，iPhone 是推进当时那一页的导航里：底下那一排也收起来；平板分栏时终端在「远程会话」右边：SessionsSplit）；
- * 配对、新建会话、调整顺序、看板、判别器、共享会话是盖在上面的一整页（iPhone 是弹出的一页）；新手教程、更新说明盖在最上面（ui/Guide.kt：底下那几页出来了、上面没有别的、
+ * 配对、新建会话、调整顺序、看板、判别器、共享会话、定时任务的两页是盖在上面的一整页（iPhone 是弹出的一页）；新手教程、更新说明盖在最上面（ui/Guide.kt：底下那几页出来了、上面没有别的、
  * 没在看终端时自己弹，guideReady）；底下浮着的提示在最上面（有底下那一排时浮在它上面）。
  * routeAsk：要打开的那一页（接着键盘时的快捷键要设置、换页时回到底下那几页；调试版的 TestDriver 要设置、开源许可），打开了 routeTaken；
  * onRoute：现在在哪一页（快捷键照它看能不能用）
@@ -192,6 +194,17 @@ fun Root(model: AppModel, pusher: Pusher, state: AppState, routeAsk: String?, ro
         state.shareFor?.let { lastShare.value = it }
         AnimatedVisibility(state.shareFor != null, enter = slideInVertically(tween(300)) { it }, exit = slideOutVertically(tween(250)) { it }) {
             lastShare.value?.let { ShareScreen(model, state, it) }
+        }
+        // 定时任务：加一个（改一个）、一次运行的详情（ScheduleViews.kt）
+        val lastDraft = remember { mutableStateOf<ScheduleDraft?>(null) }
+        state.scheduleDraft?.let { lastDraft.value = it }
+        AnimatedVisibility(state.scheduleDraft != null, enter = slideInVertically(tween(300)) { it }, exit = slideOutVertically(tween(250)) { it }) {
+            lastDraft.value?.let { ScheduleTaskScreen(model, state, it) }
+        }
+        val lastRun = remember { mutableStateOf<ScheduleRunPage?>(null) }
+        state.scheduleRunFor?.let { lastRun.value = it }
+        AnimatedVisibility(state.scheduleRunFor != null, enter = slideInVertically(tween(300)) { it }, exit = slideOutVertically(tween(250)) { it }) {
+            lastRun.value?.let { ScheduleRunScreen(model, state, it) }
         }
         // 收起来的那一段动画里 pairing 已经是 null：画的还是刚才那一步
         val last = remember { mutableStateOf<PairPhase?>(null) }

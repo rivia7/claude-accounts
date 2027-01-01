@@ -91,6 +91,9 @@ enum class Glyph {
 
     // 新建会话的「选择项目」：一个项目（folder）、按名字查找（magnifyingglass）
     Folder, Search,
+
+    // 定时任务：删除（trash）、去掉一个时间（minus.circle）
+    Trash, Minus,
 }
 
 /** 一个图标（读屏不念：要念的由外面的按钮、行说） */
@@ -898,6 +901,18 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
         Glyph.Search -> {
             ring(10.4f, 10.4f, 6.9f)
             drawPath(poly(15.6f, 15.6f, 21f, 21f), c, style = Stroke(width = 2.2f * u, cap = StrokeCap.Round))
+        }
+        Glyph.Trash -> {
+            // 垃圾桶：盖子和提手，桶身往下收一点，里面两道竖线
+            drawPath(poly(4f, 6.4f, 20f, 6.4f), c, style = line)
+            drawPath(poly(9f, 6.2f, 9f, 3.6f, 15f, 3.6f, 15f, 6.2f), c, style = line)
+            drawPath(poly(5.8f, 6.6f, 6.8f, 20.6f, 17.2f, 20.6f, 18.2f, 6.6f), c, style = line)
+            drawPath(poly(10.1f, 10.2f, 10.4f, 17f), c, style = line)
+            drawPath(poly(13.9f, 10.2f, 13.6f, 17f), c, style = line)
+        }
+        Glyph.Minus -> {
+            ring(12f, 12f, 9.2f)
+            drawPath(poly(7.6f, 12f, 16.4f, 12f), c, style = line)
         }
     }
 }

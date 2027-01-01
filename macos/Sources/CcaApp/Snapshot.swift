@@ -331,6 +331,12 @@ enum Snapshot {
                 m.selection = .remoteSessions
                 if let s = m.remote.doc?.sessions.first(where: { !$0.shares.isEmpty && $0.attachable }) { m.attachRemote(s, readOnly: false) }
             },
+            // 「远程会话」页的「定时任务」（PROTOCOL 9.8）
+            Scene(name: "schedule") { m in
+                m.remoteView = .schedule
+                m.selection = .remoteSessions
+                m.refreshSchedule()
+            },
             Scene(name: "remote-off") { m in
                 m.closeAllRemoteTerminals()
                 m.selection = .office
@@ -392,9 +398,9 @@ enum Snapshot {
                 try? await Task.sleep(nanoseconds: 900_000_000)
                 await capture(window, to: dir.appendingPathComponent("\(scene.name)-\(label).png"))
                 // 代理中转在分流页最下面，「浏览器」「iOS 登录」在账号页最下面，管理员的「登录用的 iPhone」在共享页的下半页，别人共享给你的会话、配对过的机器
-                // 在远程会话页的下半页，窗口又高不过屏幕（再高系统会压回来）：再截一张滚到底的（…-more），截完滚回顶上。「Claude 墓碑」有好几屏，一屏一屏地截（…-more、…-more2）；Gemini 的账号页也是
+                // 在远程会话页的下半页，窗口又高不过屏幕（再高系统会压回来）：再截一张滚到底的（…-more），截完滚回顶上。「Claude 墓碑」有好几屏，一屏一屏地截（…-more、…-more2）；「定时任务」、Gemini 的账号页也是
                 // （「模型检测」「实际模型」在中间）
-                let pages = scene.name.hasPrefix("cemetery") || (scene.name == "agy" && model.visibleTools.contains(.agy))
+                let pages = scene.name.hasPrefix("cemetery") || scene.name == "schedule" || (scene.name == "agy" && model.visibleTools.contains(.agy))
                 if pages || ["routing-relay", "account-ios", "teams", "remote"].contains(scene.name) || scene.name.hasPrefix("account-browser"), let scroll = tallestScroll(in: window.contentView), let doc = scroll.documentView {
                     let step = scroll.contentView.bounds.height - 200, far = doc.frame.height - scroll.contentView.bounds.height, start = scroll.contentView.bounds.origin
                     let stops = (pages ? Array(stride(from: step, to: far, by: step)) : []) + [far]
@@ -525,6 +531,38 @@ enum Snapshot {
                 model.dismissSheet()
                 try? await Task.sleep(nanoseconds: 600_000_000)
             }
+        }
+        // 定时任务（PROTOCOL 9.8）：从现成的加一个（「看看会用哪个」问好了）、改一个、一次运行的详情（改动还没定）
+        if only.isEmpty || only.contains("schedule-sheets") {
+            model.remoteView = .schedule
+            model.selection = .remoteSessions
+            model.refreshSchedule()
+            if model.remoteTemplates.doc == nil { model.refreshRemoteTemplates() }
+            for _ in 0..<50 where model.schedule.doc == nil || model.remoteTemplates.doc == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+            for step in ["schedule-new", "schedule-edit", "schedule-run"] {
+                if step == "schedule-new" {
+                    model.newScheduleTask(model.schedule.doc?.preset("docs"))
+                    if case .scheduleTask(let d)? = model.sheet {
+                        d.dir = "/Users/me/projects/site"
+                        model.loadSchedulePicks(d)
+                        for _ in 0..<50 where d.picks == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+                    }
+                } else if step == "schedule-edit" {
+                    if let t = model.schedule.doc?.task("3c4d5e6f") { model.editScheduleTask(t) }
+                } else if let r = model.schedule.doc?.runs.first(where: \.decide) {
+                    model.openScheduleRun(r)
+                }
+                for (label, appearance) in appearances {
+                    NSApp.appearance = NSAppearance(named: appearance)
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if let sheet = window.attachedSheet {
+                        await capture(sheet, to: dir.appendingPathComponent("\(step)-\(label).png"))
+                    }
+                }
+                model.dismissSheet()
+                try? await Task.sleep(nanoseconds: 600_000_000)
+            }
+            model.remoteView = .sessions
         }
         // 开协作（PROTOCOL 9.6）：「开协作…」的弹层，领队是第一个账号，圈了两个登录着的账号
         if only.isEmpty || only.contains("swarm") {

@@ -12,11 +12,10 @@ use kit::fsx::{self, wait_for};
 use kit::harness::{self, Ctx, Module};
 use kit::json::{self, Style, Value};
 use kit::proc::{Cmd, Output};
+use kit::relay::Near;
 use kit::term::{self, Term};
-use kit::{case, list, obj, relay, reviewfake};
+use kit::{case, list, obj, reviewfake};
 use std::collections::BTreeSet;
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -655,7 +654,7 @@ fn review_buttons(t: &mut Ctx) {
     assert_eq!(r.compact(), r#"{"to":"ChatGPT","n":3,"items":[{"id":3,"text":"a.rs:1 改错了"},{"id":3,"text":"漏了"}]}"#);
     assert!(fx.run_helper(&["remote-list"]).out().contains("评审有 3 条意见等着定交不交给 ChatGPT"));
     // 新评出来的：给接着的各处推一条（手机收到的也是它），一次评审一条，说明里别的变了不再推
-    let mut near = Near::new(t, &fx, &sid);
+    let mut near = Near::new(t, &fx.cca, &sid);
     let told = |title: &str| obj! { "title" => title, "subtitle" => "乙 · 项目 one", "body" => "改错了；漏了" };
     fsx::write(dir.join("abcdef12.json"), meta(&format!("{waiting}{}", note(3, 2))));
     assert_has(&near.note(), told("Gemini 评审有 2 条意见"), "推了一条");
@@ -737,7 +736,7 @@ fn review_buttons(t: &mut Ctx) {
         Some(listed()).filter(|r| *r != Value::Null)
     });
     assert_eq!(r.compact(), r#"{"to":"Claude","n":0,"items":[],"by":"ChatGPT"}"#);
-    let mut near = Near::new(t, &fx, &csid);
+    let mut near = Near::new(t, &fx.cca, &csid);
     fsx::write(
         dir.join("abcdef13.json"),
         reviewfake::meta("abcdef13", std::process::id(), "claude", &format!("{on}{}", note(1, 2))),
@@ -750,48 +749,6 @@ fn review_buttons(t: &mut Ctx) {
     drop(rx);
     c.send("exit 0\n");
     assert_eq!(c.wait(), 0);
-}
-
-/// 接着宿主的一处（照 server/README.md「两头之间的通道」的帧另写的）：说过 HELLO，等它推来的通知
-struct Near {
-    sock: UnixStream,
-    got: Vec<u8>,
-}
-
-impl Near {
-    fn new(t: &mut Ctx, fx: &Fx, sid: &str) -> Near {
-        // 临时目录的路径可能太长，socket 的地址放不下：经一个短的链接连
-        let link = PathBuf::from(format!("/tmp/cca-near-{}-{}", std::process::id(), &sid[..8]));
-        std::os::unix::fs::symlink(fx.cca.join("remote"), &link).unwrap();
-        let gone = link.clone();
-        t.defer(move || {
-            let _ = std::fs::remove_file(gone);
-        });
-        let mut sock = UnixStream::connect(link.join(format!("{}.sock", &sid[..12]))).unwrap();
-        sock.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-        sock.write_all(&relay::frame(relay::HELLO, &[1, 0, 0, 80, 0, 24])).unwrap();
-        Near { sock, got: Vec::new() }
-    }
-
-    /// 下一条通知；别的帧不要
-    fn note(&mut self) -> Value {
-        loop {
-            while self.got.len() >= 5 {
-                let end = 5 + u32::from_be_bytes(self.got[1..5].try_into().unwrap()) as usize;
-                if self.got.len() < end {
-                    break;
-                }
-                let f: Vec<u8> = self.got.drain(..end).collect();
-                if f[0] == relay::NOTIFY {
-                    return json::parse(std::str::from_utf8(&f[5..]).unwrap()).unwrap();
-                }
-            }
-            let mut buf = [0u8; 4096];
-            let n = self.sock.read(&mut buf).expect("宿主推来通知");
-            assert!(n > 0, "宿主关掉了连接");
-            self.got.extend_from_slice(&buf[..n]);
-        }
-    }
 }
 
 /// 无头的会话（远程启动起的，docs/dev/launch.md）：没有终端，会话编号、窗口大小是给的。客户端退出时还没人接入过：留着

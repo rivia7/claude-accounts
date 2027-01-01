@@ -20,6 +20,18 @@ pub fn monotonic() -> f64 {
     ts.tv_sec as f64 + ts.tv_nsec as f64 / 1e9
 }
 
+/// 醒着的时间：电脑睡着的时候不走（macOS 的 `CLOCK_MONOTONIC` 照走，Python 的 `time.monotonic()` 在那里也不走；Linux 上两个一样）
+pub fn awake() -> f64 {
+    #[cfg(target_os = "macos")]
+    const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
+    #[cfg(not(target_os = "macos"))]
+    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: ts 是有效的可写内存
+    unsafe { libc::clock_gettime(CLOCK, &mut ts) };
+    ts.tv_sec as f64 + ts.tv_nsec as f64 / 1e9
+}
+
 /// 一段时间（秒，不小于 0）写成系统调用要的 timespec（nanosleep、kevent 的超时）
 #[allow(deprecated)] // musl 上 libc::time_t 标着“以后要改成 64 位”：只是提醒，写法不用变
 pub fn timespec(secs: f64) -> libc::timespec {

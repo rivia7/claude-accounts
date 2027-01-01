@@ -57,7 +57,7 @@ pub fn claude_sync(key: &str) -> R<()> {
         let (mut v, collided) = merge_config_json(b.get(k), a.get(k), m.get(k));
         conflict |= collided;
         if *k == "projects" {
-            v = trust_dirs(drop_desks(v, &crate::cmd::review::desks_dir()), &trusted_dirs(key));
+            v = trust_dirs(drop_gone(v, &crate::cmd::review::desks_dir()), &trusted_dirs(key));
         }
         let Some(v) = v else {
             ch_a |= a.pop(k).is_some();
@@ -95,8 +95,10 @@ fn trusted_dirs(key: &str) -> Vec<String> {
     if path::isdir(&fp) {
         dirs.push(fp);
     }
-    // 多账号协作的队员（无头的，没人答「信任这个文件夹吗」）：它的 worktree（起它的时候就在那里，swarm/mcp.rs 的 `swarm_start`）
-    if crate::py::proc::getenv("CCA_SWARM_WORKER").is_some_and(|w| !w.is_empty()) {
+    // 多账号协作的队员（无头的，没人答「信任这个文件夹吗」）：它的 worktree（起它的时候就在那里，swarm/mcp.rs 的 `swarm_start`）；定时任务一样：
+    // 主人给它定的文件夹（remote/schedule/run.rs）
+    let worker = crate::py::proc::getenv("CCA_SWARM_WORKER").is_some_and(|w| !w.is_empty());
+    if worker || crate::cmd::remote::scheduled_run().is_some() {
         if let Ok(cwd) = std::env::current_dir() {
             dirs.push(cwd.to_string_lossy().into_owned());
         }
@@ -114,12 +116,15 @@ fn trusted_dirs(key: &str) -> Vec<String> {
     out
 }
 
-/// projects（合并好的）里去掉并行评审用完了的副本：dir（放各个会话的副本的那一层）下面已经不在了的（会话结束时删掉），和 dir 自己那一条
-/// （4.1.6、4.1.7 记的，没有用）。返回新的对象，不改 v（同 `trust_dirs`）；没有要去掉的、projects 不是对象时原样
-fn drop_desks(v: Option<V>, dir: &str) -> Option<V> {
+/// projects（合并好的）里去掉不会再用的那几条，不然一个会话多一条，每次启动都要读、合并它们：
+/// - 并行评审用完了的副本：dir（放各个会话的副本的那一层）下面已经不在了的（会话结束时删掉），和 dir 自己那一条（4.1.6、4.1.7 记的，没有用）
+/// - 定时任务收拾掉了的 worktree（schedule.rs 的 `gone`）
+///
+/// 返回新的对象，不改 v（同 `trust_dirs`）；没有要去掉的、projects 不是对象时原样
+fn drop_gone(v: Option<V>, dir: &str) -> Option<V> {
     let Some(V::Dict(projects)) = &v else { return v };
     let under = |p: &str| p.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'));
-    let over = |p: &str| p == dir || (under(p) && !path::lexists(p));
+    let over = |p: &str| p == dir || (under(p) && !path::lexists(p)) || crate::cmd::remote::scheduled_gone(p);
     let gone: Vec<_> = projects.keys().into_iter().filter(|p| over(p)).collect();
     if gone.is_empty() {
         return v;
@@ -592,23 +597,29 @@ mod tests {
     }
 
     #[test]
-    fn drop_desks_forgets_the_copies_that_are_gone() {
+    fn drop_gone_forgets_the_copies_that_are_gone() {
         let dump = |v: &Option<V>| v.as_ref().map_or("MISSING".to_string(), |v| json::dumps(v, json::LINE));
         let d = tmpdir("desks");
         let dir = format!("{d}/cca-review-0a1b2c3d");
         std::fs::create_dir_all(format!("{dir}/11111111.tmp/work")).unwrap();
         let t = r#"{"hasTrustDialogAccepted": true}"#;
-        // 去掉的：已经不在了的副本（Claude Code 自己往那一条里加了别的也一样）、放副本的那一层自己。留着的：还在的副本，用户自己的
-        //（不在了的文件夹、上面的一层、名字的开头一样的）
-        let kept = format!(r#""/gone": {t}, "{d}": {t}, "{dir}/11111111.tmp/work": {t}, "{dir}-mine": {t}"#);
-        let gone = format!(r#""{dir}": {t}, "{dir}/22222222.tmp/work": {{"allowedTools": [], "hasTrustDialogAccepted": true}}"#);
+        let run = format!("{d}/.cca-schedule/0123456789abcdef");
+        std::fs::create_dir_all(&run).unwrap();
+        // 去掉的：已经不在了的副本（Claude Code 自己往那一条里加了别的也一样）、放副本的那一层自己，定时任务收拾掉了的 worktree 和它里面的
+        // 文件夹。留着的：还在的，用户自己的（不在了的文件夹、上面的一层、名字的开头一样的）
+        let kept = format!(
+            r#""/gone": {t}, "{d}": {t}, "{dir}/11111111.tmp/work": {t}, "{dir}-mine": {t}, "{run}": {t}, "/gone/.cca-schedule": {t}, "/gone/.cca-schedule/mine": {t}"#
+        );
+        let gone = format!(
+            r#""{dir}": {t}, "{dir}/22222222.tmp/work": {{"allowedTools": [], "hasTrustDialogAccepted": true}}, "/gone/.cca-schedule/fedcba9876543210": {t}, "/gone/.cca-schedule/fedcba9876543210/web": {t}"#
+        );
         let before = j(&format!("{{{kept}, {gone}}}"));
         let shown = dump(&before);
-        assert_eq!(dump(&drop_desks(before.clone(), &dir)), format!("{{{kept}}}"));
+        assert_eq!(dump(&drop_gone(before.clone(), &dir)), format!("{{{kept}}}"));
         assert_eq!(dump(&before), shown, "传进来的对象没被改（同 trust_dirs）");
         // 没有要去掉的、没有 projects、projects 坏了：原样
         for same in [j(&format!("{{{kept}}}")), j("{}"), j("[1]"), None] {
-            assert_eq!(dump(&drop_desks(same.clone(), &dir)), dump(&same));
+            assert_eq!(dump(&drop_gone(same.clone(), &dir)), dump(&same));
         }
         std::fs::remove_dir_all(&d).unwrap();
     }

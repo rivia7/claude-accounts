@@ -839,7 +839,7 @@ echo "LAUNCHCTL $*" >> "$CCA_T/launchctl.log"
 L="$CCA_T/launchd"; mkdir -p "$L"
 # 用户的域：bootstrap gui/<uid> 文件（拷成 $L/gui.<label>.plist，RunAtLoad 的马上起）、kickstart（没在跑就起）、bootout（停掉程序、删掉）、
 # print gui/<uid>/<label>。程序照 ProgramArguments 起在后台，环境像 launchd 给的：HOME、TMPDIR（有的话）、配置里的 EnvironmentVariables，
-# 再加上让假命令找得到沙箱的 CCA_T、CCA_TEST_TRAP；进程号记在 $L/gui.<label>.pid，记一行 START。退出了不再起（KeepAlive 不扮演）
+# 再加上让假命令找得到沙箱的 CCA_T、CCA_TEST_TRAP 和 CCA_HELPER；进程号记在 $L/gui.<label>.pid，记一行 START。退出了不再起（KeepAlive 不扮演）
 if [[ "${2:-}" == gui/* ]]; then
 	ct="$CCA_T/cca-test"
 	if [ "$1" = bootstrap ]; then label=$("$ct" plist get "$3" Label) || exit 5; else label=${2#gui/*/}; fi
@@ -848,6 +848,7 @@ if [[ "${2:-}" == gui/* ]]; then
 	start() {
 		local argv=() envs=(HOME="$HOME" CCA_T="$CCA_T" CCA_LOCALTIME="$CCA_T/localtime" CCA_TEST_TRAP="${CCA_TEST_TRAP:-}") l
 		[ -z "${TMPDIR:-}" ] || envs+=(TMPDIR="$TMPDIR")
+		[ -z "${CCA_HELPER:-}" ] || envs+=(CCA_HELPER="$CCA_HELPER")   # 仓库里的 cca 认它：起来的后台进程用的也是要测的那一份
 		while IFS= read -r l; do argv+=("$l"); done < <("$ct" plist-json "$f" | "$ct" val -f d=- '"\n".join(d["ProgramArguments"])')
 		while IFS= read -r l; do [ -z "$l" ] || envs+=("$l"); done < <("$ct" plist-json "$f" | "$ct" val -f d=- '"\n".join(k + "=" + v for k, v in d.get("EnvironmentVariables", {}).items())')
 		env -i "${envs[@]}" "${argv[@]}" </dev/null >/dev/null 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
@@ -1001,7 +1002,7 @@ if [ "$1 $2" = "plugin validate" ] && [ -f "$3/hooks/register.tsx" ]; then
 fi
 LOG="$CCA_T/claude.log"
 echo "ARGS: $*" >> "$LOG"
-echo "ENV: CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR https_proxy=${https_proxy-unset} BROWSER=${BROWSER-unset} CCA_ACCOUNT=${CCA_ACCOUNT-unset} ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY-unset} ALL_PROXY=${ALL_PROXY-unset} fd3=$( { true <&3; } 2>/dev/null && echo open || echo closed) CCA_PROXY=${CCA_PROXY-unset} CCA_REMOTE_HOSTED=${CCA_REMOTE_HOSTED-unset} ANTHROPIC_BASE_URL=${ANTHROPIC_BASE_URL-unset} ANTHROPIC_AUTH_TOKEN=${ANTHROPIC_AUTH_TOKEN-unset} ANTHROPIC_MODEL=${ANTHROPIC_MODEL-unset} CLAUDE_CODE_USE_BEDROCK=${CLAUDE_CODE_USE_BEDROCK-unset} HTTPS_PROXY=${HTTPS_PROXY-unset} CLAUDECODE=${CLAUDECODE-unset} CLAUDE_CODE_USE_MANTLE=${CLAUDE_CODE_USE_MANTLE-unset} CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=${CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST-unset} CLAUDE_CODE_FORCE_SYNC_OUTPUT=${CLAUDE_CODE_FORCE_SYNC_OUTPUT-unset} CLAUDE_CODE_REMOTE_MEMORY_DIR=${CLAUDE_CODE_REMOTE_MEMORY_DIR-unset}" >> "$LOG"
+echo "ENV: CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR https_proxy=${https_proxy-unset} BROWSER=${BROWSER-unset} CCA_ACCOUNT=${CCA_ACCOUNT-unset} ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY-unset} ALL_PROXY=${ALL_PROXY-unset} fd3=$( { true <&3; } 2>/dev/null && echo open || echo closed) CCA_PROXY=${CCA_PROXY-unset} CCA_REMOTE_HOSTED=${CCA_REMOTE_HOSTED-unset} ANTHROPIC_BASE_URL=${ANTHROPIC_BASE_URL-unset} ANTHROPIC_AUTH_TOKEN=${ANTHROPIC_AUTH_TOKEN-unset} ANTHROPIC_MODEL=${ANTHROPIC_MODEL-unset} CLAUDE_CODE_USE_BEDROCK=${CLAUDE_CODE_USE_BEDROCK-unset} HTTPS_PROXY=${HTTPS_PROXY-unset} CLAUDECODE=${CLAUDECODE-unset} CLAUDE_CODE_USE_MANTLE=${CLAUDE_CODE_USE_MANTLE-unset} CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=${CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST-unset} CLAUDE_CODE_FORCE_SYNC_OUTPUT=${CLAUDE_CODE_FORCE_SYNC_OUTPUT-unset} CCA_IN_SCHEDULE=${CCA_IN_SCHEDULE-unset} CLAUDE_CODE_REMOTE_MEMORY_DIR=${CLAUDE_CODE_REMOTE_MEMORY_DIR-unset}" >> "$LOG"
 # 第三方 API 账号：cca 经 --settings 传地址、模型和 apiKeyHelper。记下 env；像 Claude Code 一样执行 apiKeyHelper 取 key
 # （取到的 key 写进 claude.key，不进日志）。-p（开始一次会话）时像 Claude Code 一样跑 SessionStart 的 hook（cca 带的记下会话的那个）：
 # stdin 是 hook 的输入，记下退出码、打印了多少、会话 id
@@ -1060,6 +1061,8 @@ if [ "$1" = auth ]; then
 	esac
 	exit 0
 fi
+# $CCA_T/claude_turn 在时像 Claude Code 干了一轮（定时任务）：跑回归里写的这一段（$settings 是 --settings 的内容，$@ 是全部参数）
+[ ! -f "$CCA_T/claude_turn" ] || . "$CCA_T/claude_turn"
 while [ -e "$CCA_T/hold" ]; do sleep 0.1; done   # 会话一直开着：回归里 touch $CCA_T/hold，删掉它会话才往下走、退出
 "$CCA_T/cca-test" claude-session "$CLAUDE_CONFIG_DIR" "$CCA_ACCOUNT"
 exit 3
@@ -1082,7 +1085,7 @@ cat > "$T/bin/codex" <<'S'
 #!/bin/bash
 LOG="$CCA_T/codex.log"
 echo "ARGS: $*" >> "$LOG"
-echo "ENV: CODEX_HOME=${CODEX_HOME-unset} CODEX_SQLITE_HOME=${CODEX_SQLITE_HOME-unset} https_proxy=${https_proxy-unset} HTTPS_PROXY=${HTTPS_PROXY-unset} NO_PROXY=${NO_PROXY-unset} CCA_ACCOUNT=${CCA_ACCOUNT-unset} OPENAI_API_KEY=${OPENAI_API_KEY-unset} OPENAI_BASE_URL=${OPENAI_BASE_URL-unset} CODEX_ACCESS_TOKEN=${CODEX_ACCESS_TOKEN-unset} CODEX_API_KEY=${CODEX_API_KEY-unset} CODEX_CA_CERTIFICATE=${CODEX_CA_CERTIFICATE-unset} ALL_PROXY=${ALL_PROXY-unset} BROWSER=${BROWSER-unset} TMPDIR=${TMPDIR-unset} fd3=$( { true <&3; } 2>/dev/null && echo open || echo closed)" >> "$LOG"
+echo "ENV: CODEX_HOME=${CODEX_HOME-unset} CODEX_SQLITE_HOME=${CODEX_SQLITE_HOME-unset} https_proxy=${https_proxy-unset} HTTPS_PROXY=${HTTPS_PROXY-unset} NO_PROXY=${NO_PROXY-unset} CCA_ACCOUNT=${CCA_ACCOUNT-unset} OPENAI_API_KEY=${OPENAI_API_KEY-unset} OPENAI_BASE_URL=${OPENAI_BASE_URL-unset} CODEX_ACCESS_TOKEN=${CODEX_ACCESS_TOKEN-unset} CODEX_API_KEY=${CODEX_API_KEY-unset} CODEX_CA_CERTIFICATE=${CODEX_CA_CERTIFICATE-unset} ALL_PROXY=${ALL_PROXY-unset} BROWSER=${BROWSER-unset} TMPDIR=${TMPDIR-unset} CCA_IN_SCHEDULE=${CCA_IN_SCHEDULE-unset} fd3=$( { true <&3; } 2>/dev/null && echo open || echo closed)" >> "$LOG"
 args=("$@"); i=0; perm=""; perms=" "
 while [ $i -lt ${#args[@]} ]; do   # 跳过 cca 加在前面的全局参数
 	case "${args[$i]}" in
@@ -1174,7 +1177,7 @@ cat > "$T/bin/agy" <<'S'
 #!/bin/bash
 LOG="$CCA_T/agy.log"
 echo "ARGS: $*" >> "$LOG"
-echo "ENV: SSH_CONNECTION=${SSH_CONNECTION-unset} https_proxy=${https_proxy-unset} HTTPS_PROXY=${HTTPS_PROXY-unset} NO_PROXY=${NO_PROXY-unset} no_proxy=${no_proxy-unset} CCA_ACCOUNT=${CCA_ACCOUNT-unset} CCA_PROXY=${CCA_PROXY-unset} GEMINI_API_KEY=${GEMINI_API_KEY-unset} GOOGLE_API_KEY=${GOOGLE_API_KEY-unset} GOOGLE_CLOUD_PROJECT=${GOOGLE_CLOUD_PROJECT-unset} ANTIGRAVITY_GEMINI_DIR=${ANTIGRAVITY_GEMINI_DIR-unset} AGY_ACCOUNT=${AGY_ACCOUNT-unset} AGY_CA_CERT=${AGY_CA_CERT-unset} AGY_CLI_THEME=${AGY_CLI_THEME-unset} ALL_PROXY=${ALL_PROXY-unset} CLOUD_CODE_URL=${CLOUD_CODE_URL-unset} BROWSER=${BROWSER-unset} CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR-unset} AGY_CLI_FORCE_FILE_TOKEN_STORAGE=${AGY_CLI_FORCE_FILE_TOKEN_STORAGE-unset} AGY_CLI_DISABLE_AUTO_UPDATE=${AGY_CLI_DISABLE_AUTO_UPDATE-unset} AGY_CLI_AUTO_COMPACT_OVERRIDE=${AGY_CLI_AUTO_COMPACT_OVERRIDE-unset} TMPDIR=${TMPDIR-unset} fd3=$( { true <&3; } 2>/dev/null && echo open || echo closed)" >> "$LOG"
+echo "ENV: SSH_CONNECTION=${SSH_CONNECTION-unset} https_proxy=${https_proxy-unset} HTTPS_PROXY=${HTTPS_PROXY-unset} NO_PROXY=${NO_PROXY-unset} no_proxy=${no_proxy-unset} CCA_ACCOUNT=${CCA_ACCOUNT-unset} CCA_PROXY=${CCA_PROXY-unset} GEMINI_API_KEY=${GEMINI_API_KEY-unset} GOOGLE_API_KEY=${GOOGLE_API_KEY-unset} GOOGLE_CLOUD_PROJECT=${GOOGLE_CLOUD_PROJECT-unset} ANTIGRAVITY_GEMINI_DIR=${ANTIGRAVITY_GEMINI_DIR-unset} AGY_ACCOUNT=${AGY_ACCOUNT-unset} AGY_CA_CERT=${AGY_CA_CERT-unset} AGY_CLI_THEME=${AGY_CLI_THEME-unset} ALL_PROXY=${ALL_PROXY-unset} CLOUD_CODE_URL=${CLOUD_CODE_URL-unset} BROWSER=${BROWSER-unset} CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR-unset} AGY_CLI_FORCE_FILE_TOKEN_STORAGE=${AGY_CLI_FORCE_FILE_TOKEN_STORAGE-unset} AGY_CLI_DISABLE_AUTO_UPDATE=${AGY_CLI_DISABLE_AUTO_UPDATE-unset} AGY_CLI_AUTO_COMPACT_OVERRIDE=${AGY_CLI_AUTO_COMPACT_OVERRIDE-unset} AGY_CLI_OSC7501=${AGY_CLI_OSC7501-unset} TMPDIR=${TMPDIR-unset} CCA_IN_SCHEDULE=${CCA_IN_SCHEDULE-unset} fd3=$( { true <&3; } 2>/dev/null && echo open || echo closed)" >> "$LOG"
 exec -a "$CCA_T/fake_agy" "$CCA_T/cca-test" fake-agy "$@"   # 回归按 $CCA_T/fake_agy 找进程
 S
 # 假 claude 的 auth login 在 $CCA_T/oauth_flow 存在时（内容是这次的 state）照真的 Claude Code 2.1.322 走（cca-test fake-oauth，用 exec -a 起：

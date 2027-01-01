@@ -24,7 +24,7 @@ Claude 定的默认（维护者没定，可以改）：领队自己的账号不�
   套餐和剩下的额度，`py swarm-pick`），问一次同意（`consent swarm`，范围是圈定的账号和上限的摘要），照常起领队（`run_account`）。`--review` 给领队的会话打开并行评审（review.md「起会话时打开并行评审」：先选好由谁评审，没选的当场停下），队员的不评；
   Mac App 是「开协作…」弹层里的「并行评审」，手机上是带「协作」的模板那一页的同一个开关。
   `cca swarm list [--json]`（不带 `--json` 的给人看：队员这一轮怎么样了、程序名，说法和 App 的一样）、`cca swarm stop <协作> [队员]`
-  （问 `swarm_stop`）、`cca swarm clean <协作>`（问 `swarm_clean`：删没有改动的 worktree、没有新提交的分支）、`cca swarm board <协作>`（看板）、
+  （问 `swarm_stop`）、`cca swarm clean <协作>`（问 `swarm_clean`：收掉队员的 worktree 和分支。会丢东西的整个留着、说为什么：有没提交的改动、停在哪个分支上都没有的提交上、子模块里有没推送的提交、有人正在里面开着程序；分支上有别处没有的提交的留着分支，已经合进去了的一起删）、`cca swarm board <协作>`（看板）、
   `cca swarm route`（判别器、偏好表）。Linux 上一样用
 - Mac App：「远程会话」页里同一次协作的会话分在一起（领队在前、队员缩进挂在下面，标签「领队」「队员 名字」和这一轮怎么样了），
   「协作」一节（`swarm list --json`）有「开协作…」（交给系统的终端，PROTOCOL 9.6）、「判别器…」，每次协作有「看板」「结束…」「清理…」；
@@ -34,7 +34,10 @@ Claude 定的默认（维护者没定，可以改）：领队自己的账号不�
   怎样；电脑的「⋯」里有「判别器…」
 - 领队在会话里用这些 MCP 工具（名字都带 `swarm_`）：`swarm_accounts`（圈定的账号、额度）、`swarm_route`（判别器）、`swarm_start`、
   `swarm_send`、`swarm_wait`、`swarm_read`、`swarm_status`、`swarm_peek`、`swarm_diff`、`swarm_commit`、`swarm_stop`、`swarm_post`、
-  `swarm_board`（看板）；队员的只有 `swarm_post`、`swarm_board`（最后一节）
+  `swarm_board`（看板）；队员的只有 `swarm_post`、`swarm_board`（最后一节）。`swarm_commit` 提交到队员的分支，领队再在自己现在的文件夹里合并；
+  定时任务开的协作没有人点确认，那里由 cca 当场合好（返回里 `merged` 是 true，schedule.md「单独的分支」）
+- 定时任务的模板带着协作的（schedule.md「会话里」）：队员的通知不推，领队的宿主照 `crew.rs` 问到的定这一次做完了没有、要不要叫你；那一次收拾掉时
+  协作的记录跟着清（`tidy`，同 `swarm clean`）
 
 ## 怎么做的
 - bash 的 `cmd_swarm` → `py swarm-new`（解析名单、算同意的范围、写 `~/.cca/swarm/<编号>/swarm.json`，600，锁着；`swarm/**` 在
@@ -50,9 +53,15 @@ Claude 定的默认（维护者没定，可以改）：领队自己的账号不�
   Claude Code 的记在账号的 `.claude.json`，agy 的经 `--settings` 的 `trustedWorkspaces`，Codex 的经 `-c projects={…}`，`guard.rs` 的
   `trust_arg`）。队员启动不记那种工具「上次用的」账号（`set-last` 看 `CCA_SWARM_WORKER`：账号是领队点的，不是用户挑的）
 - 宿主的 `--swarm`（`host.rs` 的 `Worker`）：不按没人接入结束，每 `LEAD_CHECK` 秒（`CCA_SWARM_CHECK`）看领队的 cca 还在不在，不在就结束；
-  回合状态 `turn`（SAY 或回车 → working，带 `kind` 的通知 → done / ask / failed，程序退出 → ended），会话记录认出额度用完时 `limit`。
+  协作结束的时候正好在开的，一起来就看到、跟着结束（`swarm::over`）。回合状态 `turn`：`SAY` → working，程序退出 → ended，别的照程序自己往终端里报的
+  和带 `kind` 的通知合起来定（`host/ear.rs`，和定时任务同一套：schedule.md「会话里」；Claude Code 关了终端标题的给它打开，agy 带
+  `AGY_CLI_OSC7501=on`）：停在确认上、有人接进去答了的又是 working。停下了、钩子没来说的照会话记录认
+  （`host/halt.rs`，和定时任务同一份：schedule.md「会话里」）：你打断的（Esc，确认框上选了不许）当这一轮完了，`swarm_wait` 的 `hint` 和看板上都说「没做完：用户打断了它」；
+  停在确认框上、你的设置里又关了钩子的是 ask。话打进去 2 分钟（`CCA_SWARM_STUCK`）还没开始做、屏幕也不动的，当它停在启动时问的哪一样上，也是 ask。
+  这两种宿主自己推一条。还是看不出来的过半小时（`CCA_SWARM_QUIET`）当它做完了，领队不会一直等。会话记录认出额度用完时 `limit`。
   打字只走本机的 `SAY` 帧（括号粘贴再回车；`link.rs` 的 `bridge` 不转），变了的 `turn` 经 `TURN` 帧到转接进程，马上重封说明（`ALIAS_GAP`）
-- 回复读会话记录的最后一轮（`reply.rs`），通知只当这一轮结束的信号；提交由 cca-core 在沙箱外做（Codex 的沙箱让 `.git` 只读）
+- 回复读会话记录的最后一轮（`reply.rs`），通知只当这一轮结束的信号；提交由 cca-core 在沙箱外做（Codex 的沙箱让 `.git` 只读）。
+  队员自己换了分支的（`scheduled_home`，和定时任务同一份）：新开的，那里的提交带回它的分支；停在别人的分支上的不往那里提交，请领队让它先切回来
 
 ## 从模板开
 电脑上的模板（`cca remote template add … --swarm-allow 工具:账号,… [--swarm-max N]`、Mac App 模板弹层的「协作」）存 `swarm{allow,max}`：
@@ -70,7 +79,7 @@ Claude 定的默认（维护者没定，可以改）：领队自己的账号不�
 
 ## 测试
 - `tests/swarm.rs`（suite，unit 一节的 `suite_ok swarm`；队员是真的无头宿主里跑着的假程序 `cca-test fake-agent`，`tests/tool/fake_agent.rs`）：假的领队经 MCP 开协作、派活、等结果、读回复、看改动、提交；额度用完、确认框；
-  Codex（带着预先信任的 `-c projects={…}`）、agy 的队员；领队被杀了队员自己结束；stop、clean；`remote list --json` 的 `swarm`、`turn`，
+  Codex（带着预先信任的 `-c projects={…}`）、agy 的队员；领队被杀了队员自己结束；你打断的、停在确认上有人接进去答了（`a_worker_that_just_stops`），停在启动框上、关了钩子的确认框上、一个字都没回就按 Esc 的（`a_worker_nobody_speaks_for`），自己换了分支的（`a_worker_on_another_branch`）；协作正在结束时又开队员（`no_worker_after_the_end`）；stop、clean（仓库不在了的也有）；`remote list --json` 的 `swarm`、`turn`，
   `remote-end --show` 的那一句。
   `tests/remote_relay.rs` 的 `swarm_turns_reach_the_other_machine`：说明里的 `swarm`、`turn` 到别的机器（`TURN` 以后马上重封），别的机器硬发的
   `SAY`、`PEEK` 不转；`tests/remote_host.rs` 的 `headless_sessions` 最后一段：队员一直没人接入也不结束（`CCA_HEADLESS_IDLE` 不管它），
@@ -107,7 +116,8 @@ Claude 定的默认（维护者没定，可以改）：领队自己的账号不�
 ### 回合结束、额度用完
 - Claude Code：正常做完是 `Stop`；API 出错（429 也是）是 `StopFailure`（`error: "rate_limit"`、`last_assistant_message`），不发 `Stop`、
   不重试；会话记录里最后一条 assistant 是 `isApiErrorMessage: true`、`error: "rate_limit"`、`apiErrorStatus`、`model: "<synthetic>"`。
-  确认框是 `PermissionRequest`（带 `tool_name`）加 `Notification`（`permission_prompt`）；Esc 打断时什么都不发。`StopFailure`
+  确认框是 `PermissionRequest`（带 `tool_name`）加 `Notification`（`permission_prompt`）；Esc 打断、确认框上选了不许时什么都不发，会话记录里
+  多两条 `user`：被拒的 `tool_result`、`[Request interrupted by user for tool use]`（一个字都没回就按的，那句话退回输入框，什么都不记）。`StopFailure`
   在 2.1.72 和 2.1.100 之间才有（npm 的 2.1.72 没有、2.1.100 有）；2.1.339 遇到不认识的钩子事件弹一个挡住启动的 SettingsWarning
   （「Unknown hook event … was ignored」，要选 Continue），所以只给认得它的版本加
 - Codex：正常做完发 notify（`agent-turn-complete`）和 OSC 7501 `state=done:app=codex`；429（`usage_limit_reached`）不重试、
@@ -120,7 +130,7 @@ Claude 定的默认（维护者没定，可以改）：领队自己的账号不�
 三种工具都一样：多行的话用括号粘贴（`ESC [200~ … ESC [201~`）送进去、再送回车（隔 0～50 毫秒），交出去的是一条、只交一次。
 
 ### worktree
-`<仓库>/.cca-swarm/<id8>-<名字>`，`.cca-swarm/` 写进 `.git/info/exclude`：主仓库信任过时 Claude Code、Codex 在 worktree 里都不问信任；
+`<仓库>/.cca-swarm/<id8>-<名字>`（检出最多等 10 分钟，没成的文件夹、分支都收掉），`.cca-swarm/` 写进 `.git/info/exclude`：主仓库信任过时 Claude Code、Codex 在 worktree 里都不问信任；
 没信任过时 Codex 问「Trust this folder?」（在 worktree 里问的是整个仓库：「Trusting will apply to the repository root」），队员带
 `-c projects={"<worktree>"={trust_level="trusted"}}` 就不问了（下面「Codex 的预先信任」）；agy 照样问「Do you trust the contents of
 this project?」（父目录在 `trustedWorkspaces` 里也不算），队员的 `--settings` 带上 `trustedWorkspaces: [worktree]` 就不问了（共享的
@@ -236,8 +246,8 @@ Codex 账号的同步基准跟试用前逐字节一样（没写进信任）；`s
     agy 的 `PreInvocation`）
 - `swarm_send` 两种都收：队员闲着时照旧打进去、开新的一轮（`delivered: "typed"`，看板上记一条 `task`）；在干活时改成贴给它（`to=它`，
   `delivered: "board"`），它下一次调用工具以后看到——领队插话不用等这一轮做完
-- 不用 Claude Code 的 `asyncRewake`（只有它有，上面几条也用不着）；不打断正在干活的队员（Esc：Claude Code 被打断时什么钩子都不发，宿主
-  不知道这一轮停了）
+- 不用 Claude Code 的 `asyncRewake`（只有它有，上面几条也用不着）；不打断正在干活的队员（插的话走看板；你自己接进去按 Esc
+  打断的认得出来：`host/halt.rs`）
 - 人看的：Mac App 盯着看板文件（`swarm list --json` 的 `board_file`），变了就刷新；领队的会话说明带着看板最新的编号（`swarm.board`：转接进程
   每 2 秒看一眼 `BOARD_LOOK`，变了隔 1 秒 `ALIAS_GAP` 就把说明再说一遍，同队员的 `turn`），手机看到变了再要
 

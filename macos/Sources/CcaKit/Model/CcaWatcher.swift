@@ -11,7 +11,8 @@ import Foundation
 /// 也是读 state，但限着频率，见 liveChanged），
 /// core/config.yaml（→ core：内置代理的配置，看不见时也要马上读 state，见 AppModel），bin/cca（→ hello），
 /// swarm/<协作的编号>/board.jsonl（→ swarm：多账号协作的看板，不读 state，开着的「看板」再要一次，见 AppModel），
-/// remote/share/shares.json（→ share：会话共享给了谁，不读 state，「远程会话」页看得见时再查一次列表）。
+/// remote/share/shares.json（→ share：会话共享给了谁，不读 state，「远程会话」页看得见时再查一次列表），
+/// remote/schedule/tasks.json、remote/schedule/runs/<运行的编号>.json（→ schedule：定时任务到点开始了、做完了，不读 state，「定时任务」看得见时再要一次列表）。
 /// 不收：chrome/、desktop/ 下面的一切（浏览器和桌面 App 的资料目录一直在写）；3.6.0 以前维护者的映射、经维护者的服务器同步的那几份
 /// （policy/policy.json，不带 team.<编号>. 的 presence/status.json、cost/remote.json、cost/sync.json：3.6.0 的 cca 删掉了，不再写）。
 /// 500 毫秒内的多次变化合并成一次（hello > core > state）。看不见时只记下“脏了”（由 AppModel 处理）。
@@ -28,11 +29,17 @@ final class CcaWatcher: @unchecked Sendable {
         case swarm
         /// 会话共享给了谁变了（`remote/share/shares.json`，PROTOCOL 1、9.7：有人打开了链接、到期了、在终端里改了）：不读 state；不和别的合并
         case share
+        /// 定时任务变了（`remote/schedule/tasks.json`、`remote/schedule/runs/<编号>.json`，PROTOCOL 1、9.8：到点开始了、做完了、在终端里改了）：不读 state；
+        /// 不和别的合并
+        case schedule
+
+        /// 不读 state 的几样：各自另外交一次
+        var isAside: Bool { self == .swarm || self == .share || self == .schedule }
 
         /// 合并时留哪个：hello 最大（它之后会接着读 state），core 次之
         var rank: Int {
             switch self {
-            case .live, .swarm, .share: return -1
+            case .live, .swarm, .share, .schedule: return -1
             case .state: return 0
             case .core: return 1
             case .hello: return 2
@@ -70,6 +77,11 @@ final class CcaWatcher: @unchecked Sendable {
             return .swarm
         }
         if clean == "remote/share/shares.json" { return .share }
+        // 定时任务：任务和每一次运行的记录（remote/schedule/ 里的锁、正在起的标记、临时文件不算）
+        if comps.starts(with: ["remote", "schedule"]) {
+            if comps.count == 3 { return comps[2] == "tasks.json" ? .schedule : nil }
+            return comps.count == 4 && comps[2] == "runs" && comps[3].hasSuffix(".json") && ScheduleRun.idOK(String(comps[3].dropLast(5))) ? .schedule : nil
+        }
         if statePaths.contains(clean) { return .state }
         // 设备统计报给各个 Team 的服务器的状态 presence/team.<编号>.status.json、Team 里别的设备查到、同步过来的额度 presence/team.<编号>.usage.json
         if comps.count == 2, comps[0] == "presence" { return teamFile(comps[1], ["status.json", "usage.json"]) ? .state : nil }
@@ -198,7 +210,7 @@ final class CcaWatcher: @unchecked Sendable {
         var aside = Set<Trigger>()
         for p in paths {
             guard let x = CcaWatcher.classify(path: p, homes: homes) else { continue }
-            if x == .live { live = true } else if x == .swarm || x == .share { aside.insert(x) } else if x.rank > (t?.rank ?? -1) { t = x }
+            if x == .live { live = true } else if x.isAside { aside.insert(x) } else if x.rank > (t?.rank ?? -1) { t = x }
         }
         if live { liveChanged() }
         for x in aside { asideChanged(x) }
@@ -221,7 +233,7 @@ final class CcaWatcher: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + debounce, execute: item)
     }
 
-    /// 看板、共享变了：合并 debounce 里的几次，交一次 swarm / share（看板贴得快时一秒好几条）
+    /// 看板、共享、定时任务变了：合并 debounce 里的几次，交一次 swarm / share / schedule（看板贴得快时一秒好几条）
     private func asideChanged(_ t: Trigger) {
         lock.lock()
         defer { lock.unlock() }

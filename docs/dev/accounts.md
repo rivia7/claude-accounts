@@ -50,7 +50,7 @@
 - 命令：`cca resume [会话 id 或它的开头] [@账号] [--review] [-- 给工具的参数…]`（bash 的 `cmd_resume` → `py past-find` / `past-list` / `past-args`，`cli/src/cmd/past.rs`）。id 的开头至少 4 个字符，有几个一样的不猜；
   不写会话时列最近的 50 个来选（题号 `resume.session`，还开着的不列）；`cca agy resume` 只认 Antigravity 的；`cca codex resume` 是 Codex 自己的子命令，参数照旧交给它（上面「Codex 的跨账号续接」）
 - 认得哪些会话（`past::sessions`）：近 30 天的，会话用量发布的（`cost/session-usage.json`，cost.md「每个会话的用量」）加上并行评审记下的（`review/log`）。后一样在折合金额关着时也有，这时别的会话只认得关掉以前统计过的。
-  没有另外记一份：每次启动都不用多写东西
+  没有另外记一份：每次启动都不用多写东西。定时任务跑过的会话另从它自己的记录里认（`remote/schedule/again.rs`，schedule.md「会话里」）：不用等折合金额统计到；在单独的分支里做的、worktree 已经收拾掉的，续接以前照它的分支再开一次（`back`）
 - 用哪个账号（`Desk::resume`；`_gui state` 的 `cost_sessions[].resume`、`reviews[].resume`，两处和命令里算的是同一份）：最后用它的那个（用量里记的 `l`；用量认不出是谁的，照评审的记录）。
   还在账号列表里就直接用它，不问——自己加的、第三方 API 的、Team 不给了但选了保留的都一样。要先选一个的只有三种，`why` 说是哪一种：`gone`（不在账号列表里了：删了、Team 收走了、不经 cca 登录的）、
   `dropped`（Team 不再分配，还没定删除还是保留）、`unknown`（认不出是谁的）。命令里 `dropped` 的先照平常问删除还是保留，选了保留就用它；没有终端能选的停下（`fail` 的 `need_account`），不自己换一个

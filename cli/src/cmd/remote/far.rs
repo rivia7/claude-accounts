@@ -259,14 +259,20 @@ impl FarSwarm {
     }
 }
 
-/// 去掉控制字符和看不见的排版字符（改变文字方向的、零宽的、换行换段的、软连字符、标签字符：能让一行字看起来是另一个意思）、
-/// 限制长度。对方写的、服务器转交的文字都先过这一道再显示
+/// 看不见的排版字符（改变文字方向的、零宽的、换行换段的、软连字符、标签字符：能让一行字看起来是另一个意思）
+fn hidden(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'
+        | '\u{e0000}'..='\u{e007f}')
+}
+
+/// 去掉控制字符和看不见的排版字符、限制长度。对方写的、服务器转交的文字都先过这一道再显示
 pub fn clean(s: &str, max: usize) -> String {
-    let hidden = |c: char| {
-        matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'
-            | '\u{e0000}'..='\u{e007f}')
-    };
     s.chars().filter(|c| !c.is_control() && !hidden(*c)).take(max).collect()
+}
+
+/// 同上，一整段话：换行、制表符留着
+pub fn clean_text(s: &str, max: usize) -> String {
+    s.chars().filter(|c| matches!(c, '\n' | '\t') || !c.is_control() && !hidden(*c)).take(max).collect()
 }
 
 /// 账号的短名字：别名；没起别名的账号名字就是邮箱，只给 @ 前面那一截
@@ -834,6 +840,7 @@ mod tests {
         assert_eq!(clean("ab\u{202e}dc\u{200b}\u{2066}e\u{feff}", 10), "abdce", "改文字方向的、零宽的也去掉");
         assert_eq!(clean("a\u{2028}b\u{2029}c\u{ad}d\u{e0041}e\u{e007f}f", 10), "abcdef", "换行换段的、软连字符、标签字符也去掉");
         assert_eq!(clean("很长的名字很长的名字", 4), "很长的名");
+        assert_eq!(clean_text("一\r\n\t二\x1b[31m\u{202e}三\n", 100), "一\n\t二[31m三\n");
         let f = Far {
             sid: "0123456789abcdef0123456789abcdef".into(),
             pid: "ab".repeat(16),

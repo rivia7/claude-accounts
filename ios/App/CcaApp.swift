@@ -140,6 +140,8 @@ struct CcaApp: App {
         // 总览紧凑的样子（-layout compact）：没写的是卡片
         model.accountLayout = value("-layout").flatMap(AccountLayout.init(rawValue:)) ?? .cards
         model.costDays = args.contains("-days")
+        // 「远程会话」页看会话（定时任务的几张自己换过去）
+        model.remoteMode = .sessions
         // 折合金额看哪台设备（-scope d:设备编号，演示数据的编号在 DemoAccounts）：没写的是所有设备
         model.costScope = value("-scope").flatMap(CostScope.init(rawValue:)) ?? .all
         // 提示卡片都关掉（像点过「知道了」；演示模式只记在内存里）
@@ -193,6 +195,17 @@ struct CcaApp: App {
                 let a = screen == "launch-pick" ? model.status(p)?.accounts.first { $0.tool == "codex" } : nil
                 let t = screen.hasPrefix("launch-project") ? model.launcher(p)?.info.templates.first { $0.pick } : nil
                 model.launchFor = LaunchTarget(peer: p, account: a?.id, template: t?.id, choosing: screen == "launch-projects")
+            }
+        case "schedule", "schedule-task", "schedule-new", "schedule-run":
+            // 「远程会话」页的「定时任务」：列表；schedule-task 是改头一个任务，schedule-new 是照推荐的第一个加，schedule-run 是改了文件等着定的那一次的详情
+            model.remoteMode = .schedule
+            for _ in 0..<50 where model.scheduleShelves.first(where: { $0.loaded }) == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            guard let s = model.scheduleShelves.first(where: { $0.loaded }) else { break }
+            switch screen {
+            case "schedule-task": if let t = s.tasks.first { model.editScheduleTask(t.item, on: t.peer) }
+            case "schedule-new": if let p = s.presets.first { model.newScheduleTask(p, on: s.peer) }
+            case "schedule-run": if let r = s.runs.first(where: { $0.item.decide }) { model.openScheduleRun(r.item, on: r.peer) }
+            default: break
             }
         case "sort":
             // 会话列表在「排序」
@@ -336,6 +349,10 @@ struct CcaApp: App {
         if args.contains("-toast") {
             model.showToast("别名已修改：登录、资料和端口都不变", .success)
         }
+        #if DEBUG
+        // 往下滚几点再截（-down 900）：长的一页的下半截
+        if let n = value("-down").flatMap(Double.init) { await TestDriver.scroll(down: n) }
+        #endif
     }
 
     /// 截图的那一页在底下哪一页里

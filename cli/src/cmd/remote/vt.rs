@@ -447,18 +447,49 @@ pub fn osc_state(seq: &[u8]) -> Option<ProgramState> {
     }
 }
 
-/// `osc_state` 报的那个词原样（`working`、`blocked`、`idle`、`done`、`error`、`clear`）：协作的队员分得出做完了和出错了
-/// （host.rs 的 `codex_turn`；2026-12-09 在 0.174.0 上看的：一轮做完了是 working → done → idle，额度用完是 working → error → idle）
+/// `osc_state` 报的那个词原样（`working`、`blocked`、`idle`、`done`、`error`、`clear`）：分得出做完了和出错了
+/// （2026-12-09 在 0.174.0 上看的：一轮做完了是 working → done → idle，额度用完是 working → error → idle）
 pub fn osc_state_word(seq: &[u8]) -> Option<&'static str> {
+    osc_state_by(seq, "codex")
+}
+
+/// 同上，app 报的（没写 `app=` 的也算）。Antigravity 开着 `AGY_CLI_OSC7501` 时报 `app=antigravity`：没有人看着的会话照它看在不在干活
+/// （host/ear.rs）
+pub fn osc_state_by(seq: &[u8], app: &str) -> Option<&'static str> {
     let body = seq.strip_prefix(b"\x1b]")?;
     let body = body.strip_suffix(b"\x07").unwrap_or(body);
     let fields = std::str::from_utf8(body.strip_prefix(b"7501;")?).ok()?;
     let mut parts = fields.split(':');
     let state = parts.next()?.strip_prefix("state=")?;
-    if parts.any(|p| p.strip_prefix("app=").is_some_and(|app| app != "codex")) {
+    if parts.any(|p| p.strip_prefix("app=").is_some_and(|a| a != app)) {
         return None;
     }
     ["working", "blocked", "idle", "done", "error", "clear"].into_iter().find(|w| *w == state)
+}
+
+/// 屏幕上最后几行字（协作的 `swarm_peek`、定时任务停在什么上面了）：回放里的字，换行、回车、把光标挪到别的行的序列都算换一行，别的序列算一个空格；空白压成一个，空行不要
+pub fn screen_tail(bytes: &[u8], lines: usize) -> String {
+    let mut text = String::new();
+    let mut sc = Scanner::default();
+    sc.feed(bytes, &mut |seg: Seg, b: &[u8]| match seg.class {
+        Class::Text => {
+            for ch in String::from_utf8_lossy(b).chars() {
+                match ch {
+                    '\r' | '\n' => text.push('\n'),
+                    c if c.is_control() => {}
+                    c => text.push(c),
+                }
+            }
+        }
+        Class::Seq => {
+            let row = b.starts_with(b"\x1b[") && matches!(b.last(), Some(b'H' | b'f' | b'd' | b'A' | b'B' | b'E' | b'F'));
+            text.push(if row { '\n' } else { ' ' });
+        }
+        _ => {}
+    });
+    let rows: Vec<String> =
+        text.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()).collect();
+    rows[rows.len().saturating_sub(lines)..].join("\n")
 }
 
 /// 一条 DCS / APC / PM / SOS（从 ESC 起；可能还没到结尾）

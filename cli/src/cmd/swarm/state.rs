@@ -75,8 +75,17 @@ pub struct Swarm {
 /// 队员默认最多几个、最多能设几个（docs/dev/swarm.md「定下来的」后面那一段）
 pub const MAX_DEFAULT: usize = 4;
 pub const MAX_LIMIT: usize = 8;
-/// 起队员的环境除了 remote/launch.rs 的 `KEEP_ENV` 再留这几个（只给测试：队员的宿主多久看一眼领队、程序退出后留多久、会话限流覆盖）
-pub const SWARM_KEEP: &[&str] = &["CCA_SWARM_CHECK", "CCA_SWARM_LINGER", "CCA_SESSION_LIMIT", "CCA_RISK"];
+/// 起队员的环境除了 remote/launch.rs 的 `KEEP_ENV` 再留这几个：在定时任务的会话里（schedule.rs 的 `INSIDE`：队员也安排不了以后的事），
+/// 别的只给测试（队员的宿主多久看一眼领队、程序退出后留多久、多久没开始做算停住了、停着多久算做完，会话限流覆盖）
+pub const SWARM_KEEP: &[&str] = &[
+    crate::cmd::remote::SCHEDULE_INSIDE,
+    "CCA_SWARM_CHECK",
+    "CCA_SWARM_LINGER",
+    "CCA_SWARM_STUCK",
+    "CCA_SWARM_QUIET",
+    "CCA_SESSION_LIMIT",
+    "CCA_RISK",
+];
 
 pub fn root() -> String {
     path::join(&CCA_HOME, "swarm")
@@ -258,6 +267,11 @@ pub fn lead_gone(id: &str) -> bool {
         return false;
     };
     s.ended || !lead_alive(&s.lead)
+}
+
+/// 协作已经结束了（没有记录的不算）：队员的宿主刚起来时看一眼，叫大家收场时它的 socket 还没有，那一声没听到
+pub fn over(id: &str) -> bool {
+    load(id).is_some_and(|s| s.ended)
 }
 
 /// 领队的 cca 还在：进程在，启动时间对得上（问不到启动时间的当它在）

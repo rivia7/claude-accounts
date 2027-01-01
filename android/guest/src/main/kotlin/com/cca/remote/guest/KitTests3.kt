@@ -1,9 +1,19 @@
-// 协议核心的对照测试：ios/Tests/KitTests/main.swift 最后那一段——手指拖动终端时的平滑滚动（Scroll.kt / Scroll.swift，
-// docs/dev/ios.md「滚动」），一项对一项。KitTests.kt 的 kitTests 最后调它们（scrollChecks、panelChecks）
+// 协议核心的对照测试：ios/Tests/KitTests/main.swift 里手指拖动终端时的平滑滚动（Scroll.kt / Scroll.swift，docs/dev/ios.md「滚动」）、最后那一段
+// 定时任务（Schedule.kt / Schedule.swift），一项对一项。KitTests.kt 的 kitTests 最后调它们（scrollChecks、panelChecks、scheduleChecks）
 package com.cca.remote.guest
 
 import com.cca.remote.kit.DragStats
 import com.cca.remote.kit.FramePacer
+import com.cca.remote.kit.HostResume
+import com.cca.remote.kit.Json
+import com.cca.remote.kit.ManageOp
+import com.cca.remote.kit.ManageWait
+import com.cca.remote.kit.ScheduleAsk
+import com.cca.remote.kit.ScheduleChange
+import com.cca.remote.kit.ScheduleFate
+import com.cca.remote.kit.ScheduleReply
+import com.cca.remote.kit.ScheduleRunState
+import com.cca.remote.kit.ScheduleWhen
 import com.cca.remote.kit.ScreenPanel
 import com.cca.remote.kit.ScreenShift
 import com.cca.remote.kit.ScreenWatch
@@ -12,6 +22,7 @@ import com.cca.remote.kit.ScrollTape
 import com.cca.remote.kit.Span
 import com.cca.remote.kit.WheelPacer
 import com.cca.remote.kit.roundAway
+import com.cca.remote.kit.utf8
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.exp
@@ -1302,4 +1313,191 @@ private fun drag(
     deliver(Double.POSITIVE_INFINITY)
     if (arrows) rest = pacer.goal ?: rest // 到了头、一格翻几行的停不住的那一行：照最后定下来的
     return Dragged(bad, moving, blank, rest, remote, ended, back, jump)
+}
+
+/**
+ * 定时任务（Schedule.kt）：MANAGE 的 schedule_…（和辅助程序 schedule/phone.rs 的 Ask::parse 认的一样）、MANAGED 的回话。和 Swift 的 KitTests 一项对一项
+ */
+internal fun scheduleChecks(macc: String, macc2: String) {
+    val task = "0a1b2c3d"
+    val run = "0123456789abcdef"
+    val tpl = "00000001"
+    fun ask(a: ScheduleAsk): String? = ManageOp.Schedule(a).payload?.let { String(it, Charsets.UTF_8) }
+    check(
+        ask(ScheduleAsk.Listed(null)) == """{"v":1,"op":"schedule_list"}""" && ask(ScheduleAsk.Listed(run)) == """{"v":1,"op":"schedule_list","h":"$run"}""" &&
+            ask(ScheduleAsk.Log(run)) == """{"v":1,"op":"schedule_log","id":"$run"}""" &&
+            ask(ScheduleAsk.Pick(tpl)) == """{"v":1,"op":"schedule_pick","t":"$tpl"}""",
+        "MANAGE：看有哪些定时任务、一次运行的全部、会用哪个账号",
+    )
+    check(
+        ask(ScheduleAsk.Turn(task, true)) == """{"v":1,"op":"schedule_on","id":"$task"}""" &&
+            ask(ScheduleAsk.Turn(task, false)) == """{"v":1,"op":"schedule_off","id":"$task"}""" &&
+            ask(ScheduleAsk.Remove(task)) == """{"v":1,"op":"schedule_rm","id":"$task"}""" &&
+            ask(ScheduleAsk.Run(task)) == """{"v":1,"op":"schedule_run","id":"$task"}""",
+        "MANAGE：打开、关掉、删掉、现在就跑",
+    )
+    check(
+        ask(ScheduleAsk.Merge(run)) == """{"v":1,"op":"schedule_merge","id":"$run"}""" &&
+            ask(ScheduleAsk.Drop(run, false)) == """{"v":1,"op":"schedule_drop","id":"$run"}""" &&
+            ask(ScheduleAsk.Drop(run, true)) == """{"v":1,"op":"schedule_drop","id":"$run","g":"schedule_drop"}""",
+        "MANAGE：合并、不要那些改动（同意了带 g）",
+    )
+    check(
+        ask(ScheduleAsk.Add(ScheduleChange(template = tpl, preset = "prompt-audit"))) == """{"v":1,"op":"schedule_add","t":"$tpl","p":"prompt-audit"}""",
+        "MANAGE：照现成的任务加一个",
+    )
+    val whole = ScheduleChange(
+        template = tpl, name = " 整理 ", prompt = " /simplify\n说\"清楚\"\t\\ ", dir = "~/w",
+        whenRuns = ScheduleWhen(listOf(1, 3), listOf("03:10", "12:00"), 2), account = "", branch = false,
+    )
+    check(
+        ask(ScheduleAsk.Add(whole)) ==
+            """{"v":1,"op":"schedule_add","t":"$tpl","n":"整理","l":"/simplify\n说\"清楚\"\t\\","d":"~/w","days":[1,3],"at":["03:10","12:00"],"w":2,"a":"auto","br":false}""",
+        "MANAGE：自己写的加一个（首尾的空白去掉，换行、tab 写成两个字符的）",
+    )
+    check(
+        ask(ScheduleAsk.Edit(task, ScheduleChange(account = macc, branch = true))) == """{"v":1,"op":"schedule_edit","id":"$task","a":"$macc","br":true}""",
+        "MANAGE：改一个，只写改了的",
+    )
+    fun edit(c: ScheduleChange): ScheduleAsk = ScheduleAsk.Edit(task, c)
+    fun late(days: List<Int>, times: List<String>, weeks: Int = 1): ScheduleAsk = edit(ScheduleChange(whenRuns = ScheduleWhen(days, times, weeks)))
+    val bad = listOf(
+        ScheduleAsk.Listed("x"), ScheduleAsk.Log(task), ScheduleAsk.Pick("claude"), ScheduleAsk.Turn(run, true), ScheduleAsk.Remove(""), ScheduleAsk.Merge(task),
+        ScheduleAsk.Add(ScheduleChange(preset = "simplify")), ScheduleAsk.Add(ScheduleChange(template = tpl)), ScheduleAsk.Add(ScheduleChange(template = tpl, prompt = "x")),
+        ScheduleAsk.Add(ScheduleChange(template = tpl, preset = "Simplify!")), edit(ScheduleChange()),
+        edit(ScheduleChange(preset = "simplify")), edit(ScheduleChange(name = " ")),
+        edit(ScheduleChange(name = "长".repeat(41))), edit(ScheduleChange(prompt = "a\u001bb")),
+        edit(ScheduleChange(dir = "")), edit(ScheduleChange(account = "甲")),
+        late(emptyList(), listOf("03:00")), late(listOf(8), listOf("03:00")), late(listOf(1, 1), listOf("03:00")),
+        late(listOf(1), emptyList()), late(listOf(1), listOf("3:00")), late(listOf(1), listOf("24:00")),
+        late(listOf(1), listOf("03:60")), late(listOf(1), listOf("03:00"), 5),
+    )
+    check(
+        bad.all { ManageOp.Schedule(it).payload == null },
+        "MANAGE：编号、时间、名字、话样子不对的，没说照哪个模板、做什么的，什么都没改的都不发",
+    )
+    // 最长的一句话（4000 个字、12000 个字节）加上最长的路径也发得出去；再长一点的不发
+    val wide = "😀".repeat(2666) + "\n".repeat(1333) + "x"
+    val far = "/" + "a".repeat(1023)
+    check(
+        ScheduleChange.promptOK(wide) &&
+            utf8(ask(ScheduleAsk.Add(ScheduleChange(template = tpl, name = "长".repeat(40), prompt = wide, dir = far))) ?: "").size > 14000 &&
+            !ScheduleChange.promptOK("字".repeat(4001)) && !ScheduleChange.promptOK("😀".repeat(3001)) && !ScheduleChange.promptOK(" \n"),
+        "MANAGE：最长的一句话也放得下",
+    )
+    fun wait(a: ScheduleAsk): Double = ManageWait.timeout(ManageOp.Schedule(a))
+    check(
+        wait(ScheduleAsk.Pick(tpl)) == 90.0 && wait(ScheduleAsk.Merge(run)) == 90.0 && wait(ScheduleAsk.Drop(run, true)) == 90.0 &&
+            wait(ScheduleAsk.Run(task)) == 30.0 && wait(ScheduleAsk.Listed(null)) == 30.0,
+        "定时任务里慢的那几样多等一会儿",
+    )
+
+    fun read(j: Map<String, Any?>): ScheduleReply? = ScheduleReply.parse(Json.bytes(j + ("v" to 1L)))
+    fun said(j: Map<String, Any?>): ScheduleReply? = read(j + ("ok" to true))
+    val t1 = mapOf(
+        "id" to task, "name" to "简化新代码\u0007", "preset" to "simplify", "prompt" to "/simplify {新提交}\n说清楚", "template" to tpl,
+        "template_name" to "日常", "tool" to "claude", "dir" to "~/w", "days" to listOf(1L, 2L, 9L), "times" to listOf("03:10", "25:00"), "weeks" to 1L,
+        "when" to "周一、周二 03:10", "pick" to mapOf("account" to macc, "account_name" to "工作", "plan" to "Max 20x", "why" to "本周还剩 80%"),
+        "branch" to true, "on" to true, "by" to "我的 iPhone", "next_epoch" to 1794000000L,
+        "retry" to mapOf("at_epoch" to 1793990000L, "code" to "quota", "text" to "额度都不够了"),
+    )
+    val t2 = mapOf(
+        "id" to "0a1b2c3e", "name" to "查依赖", "prompt" to "x", "template" to "x", "fixed" to true, "days" to listOf(7L), "times" to listOf("09:00"),
+        "weeks" to 9L, "when" to "周日 09:00", "branch" to false, "on" to false, "problem" to "no_template", "problem_text" to "模板没有了",
+    )
+    val r1 = mapOf(
+        "id" to run, "task" to task, "name" to "简化新代码", "state" to "done", "live" to false, "manual" to true, "at_epoch" to 1793900000L,
+        "began_epoch" to 1793900010L, "over_epoch" to 1793900600.5, "tool" to "claude", "account" to macc, "account_name" to "工作", "plan" to "Max 20x",
+        "why" to "本周还剩 80%", "dir" to "~/w", "branch" to "cca-schedule/x", "onto" to "main", "files" to 3L, "decide" to true,
+        "result" to "做完了，改了 3 个文件（还没合并）", "said" to "理顺了\n\n三处", "more" to true, "resume" to listOf(macc2, macc),
+    )
+    val r2 = mapOf(
+        "id" to "1123456789abcdef", "task" to task, "name" to "简化新代码", "state" to "working", "live" to true, "manual" to false,
+        "due_epoch" to 1793990000L, "at_epoch" to 1793990001L, "hidden" to true, "tool" to "agy", "result" to "正在做", "decide" to false,
+    )
+    val p1 = mapOf(
+        "id" to "simplify", "name" to "简化新代码", "about" to "把新代码理顺", "edits" to true, "days" to listOf(1L, 2L, 3L, 4L, 5L), "times" to listOf("03:10"),
+        "weeks" to 1L, "when" to "工作日 03:10", "prompts" to mapOf("claude" to "/simplify {新提交}", "gemini" to "x", "codex" to " "),
+    )
+    val whole1 = mapOf(
+        "h" to run, "add" to true, "tasks" to listOf(t1, t2, mapOf("id" to "x")), "runs" to listOf(r2, r1, mapOf("id" to 5L)), "more" to 4L,
+        "presets" to listOf(p1, mapOf("id" to "A")),
+    )
+    val got = said(mapOf("schedule" to whole1, "text" to "加好了：「简化新代码」", "started" to run)) as? ScheduleReply.Done
+    val doc = got?.schedule
+    if (got == null || doc == null) {
+        check(false, "MANAGED：定时任务的那一份读得出来")
+        return
+    }
+    check(
+        got.text == "加好了：「简化新代码」" && got.started == run && doc.digest == run && doc.canAdd && doc.more == 4L &&
+            doc.tasks.map { it.id } == listOf(task, "0a1b2c3e") && doc.runs.map { it.id } == listOf("1123456789abcdef", run) &&
+            doc.presets.map { it.id } == listOf("simplify"),
+        "MANAGED：定时任务的那一份（编号不对的不要）、做完说的那句、是哪一次",
+    )
+    val (a, b) = doc.tasks
+    check(
+        a.name == "简化新代码" && a.prompt == "/simplify {新提交}\n说清楚" && a.whenRuns == ScheduleWhen(listOf(1, 2), listOf("03:10")) &&
+            a.whenText == "周一、周二 03:10" && !a.fixed && a.pick?.name == "工作" && a.pick?.account == macc && a.pick?.hidden == false &&
+            a.by == "我的 iPhone" && a.retry?.text == "额度都不够了" && a.nextEpoch == 1794000000.0,
+        "定时任务：名字、话（留着换行）、什么时候、会用哪个账号、等着再试的",
+    )
+    check(
+        b.fixed && b.account == null && b.accountName == null && b.pick == null && b.template == "" && b.tool == null && b.whenRuns.weeks == 4 &&
+            !b.on && b.nextEpoch == null && b.problemText == "模板没有了",
+        "定时任务：指定了一个看不到的账号、模板没有了的",
+    )
+    val (other, done) = doc.runs
+    check(
+        done.state == ScheduleRunState.Done && done.manual && done.resume == HostResume(macc2, macc) && done.sid == null && done.files == 3L &&
+            done.decide && done.fate == null && done.said == "理顺了\n\n三处" && done.more && done.prompt == null && done.overEpoch == 1793900600.5 &&
+            doc.runsOf(task).size == 2,
+        "一次运行：做得怎么样、改了几个文件、怎么续接",
+    )
+    check(
+        other.hidden && other.account == null && other.state == ScheduleRunState.Working && other.live && other.said.isEmpty() && !other.decide,
+        "一次运行：用看不到的账号跑的只说有这一次",
+    )
+    check(
+        doc.presets[0].prompts == mapOf("claude" to "/simplify {新提交}") && doc.presets[0].prompt("codex") == null && doc.presets[0].edits &&
+            doc.preset("simplify") != null,
+        "现成的任务：认得的工具、有话的才算做得了",
+    )
+    val one = said(mapOf("run" to r1 + mapOf("prompt" to "/simplify a..b", "said" to "长".repeat(500), "more" to false, "fate" to "merged")))
+    val full = (one as? ScheduleReply.Run)?.run
+    check(
+        full?.prompt == "/simplify a..b" && full.said.length == 500 && full.fate == ScheduleFate.Merged && said(mapOf("run" to mapOf("id" to "x"))) == null,
+        "MANAGED：一次运行的全部",
+    )
+    val whom = said(
+        mapOf(
+            "pick" to mapOf(
+                "accounts" to listOf(
+                    mapOf("usable" to true, "hidden" to true),
+                    mapOf("account" to macc, "account_name" to "工作", "plan" to "Pro", "usable" to false, "code" to "basic", "why" to "基础套餐"),
+                    mapOf("account" to "x"),
+                ),
+            ),
+        ),
+    )
+    val picked = (whom as? ScheduleReply.Picked)?.pick
+    check(
+        picked != null && picked.accounts.map { it.hidden } == listOf(true, false) && picked.accounts.map { it.usable } == listOf(true, false) &&
+            picked.accounts[1].code == "basic" && picked.none == null,
+        "MANAGED：会用哪个账号（看不到的只说有一个）",
+    )
+    fun consent(item: String): ScheduleReply? = read(
+        mapOf(
+            "ok" to false, "code" to "consent", "item" to item, "title" to "不要这些改动", "question" to "删掉吗？", "detail" to "找不回来", "text" to "要先同意",
+        ),
+    )
+    check(
+        said(mapOf("same" to true)) == ScheduleReply.Same && said(mapOf("pending" to true)) == ScheduleReply.Pending &&
+            said(mapOf("text" to "关掉了")) == ScheduleReply.Done("关掉了", null, null) &&
+            consent("schedule_drop") == ScheduleReply.Consent("不要这些改动", "删掉吗？", "找不回来") &&
+            consent("reset_credit") == ScheduleReply.Refused("host_consent", "") &&
+            read(mapOf("ok" to false, "code" to "no_launch", "text" to "还不能")) == ScheduleReply.Refused("no_launch", "还不能") &&
+            ScheduleReply.parse(utf8("好了")) == null,
+        "MANAGED：没变、一时没做完、没带列表的、要先同意的、没做的",
+    )
 }

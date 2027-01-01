@@ -2,7 +2,7 @@ import CcaRemoteKit
 import SwiftUI
 
 /// 会话列表：一台电脑一组（照配对的先后），组里是它上面这台手机能接入的会话；别人只共享给这台手机看的会话另一组，在最后。看得见时 15 秒查一次，
-/// 下拉也查
+/// 下拉也查。有电脑有定时任务时，顶上切换看会话还是定时任务（ScheduleViews.swift）
 struct SessionsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.motion) private var motion
@@ -29,38 +29,49 @@ struct SessionsView: View {
                         .listRowBackground(Color.clear)
                     }
                 }
-                ForEach(model.peers) { p in
-                    MachineSection(peer: p, listing: model.listing(p), now: now)
-                }
-                if !model.shares.isEmpty {
-                    Section {
-                        ForEach(model.shares) { p in
-                            SharedRow(peer: p, listing: model.listing(p), now: now)
-                        }
-                    } header: {
-                        HStack(spacing: 8) {
-                            HeadIcon(systemName: "person.2")
-                            Text(Texts.shareGroup).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).textCase(nil)
-                        }
-                    }
-                }
-                Section {
-                    footer(now: now)
-                        .listRowBackground(Color.clear)
+                // 有电脑有定时任务：切换看会话还是定时任务（Mac App 的同一个切换）
+                if model.scheduleOffered { RemoteModePicker() }
+                if model.remoteModeShown == .schedule {
+                    ScheduleSections(now: now)
+                } else {
+                    sessions(now)
                 }
             }
             .listStyle(.insetGrouped)
             .environment(\.editMode, editMode)
         }
         .navigationTitle("远程会话")
-        .refreshable { await model.fetch() }
+        .refreshable { if model.remoteModeShown == .schedule { await model.refreshSchedules() } else { await model.fetch() } }
         .toolbar {
-            PageToolbar(mark: { RemoteMark(size: 22) }, extraShown: editing || sortable, extra: {
+            PageToolbar(mark: { RemoteMark(size: 22) }, extraShown: model.remoteModeShown == .sessions && (editing || sortable), extra: {
                 Button(editing ? "完成" : "排序") {
                     withAnimation(motion(.default)) { model.sortingSessions.toggle() }
                 }
                 .accessibilityHint(editing ? "结束排序" : "拖动会话右边的把手调整先后")
             })
+        }
+    }
+
+    @ViewBuilder
+    private func sessions(_ now: Double) -> some View {
+        ForEach(model.peers) { p in
+            MachineSection(peer: p, listing: model.listing(p), now: now)
+        }
+        if !model.shares.isEmpty {
+            Section {
+                ForEach(model.shares) { p in
+                    SharedRow(peer: p, listing: model.listing(p), now: now)
+                }
+            } header: {
+                HStack(spacing: 8) {
+                    HeadIcon(systemName: "person.2")
+                    Text(Texts.shareGroup).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).textCase(nil)
+                }
+            }
+        }
+        Section {
+            footer(now: now)
+                .listRowBackground(Color.clear)
         }
     }
 

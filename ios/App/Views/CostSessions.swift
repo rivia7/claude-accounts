@@ -333,8 +333,8 @@ private struct CostSessionRow: View {
 }
 
 /// 展开的会话下面的两个按钮（Mac App 的 SessionResumeRow）：「续接」用它原来的账号，「换个账号续接」挑别的；原来的账号在这里用不了的只有「选一个账号
-/// 续接」和一句为什么。请电脑的启动器接着它（AppModel.startResume），起来了打开它的终端
-private struct SessionResumeRow: View {
+/// 续接」和一句为什么。请电脑的启动器接着它（AppModel.startResume），起来了打开它的终端。一次定时任务的详情里也用它
+struct SessionResumeRow: View {
     @Environment(AppModel.self) private var model
     let past: PastSession
 
@@ -345,6 +345,7 @@ private struct SessionResumeRow: View {
                 HStack(spacing: 8) { buttons(mine) }.ownWidth()
                 VStack(alignment: .leading, spacing: 8) { buttons(mine) }
             }
+            .labelStyle(SnugLabel())
             .buttonStyle(.bordered)
             .buttonBorderShape(.capsule)
             .controlSize(.small)
@@ -371,6 +372,16 @@ private struct SessionResumeRow: View {
             } label: {
                 Label(mine == nil ? (working ? Texts.resuming : Texts.resumePick) : Texts.resumeOther, systemImage: "person.2").font(.caption.weight(.medium))
             }
+        }
+    }
+}
+
+/// 图标和字挨着：列表的一行里（定时任务的详情）Label 的图标自己占一整列，和字隔得很开，字多了还会挤没
+private struct SnugLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 5) {
+            configuration.icon
+            configuration.title
         }
     }
 }

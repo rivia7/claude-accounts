@@ -10,6 +10,7 @@ import com.cca.remote.kit.HostCemetery
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.HostReviewer
+import com.cca.remote.kit.HostSchedule
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.Json
@@ -27,6 +28,12 @@ import com.cca.remote.kit.ProjectsResult
 import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.RenameResult
+import com.cca.remote.kit.ScheduleAsk
+import com.cca.remote.kit.ScheduleChange
+import com.cca.remote.kit.SchedulePreset
+import com.cca.remote.kit.ScheduleReply
+import com.cca.remote.kit.ScheduleRun
+import com.cca.remote.kit.ScheduleTask
 import com.cca.remote.kit.ServerPaths
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
@@ -51,6 +58,10 @@ import com.cca.remote.ui.projectsUnreached
 import com.cca.remote.ui.relayDelays
 import com.cca.remote.ui.resumeFailure
 import com.cca.remote.ui.resumeUnreached
+import com.cca.remote.ui.scheduleFailure
+import com.cca.remote.ui.scheduleNotSaved
+import com.cca.remote.ui.schedulePicksPending
+import com.cca.remote.ui.scheduleViewOnly
 import com.cca.remote.ui.shareEnded
 import com.cca.remote.ui.shareUnreadable
 import com.cca.remote.ui.sharedHidden
@@ -61,6 +72,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -220,6 +232,8 @@ data class AppState(
     val costScope: CostScope = CostScope.All,
     /** 「会话与评审」页看用量还是评审导图（Mac App 的 sessionsView，默认用量），记着；电脑上的 cca 都没有并行评审时只有用量（Pages.reviewsOffered） */
     val sessionsMode: SessionsMode = SessionsMode.Usage,
+    /** 「远程会话」页看会话还是定时任务（Mac App 的 remoteView，默认会话），记着；没有一台电脑有定时任务时只有会话（remoteModeShown） */
+    val remoteMode: RemoteMode = RemoteMode.Sessions,
     /** 「账号风控」页看哪一样（Mac App 的 riskView，默认风险检测），记着；那台电脑没有这一样时看第一样（riskModeShown） */
     val riskMode: RiskMode = RiskMode.Check,
     /**
@@ -287,6 +301,17 @@ data class AppState(
     val routeFor: SwarmRoutePage? = null,
     /** 「共享会话」那一页（null 是没开；Share.kt） */
     val shareFor: SharePage? = null,
+    /**
+     * 各台电脑的定时任务（配对编号；Schedule.kt）：「定时任务」看得见时向它的启动器要，要到的留着，下次先看着它。什么时候要到的（秒；没有的是要重新要）、
+     * 正在要的、没要到的原因
+     */
+    val schedules: Map<String, HostSchedule> = emptyMap(),
+    val schedulesAt: Map<String, Double> = emptyMap(),
+    val schedulesAsking: Set<String> = emptySet(),
+    val scheduleFailures: Map<String, String> = emptyMap(),
+    /** 「新建定时任务」「修改定时任务」那一页、一次运行的详情那一页（null 是没开） */
+    val scheduleDraft: ScheduleDraft? = null,
+    val scheduleRunFor: ScheduleRunPage? = null,
     /** 新手教程、更新说明弹着（AppModel.guide 说的）：和配对、新建会话那几页一样盖在上面 */
     val guideOpen: Boolean = false,
 ) {
@@ -403,6 +428,43 @@ data class AppState(
     /** 能看、改判别器的偏好表：电脑让这台手机管理它，那台电脑上的 cca 能开协作（账号的状态里的 swarm） */
     fun canOpenRoute(p: Peer): Boolean = manageable(p) && (status(p)?.swarm ?: 0) >= 1
 
+    /** 那台电脑上的 cca 有定时任务（账号的状态里的 schedule） */
+    fun hasSchedule(p: Peer): Boolean = status(p)?.hasSchedule == true
+
+    /** 有电脑有定时任务（新版的 cca）：「远程会话」页上才有「会话」「定时任务」的切换 */
+    val scheduleOffered: Boolean get() = peers.any { hasSchedule(it) }
+
+    /** 「远程会话」页现在看的（没有定时任务时是会话）；记着的（remoteMode）不改 */
+    val remoteModeShown: RemoteMode get() = if (scheduleOffered) remoteMode else RemoteMode.Sessions
+
+    /** 「定时任务」页上的几组：一台电脑一组（同一台电脑经几个 Team 配对的合成一组） */
+    val scheduleShelves: List<ScheduleShelf>
+        get() = ScheduleShelf.make(
+            peers.filter { hasSchedule(it) }.map { p ->
+                ScheduleShelf.Source(p, me = status(p)?.cost?.me ?: "", manageable = manageable(p), doc = schedules[p.pid], at = schedulesAt[p.pid] ?: 0.0)
+            },
+        )
+
+    /** 查到了状态、上面的 cca 还没有定时任务的电脑 */
+    val scheduleMissing: List<String> get() = peers.filter { p -> status(p)?.let { !it.off && !it.hasSchedule } == true }.map { it.name }
+
+    /** 正在请那台电脑改的定时任务的哪一样 */
+    fun scheduleAsked(p: Peer): ScheduleAsk? = (managingOps[p.pid] as? ManageOp.Schedule)?.ask
+
+    /** 一个任务开着没有：正在请电脑打开、关掉的是要改成的样子 */
+    fun scheduleOn(t: ScheduleTask, p: Peer): Boolean = (scheduleAsked(p) as? ScheduleAsk.Turn)?.takeIf { it.task == t.id }?.on ?: t.on
+
+    /** 那一页上能选的模板：能带一句话的，照现成的任务加的只列做得了它的工具的；改的时候原来的那个总列着 */
+    fun scheduleTemplates(d: ScheduleDraft, l: HostLauncher): List<LaunchTemplate> =
+        l.info.templates.filter { t -> t.id == d.original?.template || (t.line && (d.original != null || d.preset == null || d.preset.prompt(t.tool) != null)) }
+
+    /** 结束了的会话请电脑续接（「会话与评审」里的「续接」同一路）；接不了的是 null */
+    fun scheduleSession(r: ScheduleRun, p: Peer): PastSession? {
+        val resume = r.resume ?: return null
+        val tool = r.tool ?: return null
+        return if (resumer(p) != null) PastSession(p, tool, resume, r.name, r.dir) else null
+    }
+
     /** 现在请不了的原因（按钮灰着，读屏说这一句）：启动器不在线、没回应，正在等它做上一样；null 是请得了 */
     fun manageBlocked(p: Peer): String? = manageOffline(p) ?: if (managingOps.containsKey(p.pid)) "正在等电脑完成上一项操作" else null
 
@@ -471,22 +533,22 @@ data class AppState(
     val terminalFullScreenShown: Boolean get() = terminalFullScreen && viewingTerminal
 
     /**
-     * 盖在最上面的一整页（配对、新建会话、调整顺序、浏览器的机型和系统、看板、判别器、共享会话、新手引导）：下面的终端不收按键（TermView.covered：实体键盘打的字
+     * 盖在最上面的一整页（配对、新建会话、调整顺序、浏览器的机型和系统、看板、判别器、共享会话、定时任务的两页、新手引导）：下面的终端不收按键（TermView.covered：实体键盘打的字
      * 不进被盖住的会话）
      */
     val overlaid: Boolean
         get() = pairing != null || launchFor != null || reorderFor != null || browserPickFor != null || boardFor != null || routeFor != null ||
-            shareFor != null || guideOpen
+            shareFor != null || scheduleDraft != null || scheduleRunFor != null || guideOpen
 
     /**
-     * 盖在底下那几页上面的（手机上的终端、配对、新建会话、调整顺序、浏览器的机型和系统、看板、判别器、共享会话、新手引导那一整页）：底下那几页摸不到（Root），设置、新手教程的快捷键
+     * 盖在底下那几页上面的（手机上的终端、配对、新建会话、调整顺序、浏览器的机型和系统、看板、判别器、共享会话、定时任务的两页、新手引导那一整页）：底下那几页摸不到（Root），设置、新手教程的快捷键
      * 不管用（KeyCommand）
      */
     val covered: Boolean get() = (!wide && terminal != null) || overlaid
 
     /**
      * 能自己弹新手教程、更新了什么了（iPhone RootView 的 guideReady）：底下那几页出来了（配对过；home：不在设置那一页），上面没盖着别的
-     * （配对、新建会话、调整顺序、浏览器的机型和系统、看板、判别器、共享会话、已经弹着的引导），没在问电脑上的 cca 要先问的，没在看终端（点了通知进来的先看会话）
+     * （配对、新建会话、调整顺序、浏览器的机型和系统、看板、判别器、共享会话、定时任务的两页、已经弹着的引导），没在问电脑上的 cca 要先问的，没在看终端（点了通知进来的先看会话）
      */
     fun guideReady(home: Boolean): Boolean =
         peers.isNotEmpty() && home && !overlaid && manageAsk == null && aliasResetAsk == null && launchRiskAsk == null && !viewingTerminal
@@ -582,6 +644,7 @@ class AppModel(
                 appVersion = appVersion, appUpdateSeen = prefs.get(UPDATE_SEEN),
                 tab = AppTab.of(prefs.get(TAB)), costDays = prefs.get(COST_DAYS) == "1", costScope = CostScope.of(prefs.get(COST_SCOPE)) ?: CostScope.All,
                 sessionsMode = SessionsMode.of(prefs.get(SESSIONS_MODE)), costSessionOrder = CostSessionOrder.of(prefs.get(COST_SESSION_ORDER)),
+                remoteMode = RemoteMode.of(prefs.get(REMOTE_MODE)),
                 riskMode = RiskMode.of(prefs.get(RISK_MODE)), reviewGuideOpen = guideOpenOf(prefs.get(REVIEW_GUIDE)),
                 accountTool = prefs.get(ACCOUNT_TOOL) ?: "claude", accountPlan = prefs.get(ACCOUNT_PLAN) ?: "",
                 accountTeam = AccountShelf.TeamPick.of(prefs.get(ACCOUNT_TEAM)), accountLayout = AccountLayout.of(prefs.get(ACCOUNT_LAYOUT)),
@@ -625,7 +688,7 @@ class AppModel(
                 demo = b.isDemo, peers = peersOf(b), shares = sharesOf(b), order = if (b.isDemo) emptyList() else storedOrder(), appearance = it.appearance,
                 deviceName = it.deviceName, appVersion = it.appVersion, appUpdateSeen = it.appUpdateSeen, appUpdateShown = it.appUpdateShown,
                 tab = it.tab, costDays = it.costDays, costScope = it.costScope, sessionsMode = it.sessionsMode, costSessionOrder = it.costSessionOrder,
-                riskMode = it.riskMode, cemeteryAxis = it.cemeteryAxis, reviewGuideOpen = it.reviewGuideOpen, accountTool = it.accountTool, accountPlan = it.accountPlan,
+                remoteMode = it.remoteMode, riskMode = it.riskMode, cemeteryAxis = it.cemeteryAxis, reviewGuideOpen = it.reviewGuideOpen, accountTool = it.accountTool, accountPlan = it.accountPlan,
                 accountTeam = it.accountTeam, accountLayout = it.accountLayout, wide = it.wide, deckCells = it.deckCells,
                 keysPinned = it.keysPinned, dragStats = it.dragStats, dragRate = it.dragRate,
             )
@@ -684,13 +747,13 @@ class AppModel(
         scope.launch { fetch() }
     }
 
-    /** 下拉刷新：转圈转到这一次查完（正在查的那一次也算） */
+    /** 下拉刷新：转圈转到这一次查完（正在查的那一次也算）；看着「定时任务」时连它们一起 */
     fun pullRefresh() {
         if (state.value.refreshing) return
         mutable.update { it.copy(refreshing = true) }
         scope.launch {
             try {
-                fetch()
+                if (scheduleVisible) refreshSchedules() else fetch()
             } finally {
                 mutable.update { it.copy(refreshing = false) }
             }
@@ -744,6 +807,7 @@ class AppModel(
                 if (n != null && n > (page.board?.latest ?: 0L)) loadBoard(page.key)
             }
             s.shareFor?.let { followShare(it) }
+            followSchedules()
             updateGlance()
         }
         inflight = job
@@ -867,13 +931,15 @@ class AppModel(
     private fun setPairing(p: PairPhase?) = mutable.update { it.copy(pairing = p) }
 
     fun unpair(p: Peer) {
-        // 接着这台电脑上的会话的终端先断开（iPhone 也这样），开着的「新建会话」那一页关掉
+        // 接着这台电脑上的会话的终端先断开（iPhone 也这样），开着的「新建会话」、定时任务那几页关掉
         detach(state.value.terminals.filter { it.peer.pid == p.pid })
         mutable.update {
             var next = it
             if (next.launchFor?.peer?.pid == p.pid) next = next.copy(launchFor = null)
             if (next.launchRiskAsk?.peer?.pid == p.pid) next = next.copy(launchRiskAsk = null)
-            next
+            if (next.scheduleDraft?.peer?.pid == p.pid) next = next.copy(scheduleDraft = null)
+            if (next.scheduleRunFor?.peer?.pid == p.pid) next = next.copy(scheduleRunFor = null)
+            next.copy(schedules = next.schedules - p.pid, schedulesAt = next.schedulesAt - p.pid, scheduleFailures = next.scheduleFailures - p.pid)
         }
         val b = backend
         scope.launch {
@@ -1431,6 +1497,7 @@ class AppModel(
 
     /** 那台电脑刚起来的会话（远程启动、续接会话）：打开它的终端（fresh：服务器上可能还没有它） */
     private fun openFresh(sid: String, info: SessionInfo, peer: Peer) {
+        mutable.update { it.copy(scheduleRunFor = null) } // 在一次定时任务的详情里点的：那一页收起来，不盖着终端
         val b = backend
         val s = TerminalSession(b, peer, RemoteSession(sid, info, online = true, viewers = 0), false, scope, fresh = true, grid = grid, notes = notifier)
         present(s)
@@ -1745,6 +1812,334 @@ class AppModel(
         launcherJoined[p.pid] = at
         val wait = (at - now) / 1_000_000
         if (wait > 0) delay(wait)
+    }
+
+    // ---- 定时任务（Schedule.kt；iPhone AppModel 的同名几个，Mac App「远程会话」页的「定时任务」）
+
+    /** 看得见「定时任务」：平板分栏时列表一直在旁边，看着终端也算 */
+    private val scheduleVisible: Boolean
+        get() {
+            val s = state.value
+            return foreground && s.tab == AppTab.Sessions && s.remoteModeShown == RemoteMode.Schedule && (s.terminal == null || s.wide)
+        }
+
+    /** 看得见时跟着列表一起要（fetch）；刚换过来的马上要 */
+    private fun followSchedules() {
+        if (!scheduleVisible) return
+        val s = state.value
+        val now = nowEpoch()
+        for (p in s.peers) {
+            if (!s.hasSchedule(p) || !s.manageable(p)) continue
+            val live = s.schedules[p.pid]?.runs?.any { it.live } == true
+            val at = s.schedulesAt[p.pid]
+            if (at != null && now - at < (if (live) SCHEDULE_LIVE_S else SCHEDULE_EVERY_S)) continue
+            loadSchedule(p)
+        }
+    }
+
+    fun loadSchedule(p: Peer) {
+        scope.launch { fetchSchedule(p) }
+    }
+
+    /** 「定时任务」下拉：列表和各台电脑的定时任务都再问一遍 */
+    suspend fun refreshSchedules() {
+        fetch()
+        val s = state.value
+        coroutineScope {
+            for (p in s.peers) if (s.hasSchedule(p) && s.manageable(p)) launch { fetchSchedule(p) }
+        }
+    }
+
+    /** 要一台电脑的定时任务。没要到的记下原因，上次要到的照样留着 */
+    suspend fun fetchSchedule(p: Peer) {
+        val pid = p.pid
+        val s = state.value
+        if (pid in s.schedulesAsking) return
+        val l = s.listing(p)?.launcher?.takeIf { it.info.canManage && it.usable }
+        if (l == null) {
+            scheduleAnswered(pid, s.manageOffline(p))
+            return
+        }
+        mutable.update { it.copy(schedulesAsking = it.schedulesAsking + pid) }
+        val ask = ScheduleAsk.Listed(s.schedules[pid]?.digest)
+        val r = scheduleOp(p, l, ask) ?: return // 中途切了演示
+        mutable.update { it.copy(schedulesAsking = it.schedulesAsking - pid) }
+        scheduleAnswered(pid, null)
+        val doc = (r as? ScheduleReply.Done)?.schedule
+        if (doc != null) take(doc, p) else scheduleWhy(ask, r, p)?.let { why -> mutable.update { it.copy(scheduleFailures = it.scheduleFailures + (pid to why)) } }
+    }
+
+    /** 记下这一次问过了（没问到的原因，问到了的是 null） */
+    private fun scheduleAnswered(pid: String, why: String?) = mutable.update {
+        it.copy(
+            schedulesAt = it.schedulesAt + (pid to nowEpoch()),
+            scheduleFailures = if (why != null) it.scheduleFailures + (pid to why) else it.scheduleFailures - pid,
+        )
+    }
+
+    /** 换成新的一份；正开着的那一次运行变了的，全文再要一次 */
+    private fun take(doc: HostSchedule, p: Peer) {
+        val old = state.value.schedules[p.pid]
+        mutable.update { it.copy(schedules = it.schedules + (p.pid to doc)) }
+        scheduleAnswered(p.pid, null)
+        val page = state.value.scheduleRunFor?.takeIf { it.peer.pid == p.pid } ?: return
+        val now = doc.run(page.run.id)
+        if (now != null && now != old?.run(page.run.id)) loadScheduleRun(page.key)
+    }
+
+    /** 请那台电脑做定时任务的一样（在 IO 上等它回话；出了错当没等到）；中途切了演示是 null */
+    private suspend fun scheduleOp(p: Peer, l: HostLauncher, ask: ScheduleAsk): ScheduleReply? {
+        val b = backend
+        joinGap(p)
+        val r = withContext(Dispatchers.IO) {
+            try {
+                b.schedule(p, l, ask)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ScheduleReply.Failed((e as? RemoteFailure) ?: RemoteFailure("error"))
+            }
+        }
+        return if (b === backend) r else null
+    }
+
+    /** 没做成的原因；列表过时了的（任务、运行、模板没了，不让管理、不让启动了）顺手刷新。做成了的是 null */
+    private fun scheduleWhy(ask: ScheduleAsk, r: ScheduleReply, p: Peer): String? =
+        when (r) {
+            is ScheduleReply.Refused -> {
+                if (r.code in setOf("no_template", "no_account", "denied", "no_launch")) refresh()
+                if (r.code in setOf("no_task", "no_run", "no_launch")) mutable.update { it.copy(schedulesAt = it.schedulesAt - p.pid) }
+                Texts.scheduleFailure(ask, r.code, r.text)
+            }
+            is ScheduleReply.Failed -> {
+                val code = r.failure.code
+                if (code == "no_session" || code == "nohost") refresh()
+                Texts.manageUnreached(code)
+            }
+            is ScheduleReply.Consent -> Texts.manageFailure(ManageOp.Schedule(ask), "host_consent", "")
+            ScheduleReply.Same, is ScheduleReply.Done, is ScheduleReply.Run, is ScheduleReply.Picked, ScheduleReply.Pending -> null
+        }
+
+    /**
+     * 请那台电脑改（打开、关掉、现在就跑、删除、合并、不要了）：和别的远程管理一样一次一样，结果在底下的提示里说。page：在一次运行的详情那一页上点的
+     * （ScheduleRunPage.key），cca 要先问的在那一页上问
+     */
+    fun schedule(ask: ScheduleAsk, p: Peer, page: Long? = null) {
+        val s = state.value
+        s.manageBlocked(p)?.let {
+            showToast(it, Toast.Style.Warning)
+            return
+        }
+        val l = s.listing(p)?.launcher ?: return
+        mutable.update { it.copy(managingOps = it.managingOps + (p.pid to ManageOp.Schedule(ask))) }
+        scope.launch {
+            val r = scheduleOp(p, l, ask) ?: return@launch // 中途切了演示
+            mutable.update { it.copy(managingOps = it.managingOps - p.pid) }
+            if (r is ScheduleReply.Done) {
+                scheduleDone(ask, r.text, r.schedule, p, soon = r.started != null)
+            } else if (r is ScheduleReply.Pending) {
+                showToast(Texts.managePending(ManageOp.Schedule(ask), p.name), Toast.Style.Info)
+                scheduleSoon(p, 8_000, 20_000)
+            } else if (r is ScheduleReply.Consent && page != null && scheduleRun(page) != null) {
+                updateScheduleRun(page) { it.copy(ask = ScheduleDropAsk(r.title, r.question, r.detail)) }
+            } else {
+                scheduleWhy(ask, r, p)?.let { showToast(it, Toast.Style.Warning) }
+                if (state.value.schedulesAt[p.pid] == null) loadSchedule(p)
+            }
+            nextMark(p)
+        }
+    }
+
+    /** 做完了：换成新的一份，底下说一句；现在就跑的过一会儿再看几次（会话要几秒才起来） */
+    private fun scheduleDone(ask: ScheduleAsk, text: String, doc: HostSchedule?, p: Peer, soon: Boolean) {
+        if (doc != null) take(doc, p) else loadSchedule(p)
+        // 同一台电脑的别的配对手里的那一份旧了
+        val shelf = state.value.scheduleShelves.firstOrNull { x -> x.peers.any { it.pid == p.pid } }
+        val others = shelf?.peers.orEmpty().map { it.pid }.filter { it != p.pid }
+        if (others.isNotEmpty()) mutable.update { it.copy(schedulesAt = it.schedulesAt - others.toSet()) }
+        followSchedules()
+        showToast(Texts.manageDone(ManageOp.Schedule(ask), p.name, null, null, text), Toast.Style.Success)
+        if (soon) scheduleSoon(p, 5_000, 15_000)
+    }
+
+    /** 过几秒再要几次（delays：从现在算起的毫秒数）；多出来、结束了的会话列表里也看得到 */
+    private fun scheduleSoon(p: Peer, vararg delays: Long) {
+        val b = backend
+        scope.launch {
+            var waited = 0L
+            for (d in delays) {
+                delay(d - waited)
+                waited = d
+                if (b !== backend || !(scheduleVisible || state.value.scheduleRunFor != null)) return@launch
+                fetchSchedule(p)
+                fetch()
+            }
+        }
+    }
+
+    /** 打开「新建定时任务」：preset 是照着加的现成任务，自己写的是 null。先选上头一个合适的模板（和 Mac App 一样：话照它的工具填好），可以换 */
+    fun newScheduleTask(preset: SchedulePreset?, p: Peer) {
+        val s = state.value
+        val l = s.launcher(p)
+        if (l == null) {
+            showToast(Texts.scheduleViewOnly, Toast.Style.Warning)
+            return
+        }
+        val d = ScheduleDraft.of(++pageSeq, p, preset = preset)
+        openDraft(s.scheduleTemplates(d, l).firstOrNull()?.let { d.choose(it) } ?: d)
+    }
+
+    /** 打开「修改定时任务」 */
+    fun editScheduleTask(t: ScheduleTask, p: Peer) {
+        val s = state.value
+        val d = ScheduleDraft.of(++pageSeq, p, original = t, preset = t.preset?.let { s.schedules[p.pid]?.preset(it) })
+        openDraft(s.launcher(p)?.info?.templates?.firstOrNull { it.id == t.template }?.let { d.choose(it) } ?: d)
+    }
+
+    private fun openDraft(d: ScheduleDraft) {
+        mutable.update { it.copy(scheduleDraft = d, projectsFailure = it.projectsFailure - d.peer.pid) }
+        if (d.fixedDir == null && state.value.launcher(d.peer) != null) loadProjects(d.peer)
+    }
+
+    fun closeScheduleDraft() = mutable.update { it.copy(scheduleDraft = null) }
+
+    /** 改开着的那一页（填的东西；关掉了、换了一页的不改） */
+    fun updateScheduleDraft(key: Long, f: (ScheduleDraft) -> ScheduleDraft) =
+        mutable.update { s -> s.scheduleDraft?.takeIf { it.key == key }?.let { s.copy(scheduleDraft = f(it)) } ?: s }
+
+    private fun draft(key: Long): ScheduleDraft? = state.value.scheduleDraft?.takeIf { it.key == key }
+
+    /** 「看看会用哪个」：照选着的模板、现在的额度排一遍（太旧的那台电脑先重新查，要等一会儿）；等着的时候换了模板的，回来的不要 */
+    fun loadSchedulePicks(key: Long) {
+        val d = draft(key)?.takeIf { !it.picksLoading } ?: return
+        val t = d.template ?: return
+        val l = state.value.listing(d.peer)?.launcher?.takeIf { it.info.canManage }
+        if (l == null) {
+            updateScheduleDraft(key) { it.copy(picksError = Texts.manageUnreached("no_session")) }
+            return
+        }
+        updateScheduleDraft(key) { it.copy(picksLoading = true, picksError = null) }
+        val ask = ScheduleAsk.Pick(t.id)
+        scope.launch {
+            val r = scheduleOp(d.peer, l, ask) ?: return@launch
+            updateScheduleDraft(key) { it.copy(picksLoading = false) }
+            if (draft(key)?.template?.id != t.id) return@launch
+            if (r is ScheduleReply.Picked) {
+                updateScheduleDraft(key) { it.take(r.pick) }
+            } else {
+                val why = if (r is ScheduleReply.Pending) Texts.schedulePicksPending else scheduleWhy(ask, r, d.peer) ?: Texts.manageUnreached("timeout")
+                updateScheduleDraft(key) { it.copy(picksError = why) }
+            }
+        }
+    }
+
+    /** 存好那一页上的任务。那台电脑说不行时把原因写在那一页上，接着改；存好了关掉那一页、底下说一句 */
+    fun saveScheduleTask(key: Long) {
+        val d = draft(key)?.takeIf { !it.saving && it.lacks == null } ?: return
+        val c = d.change
+        if (d.original != null && c == ScheduleChange()) {
+            closeScheduleDraft()
+            return
+        }
+        val p = d.peer
+        val s = state.value
+        s.manageBlocked(p)?.let { why ->
+            updateScheduleDraft(key) { it.copy(error = why) }
+            return
+        }
+        val l = s.listing(p)?.launcher ?: return
+        val ask = if (d.original != null) ScheduleAsk.Edit(d.original.id, c) else ScheduleAsk.Add(c)
+        updateScheduleDraft(key) { it.copy(saving = true, error = null) }
+        mutable.update { it.copy(managingOps = it.managingOps + (p.pid to ManageOp.Schedule(ask))) }
+        scope.launch {
+            val r = scheduleOp(p, l, ask) ?: return@launch // 中途切了演示
+            mutable.update { it.copy(managingOps = it.managingOps - p.pid) }
+            updateScheduleDraft(key) { it.copy(saving = false) }
+            val open = draft(key) != null
+            if (r is ScheduleReply.Done) {
+                if (open) closeScheduleDraft()
+                scheduleDone(ask, r.text, r.schedule, p, soon = false)
+            } else if (r is ScheduleReply.Pending) {
+                if (open) closeScheduleDraft()
+                showToast(Texts.managePending(ManageOp.Schedule(ask), p.name), Toast.Style.Info)
+                scheduleSoon(p, 8_000, 20_000)
+            } else {
+                val why = scheduleWhy(ask, r, p) ?: Texts.manageUnreached("timeout")
+                // 那一页已经关了的在底下说
+                if (open) updateScheduleDraft(key) { it.copy(error = why) } else showToast(Texts.scheduleNotSaved(d.name) + why, Toast.Style.Warning)
+            }
+            nextMark(p)
+        }
+    }
+
+    /** 打开一次运行的详情：先显示列表里的那一份，全文再要一次 */
+    fun openScheduleRun(r: ScheduleRun, p: Peer) {
+        val page = ScheduleRunPage(++pageSeq, p, r)
+        mutable.update { it.copy(scheduleRunFor = page) }
+        loadScheduleRun(page.key)
+    }
+
+    fun closeScheduleRun() = mutable.update { it.copy(scheduleRunFor = null) }
+
+    private fun scheduleRun(key: Long): ScheduleRunPage? = state.value.scheduleRunFor?.takeIf { it.key == key }
+
+    private fun updateScheduleRun(key: Long, f: (ScheduleRunPage) -> ScheduleRunPage) =
+        mutable.update { s -> s.scheduleRunFor?.takeIf { it.key == key }?.let { s.copy(scheduleRunFor = f(it)) } ?: s }
+
+    fun loadScheduleRun(key: Long) {
+        scope.launch { fetchScheduleRun(key) }
+    }
+
+    /** 要全文（打开时、这一次又变了、下拉）；正在要的时候又要了，这一次回来再要一次。看不到账号的那几次只有列表里的那些 */
+    suspend fun fetchScheduleRun(key: Long) {
+        val page = scheduleRun(key) ?: return
+        if (page.run.hidden) {
+            state.value.schedules[page.peer.pid]?.run(page.run.id)?.let { now -> updateScheduleRun(key) { it.take(now) } }
+            return
+        }
+        if (page.loading) {
+            updateScheduleRun(key) { it.copy(again = true) }
+            return
+        }
+        updateScheduleRun(key) { it.copy(loading = true) }
+        try {
+            do {
+                updateScheduleRun(key) { it.copy(again = false) }
+                val l = state.value.listing(page.peer)?.launcher?.takeIf { it.info.canManage }
+                if (l == null) {
+                    updateScheduleRun(key) { it.copy(error = Texts.manageUnreached("no_session")) }
+                    return
+                }
+                val ask = ScheduleAsk.Log(page.run.id)
+                val r = scheduleOp(page.peer, l, ask) ?: return // 中途切了演示
+                if (r is ScheduleReply.Run) {
+                    updateScheduleRun(key) { it.take(r.run) }
+                } else {
+                    scheduleWhy(ask, r, page.peer)?.let { why -> updateScheduleRun(key) { it.copy(error = why) } }
+                }
+            } while (scheduleRun(key)?.again == true)
+        } finally {
+            updateScheduleRun(key) { it.copy(loading = false) }
+        }
+    }
+
+    /** 详情那一页上 cca 问的（不要这些改动了）：同意了带着同意再请一次 */
+    fun answerScheduleDrop(key: Long, yes: Boolean) {
+        val page = scheduleRun(key) ?: return
+        updateScheduleRun(key) { it.copy(ask = null) }
+        if (yes) schedule(ScheduleAsk.Drop(page.run.id, granted = true), page.peer, key)
+    }
+
+    /** 接着看一次运行的会话（还开着的）：打开它的终端。列表里还没有它的（刚起来）照刚启动的那样接 */
+    fun openScheduleSession(r: ScheduleRun, p: Peer) {
+        val sid = r.sid ?: return
+        closeScheduleRun()
+        val s = state.value.listing(p)?.sessions?.firstOrNull { it.sid == sid }
+        if (s != null) {
+            attach(s, p, readOnly = false)
+            return
+        }
+        openFresh(sid, SessionInfo(p.name, r.tool ?: "", r.accountName ?: "", r.dir ?: "", r.beganEpoch ?: nowEpoch(), false, "", topic = r.name), p)
     }
 
     // ---- 多账号协作的看板、判别器（Swarm.kt；iPhone AppModel 的同名几个，Mac App「协作」一节的「看板」「判别器…」）
@@ -2120,6 +2515,7 @@ class AppModel(
         mutable.update { it.copy(tab = t) }
         if (s.tab != t && (!s.wide || t != AppTab.Sessions)) detach(s.terminals)
         syncFill()
+        if (s.tab != t) followSchedules()
     }
 
     /** 在一页里推进去一页（点了一个账号、会话与评审那一行）；最上面已经是它时不再推一份（转场的那一下又点了一次，不然要返回两次） */
@@ -2199,6 +2595,14 @@ class AppModel(
     fun setSessionsMode(m: SessionsMode) {
         prefs.set(SESSIONS_MODE, m.raw)
         mutable.update { it.copy(sessionsMode = m) }
+    }
+
+    /** 「远程会话」页看会话还是定时任务：记着；换到定时任务的马上要一遍 */
+    fun setRemoteMode(m: RemoteMode) {
+        prefs.set(REMOTE_MODE, m.raw)
+        val changed = m != state.value.remoteMode
+        mutable.update { it.copy(remoteMode = m, sorting = false) }
+        if (changed) followSchedules()
     }
 
     /** 点开、收起了「并行评审怎么用」（null：照没点过的，截图用） */
@@ -2338,6 +2742,10 @@ class AppModel(
         /** 两次进同一个启动器至少隔多久（iPhone 的 AppModel.joinGap：比电脑上 launch.rs 的 JOIN_GAP 长一点） */
         const val JOIN_GAP_MS = 3_200L
 
+        /** 定时任务隔多久再要一次（秒；跟着列表一起，iPhone 的 scheduleEvery）：带着手里那一份的摘要，没变的电脑不再给一遍。有任务在跑的隔 SCHEDULE_LIVE_S */
+        const val SCHEDULE_EVERY_S = 28.0
+        const val SCHEDULE_LIVE_S = 10.0
+
         /** 写给小组件的和上次的一样时，隔多久才再写（秒；updateGlance） */
         const val GLANCE_SAME_S = 300.0
 
@@ -2403,6 +2811,7 @@ class AppModel(
         const val COST_DAYS = "costDays"
         const val COST_SCOPE = "costScope"
         const val SESSIONS_MODE = "sessionsMode"
+        const val REMOTE_MODE = "remoteMode"
         const val RISK_MODE = "riskMode"
         const val REVIEW_GUIDE = "reviewGuide"
 

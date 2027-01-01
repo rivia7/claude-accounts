@@ -10,8 +10,11 @@
 //!
 //! 和原来不一样的地方：纯计算的中途不会被打断，要等到下一个会阻塞的地方或者下一次 `check()`；长时间不阻塞的循环里自己
 //! 隔一段 `check()` 一次。
+//!
+//! 反过来，停在半路上没有人收拾的事（合并写进用户的文件夹）先 `hold()`：要它停下的信号都收着，`held()` 看来过没有。
 
 use super::fail::{Fail, R};
+use std::cell::Cell;
 #[cfg(not(test))] // 测试里“来过”按线程记（per_thread），用不到全局的那个标志
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -103,6 +106,50 @@ pub fn leave_to_main() {
     }
 }
 
+/// 要它停下的：Ctrl-C、Ctrl-\、关掉终端、`kill`
+const STOPS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTERM];
+
+thread_local! {
+    static HOLDING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// 从这里起要它停下的都收着，到这个进程（只有一条线程的命令）结束为止。它起的子进程照常收得到（`py::proc`）
+pub fn hold() {
+    HOLDING.set(true);
+    mask(libc::SIG_BLOCK);
+}
+
+/// 正收着（[`hold`]）
+pub fn holding() -> bool {
+    HOLDING.get()
+}
+
+/// 刚 fork 出来的子进程里调：不跟着收着
+pub fn release() {
+    mask(libc::SIG_UNBLOCK);
+}
+
+fn mask(how: libc::c_int) {
+    // SAFETY: set 清零后填好再交给 pthread_sigmask，只改这条线程的；这几个都可以在 fork 之后、exec 之前调
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for sig in STOPS {
+            libc::sigaddset(&mut set, sig);
+        }
+        libc::pthread_sigmask(how, &set, std::ptr::null_mut());
+    }
+}
+
+/// 收着的里来过没有
+pub fn held() -> bool {
+    // SAFETY: set 清零后交给 sigpending 填
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigpending(&mut set) == 0 && STOPS.iter().any(|sig| libc::sigismember(&set, *sig) == 1)
+    }
+}
+
 /// 来过、还没人接（不清掉）
 pub fn pending() -> bool {
     #[cfg(test)]
@@ -146,6 +193,22 @@ pub fn sleep(secs: f64) -> R<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 收着的时候：来了也不停，看得出来过；起的子进程照常收得到。只管这一条线程
+    #[test]
+    fn holding_them() {
+        let other = std::thread::spawn(|| {
+            assert!(!held());
+            hold();
+            // SAFETY: 发给自己这条线程的，正收着
+            unsafe { libc::pthread_kill(libc::pthread_self(), libc::SIGTERM) };
+            assert!(held() && holding());
+            let d = crate::py::proc::Cmd::new(["/bin/sh", "-c", "kill -TERM $$; echo 没停"]).capture().run().unwrap();
+            assert_eq!((d.rc, d.out()), (-libc::SIGTERM, String::new()));
+        });
+        other.join().unwrap();
+        assert!(!holding() && !held());
+    }
 
     // cargo test 是多线程的，信号要发给这个测试自己的线程（pthread_kill），正在阻塞的系统调用才会被打断；真的辅助程序
     // 只有一个线程，kill 发来的就落在它上面。测试里“来过”是按线程记的（per_thread）：别的测试的线程看不到、接不走

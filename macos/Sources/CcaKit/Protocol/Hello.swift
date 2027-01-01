@@ -50,13 +50,16 @@ struct HelloDoc: CcaDocument, Equatable {
     /// 模板可以不写文件夹（4.2.8 起）：启动的那一头从授权目录里挑一个项目（`cca remote dirs`、`remote template list --json` 的 `dirs`、
     /// `cca remote projects`、`cca remote launch … --dir`，PROTOCOL 9.4、9.5）。旧版 cca 没有这个字段：模板必须写文件夹
     var remoteDirs: Int?
-    /// 有远程管理（2026-11-28 起：手机上让这台 Mac 马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转，
+    /// 有远程管理（2026-11-28 起：手机上让这台 Mac 马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转、看定时任务，
     /// `cca remote allow <配对的 id> manage on|off`，`remote list --json` 的 `peers[].manage`，PROTOCOL 9.2）。旧版 cca 没有这个字段：
     /// App 不给「允许远程管理」
     var remoteManage: Int?
     /// 能续接以前的会话（`cca resume <会话的 id> [@账号] [--review]`，`cost_sessions[]`、`reviews[]` 的 `resume`，PROTOCOL 2.1、6）。
     /// 旧版 cca 没有这个字段：App 不给「续接」（旧版会把 `resume` 当成启动账号的参数）
     var resume: Int?
+    /// 有定时任务（PROTOCOL 9.8：`cca schedule …`、同意项 `schedule_drop`）。旧版 cca 没有这个字段：「远程会话」页没有「定时任务」、不调 `cca schedule`
+    /// （旧版会把 `schedule` 当成启动账号的参数）
+    var schedule: Int?
     /// 全屏显示的终端能叫会话照它排（3.9.3 起：`cca remote attach` 认 App 写进终端的 `ESC _ cca;fill=1 ESC \`，PROTOCOL 9.3）。
     /// 旧版 cca 没有这个字段：App 不写（旧的接入端会把这一句当成按键送给会话），全屏时会话照旧取各处都画得下的大小
     var remoteFill: Int?
@@ -120,7 +123,7 @@ struct HelloDoc: CcaDocument, Equatable {
     var gui: HelloGUI?
 
     enum CodingKeys: String, CodingKey {
-        case version, kind, api, prompt, reorder, forms, dock, cost, mail, remote, team, resume
+        case version, kind, api, prompt, reorder, forms, dock, cost, mail, remote, team, resume, schedule
         case installCLI = "install_cli"
         case costLine = "cost_line"
         case mailCode = "mail_code"
@@ -177,6 +180,7 @@ struct HelloDoc: CcaDocument, Equatable {
         remoteDirs = c.int(.remoteDirs)
         remoteManage = c.int(.remoteManage)
         resume = c.int(.resume)
+        schedule = c.int(.schedule)
         remoteFill = c.int(.remoteFill)
         remoteRename = c.int(.remoteRename)
         remoteImage = c.int(.remoteImage)

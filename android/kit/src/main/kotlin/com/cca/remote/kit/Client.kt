@@ -849,6 +849,18 @@ class RemoteClient(
     }
 
     /**
+     * 那台机器上的定时任务：看有哪些、加、改、现在就跑……（Schedule.kt）：和 manage 一样进启动器（票据、开场白、握手），头一帧是 MANAGE，等它回话
+     * （MANAGED）。看的启动器自己答，别的运行 cca schedule；从要票据算起最多等多久见 ManageWait
+     */
+    fun schedule(peer: Peer, launcher: String, ask: ScheduleAsk): ScheduleReply {
+        val op = ManageOp.Schedule(ask)
+        val first = op.frame ?: return ScheduleReply.Failed(RemoteFailure("bad_ask"))
+        return awaitReply(ManageWait.timeout(op), ScheduleReply::parse, { ScheduleReply.Failed(it) }) { events ->
+            link(peer, launcher, 80, 24, readOnly = false, queue = SerialQueue("cca.remote.schedule"), events = events, first = first)
+        }
+    }
+
+    /**
      * 给一个会话起别名（alias：空的是去掉；宿主清理：空白并成一个、去掉控制字符、最多 SessionInfo.aliasMax 个字）：进这个会话（票据、开场白、
      * 握手都和接入一样），头一帧就是 RENAME（不发 HELLO：不算接进了会话、不改它的大小），等宿主回 RENAMED，从要票据算起最多 25 秒。
      * 只给说明里说了改得了的会话（SessionInfo.canRename：能操作的配对、cca 3.9.5 起的宿主；别的宿主不回，等到时限）。别名记在那台电脑的

@@ -3,10 +3,13 @@
 
 use crate::py::path;
 use crate::py::proc::{self, In};
+use std::io::Write;
 
 /// 一条 git 命令最多等多久（秒）；提交可能跑用户的钩子，久一点
 const GIT_WAIT: f64 = 30.0;
 const COMMIT_WAIT: f64 = 120.0;
+/// 检出、去掉一整份最多等多久（秒）：大的仓库要几分钟
+const TREE_WAIT: f64 = 600.0;
 /// worktree 放在仓库里的这个目录下（写进 `.git/info/exclude`，不碰受版本控制的文件）
 pub const NEST: &str = ".cca-swarm";
 
@@ -48,9 +51,25 @@ fn env() -> Vec<(String, String)> {
 
 /// 在 dir 里跑 `git 参数…`；起不来、超时是 None
 pub fn git(dir: &str, args: &[&str], wait: f64) -> Option<Ran> {
+    git_with(dir, args, &[], wait)
+}
+
+/// 同上，另带几个环境变量
+pub fn git_with(dir: &str, args: &[&str], more: &[(&str, &str)], wait: f64) -> Option<Ran> {
+    ran(cmd(dir, args, more, wait))
+}
+
+/// 同上，还没跑（[`ran`]）
+pub fn cmd(dir: &str, args: &[&str], more: &[(&str, &str)], wait: f64) -> proc::Cmd {
     let mut argv = vec!["git", "-C", dir];
     argv.extend_from_slice(args);
-    let d = proc::Cmd::new(argv).env(env()).stdin(In::Null).capture().timeout(wait).run().ok()?;
+    let mut env = env();
+    env.extend(more.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    proc::Cmd::new(argv).env(env).stdin(In::Null).capture().timeout(wait).gently(5.0)
+}
+
+pub fn ran(cmd: proc::Cmd) -> Option<Ran> {
+    let d = cmd.run().ok()?;
     Some(Ran {
         rc: d.rc,
         out: String::from_utf8_lossy(&d.stdout).into_owned(),
@@ -79,35 +98,48 @@ pub fn exclude_plugin(top: &str) -> bool {
     exclude_line(top, &format!("/{}/", super::inject::AGY_PLUGIN_DIR), "cca swarm 给 agy 队员的看板插件")
 }
 
+/// 仓库的 `info/exclude` 里加一行 want（上面写着 why），已经有了就不写；用户自己写的原样留着（接在后面写，不是 UTF-8 的也一样），读不了的不写
 fn exclude_line(top: &str, want: &str, why: &str) -> bool {
-    let Some(common) = line(top, &["rev-parse", "--path-format=absolute", "--git-common-dir"]) else { return false };
-    let file = path::join_all(&[&common, "info", "exclude"]);
-    let had = std::fs::read_to_string(&file).unwrap_or_default();
-    if had.lines().any(|l| l.trim() == want) {
+    // 主检出里是相对 top 的（`.git`）。不用 `--path-format=absolute`：git 2.31 以前不认，照样当成功，把这几个字也写出来
+    let Some(common) = line(top, &["rev-parse", "--git-common-dir"]) else { return false };
+    let file = path::join_all(&[top, &common, "info", "exclude"]);
+    let had = match std::fs::read(&file) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => return false,
+    };
+    if had.split(|b| *b == b'\n').any(|l| l.trim_ascii() == want.as_bytes()) {
         return true;
     }
     let _ = std::fs::create_dir_all(path::dirname(&file));
-    let sep = if had.is_empty() || had.ends_with('\n') { "" } else { "\n" };
-    std::fs::write(&file, format!("{had}{sep}# {why}\n{want}\n")).is_ok()
+    let sep = if had.is_empty() || had.ends_with(b"\n") { "" } else { "\n" };
+    let put = std::fs::OpenOptions::new().append(true).create(true).open(&file);
+    put.and_then(|mut f| f.write_all(format!("{sep}# {why}\n{want}\n").as_bytes())).is_ok()
 }
 
-/// 给队员开一个 worktree：新分支 branch，从 base 开
+/// 给队员开一个 worktree：新分支 branch，从 base 开。没开成的自己收掉（检出到一半就到时间了、磁盘满了），不然下一次说已经有这个分支了
 pub fn add_worktree(top: &str, wt: &str, branch: &str, base: &str) -> Result<(), String> {
     if !exclude(top) {
         return Err("写不了仓库的 info/exclude".into());
     }
-    match git(top, &["worktree", "add", "--quiet", "-b", branch, wt, base], GIT_WAIT) {
+    let run = |args: &[&str]| match git(top, args, TREE_WAIT) {
         Some(r) if r.ok() => Ok(()),
         Some(r) => Err(r.why()),
-        None => Err("git worktree add 没跑完".into()),
-    }
+        None => Err(format!("git {} 太久没做完", args[0])),
+    };
+    // 分两步：分支早就有了的话停在这里，不会把别人的收掉
+    run(&["branch", "--no-track", branch, base])?;
+    run(&["worktree", "add", "--quiet", wt, branch]).inspect_err(|_| {
+        remove_worktree(top, wt, branch);
+    })
 }
 
-/// 去掉 worktree 和它的分支（刚开的没起来的队员；`swarm-clean` 清没有改动的）
+/// 去掉 worktree 和它的分支（刚开的、没起来的队员）。做过活的由 remote/schedule/branch.rs 的 `retire` 收。不用 `git worktree prune`：你放在没插着的
+/// 移动硬盘上的，它也当没有了
 pub fn remove_worktree(top: &str, wt: &str, branch: &str) -> bool {
-    let gone = git(top, &["worktree", "remove", "--force", wt], GIT_WAIT).is_some_and(|r| r.ok()) || !path::exists(wt);
-    let _ = git(top, &["worktree", "prune"], GIT_WAIT);
-    gone && (branch.is_empty() || git(top, &["branch", "-D", branch], GIT_WAIT).is_some_and(|r| r.ok()))
+    // 两个 --force：检出到一半就断了的是锁着的
+    let gone = git(top, &["worktree", "remove", "--force", "--force", wt], TREE_WAIT).is_some_and(|r| r.ok()) || !path::exists(wt);
+    gone && git(top, &["branch", "-D", branch], GIT_WAIT).is_some_and(|r| r.ok())
 }
 
 /// 还没提交的改动（`git status --porcelain` 的行：改了的、新加的、删了的文件）；读不了是 None
@@ -119,7 +151,7 @@ pub fn pending(wt: &str) -> Option<Vec<String>> {
 /// 分支上比 base 多出来的提交（一行一个：短的提交号 标题）
 pub fn commits(wt: &str, base: &str) -> Vec<String> {
     let range = format!("{base}..HEAD");
-    git(wt, &["log", "--oneline", "--no-decorate", &range], GIT_WAIT)
+    git(wt, &["log", "--oneline", "--no-decorate", "--no-show-signature", &range], GIT_WAIT)
         .filter(Ran::ok)
         .map(|r| r.out.lines().map(str::to_string).collect())
         .unwrap_or_default()
@@ -204,11 +236,16 @@ mod tests {
         run(&repo, &["commit", "--quiet", "-m", "init"]);
         let (top, head) = repo_of(&repo).unwrap();
         assert_eq!(path::realpath(&top), path::realpath(&repo));
+        // 用户自己写的忽略规则（不是 UTF-8、最后没有换行）原样留着
+        let yours = b"*.log\n\xff\xfe.txt";
+        std::fs::write(path::join_all(&[&repo, ".git", "info", "exclude"]), yours).unwrap();
         // 开 worktree：exclude 只写一次，主仓库的 status 里看不到它
         let wt = path::join_all(&[&repo, NEST, "01234567-w1"]);
         add_worktree(&top, &wt, "swarm/01234567/w1", &head).unwrap();
         assert!(exclude(&top));
-        let ex = std::fs::read_to_string(path::join_all(&[&repo, ".git", "info", "exclude"])).unwrap();
+        let ex = std::fs::read(path::join_all(&[&repo, ".git", "info", "exclude"])).unwrap();
+        assert!(ex.starts_with(yours) && ex[yours.len()] == b'\n');
+        let ex = String::from_utf8_lossy(&ex).into_owned();
         assert_eq!(ex.matches("/.cca-swarm/").count(), 1, "{ex}");
         assert_eq!(pending(&repo).unwrap(), Vec::<String>::new());
         // 改一个、加一个：diff 里都有
@@ -216,14 +253,32 @@ mod tests {
         std::fs::write(path::join(&wt, "b.txt"), "new\n").unwrap();
         let d = diff(&wt, &head).unwrap();
         assert!(d.contains("-one") && d.contains("+two") && d.contains("+new"), "{d}");
+        // 在 worktree 里写的也是同一份
+        assert!(exclude_line(&wt, "/only-here/", "测试"));
+        let ex = String::from_utf8_lossy(&std::fs::read(path::join_all(&[&repo, ".git", "info", "exclude"])).unwrap()).into_owned();
+        assert!(ex.ends_with("# 测试\n/only-here/\n") && !path::exists(&path::join(&wt, "--path-format=absolute")), "{ex}");
         // 提交到它的分支；再提交一次没有改动
         let id = commit(&wt, "w1 的改动").unwrap();
         assert!(!id.is_empty());
         assert_eq!(commits(&wt, &head).len(), 1);
         assert_eq!(commit(&wt, "again").unwrap_err(), "没有要提交的改动");
-        // 同名的分支再开一次：git 说的原因
-        let again = add_worktree(&top, &path::join_all(&[&repo, NEST, "x"]), "swarm/01234567/w1", &head);
-        assert!(again.is_err());
+        // 同名的分支再开一次：git 说的原因；原来那个分支、它的 worktree 不碰
+        let again = add_worktree(&top, &path::join_all(&[&repo, NEST, "x"]), "swarm/01234567/w1", &head).unwrap_err();
+        assert!(again.contains("already exists") && path::exists(&wt), "{again}");
+        assert!(line(&repo, &["branch", "--list", "swarm/01234567/w1"]).is_some());
+        // 检出到一半没成：自己收掉，原因没了照样用这个名字再开
+        std::fs::write(path::join(&repo, ".gitattributes"), "*.txt filter=broken\n").unwrap();
+        run(&repo, &["add", "-A"]);
+        run(&repo, &["commit", "--quiet", "-m", "filter"]);
+        run(&repo, &["config", "filter.broken.smudge", "false"]);
+        run(&repo, &["config", "filter.broken.required", "true"]);
+        let two = path::join_all(&[&repo, NEST, "01234567-w2"]);
+        assert!(add_worktree(&top, &two, "swarm/01234567/w2", "main").is_err());
+        assert!(!path::exists(&two) && line(&repo, &["branch", "--list", "swarm/01234567/w2"]).is_none());
+        assert_eq!(line(&repo, &["worktree", "list"]).unwrap().lines().count(), 2);
+        run(&repo, &["config", "filter.broken.smudge", "cat"]);
+        add_worktree(&top, &two, "swarm/01234567/w2", "main").unwrap();
+        assert!(remove_worktree(&top, &two, "swarm/01234567/w2"));
         // 清掉：worktree、分支都没了
         assert!(remove_worktree(&top, &wt, "swarm/01234567/w1"));
         assert!(!path::exists(&wt));

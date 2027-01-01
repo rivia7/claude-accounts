@@ -17,6 +17,8 @@ import com.cca.remote.kit.RemoteClient
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.RemoteStore
 import com.cca.remote.kit.RenameResult
+import com.cca.remote.kit.ScheduleAsk
+import com.cca.remote.kit.ScheduleReply
 import com.cca.remote.kit.SerialQueue
 import com.cca.remote.kit.ServerPaths
 import com.cca.remote.kit.ServerRef
@@ -91,6 +93,9 @@ interface Backend {
     /** 会话共享（kit 的 Share.kt，RemoteClient.sharing）：请那台电脑共享、停止共享，问它共享给了谁 */
     fun sharing(peer: Peer, launcher: HostLauncher, op: ManageOp): ShareReply
 
+    /** 定时任务（kit 的 Schedule.kt，RemoteClient.schedule）：问它有哪些、哪一次做得怎么样，请它加、改、运行、合并 */
+    fun schedule(peer: Peer, launcher: HostLauncher, ask: ScheduleAsk): ScheduleReply
+
     /**
      * 给会话起别名（列表里长按的「重命名…」）：经服务器接上它那台电脑上的宿主说一句（不接进会话），宿主改好了回清理过的别名。
      * 空的是去掉别名
@@ -160,6 +165,8 @@ class LiveBackend(store: RemoteStore, deviceName: String) : Backend {
     override fun swarm(peer: Peer, launcher: HostLauncher, op: ManageOp): SwarmReply = client.swarm(peer, launcher.sid, op)
 
     override fun sharing(peer: Peer, launcher: HostLauncher, op: ManageOp): ShareReply = client.sharing(peer, launcher.sid, op)
+
+    override fun schedule(peer: Peer, launcher: HostLauncher, ask: ScheduleAsk): ScheduleReply = client.schedule(peer, launcher.sid, ask)
 
     override fun rename(peer: Peer, session: RemoteSession, alias: String): RenameResult = client.rename(peer, session.sid, alias)
 

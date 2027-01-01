@@ -1,0 +1,2 @@
+{"v":1,"ev":"consent","item":"schedule_drop","scope":"0c0c0c0c0c0c0c03","grant":"schedule_drop:0c0c0c0c0c0c0c03","title":"不要这次的改动","question":"删掉这一次的改动吗？","detail":"「简化新代码」昨天 03:10 那一次改的 3 个文件（分支 cca-schedule/simplify-20261106-0310）。删掉以后找不回来。","severity":"warn","default":"no"}
+{"v":1,"ev":"fail","code":"error","message":"没有删掉：要你先确认"}

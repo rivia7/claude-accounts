@@ -169,6 +169,7 @@ shot() {   # 文件名 启动参数…（都在演示模式里，在 SIM 那台�
 	# 会话共享：share-control 停在电脑上的 cca 问的那一句（进两次启动器），share-link 是同意了、链接开好了（进三次）
 	terminal | terminal-full | terminal-keys | terminal-review | terminal-review-bigtext | ipad-deck | ipad-deck-full | ipad-deck-keys | swarm-board | share-control) wait=7 ;;
 	share-link) wait=12 ;;
+	schedule*) wait=6 ;;   # 定时任务：列表查回来以后再进一次启动器要；往下滚的另要一会儿
 	cemetery* | ipad-cemetery) wait=5 ;;   # 夜景一打开从左到右长出来，等它画完
 	esac
 	xcrun simctl terminate "$SIM" "$BUNDLE" >/dev/null 2>&1 || true
@@ -246,6 +247,14 @@ for mode in light dark; do
 	shot share-link -screen share-link
 	shot shared-only -screen shared-only
 	shot shared-ask -screen shared-ask
+	# 定时任务（「远程会话」页顶上切换过去的）：任务、往下滚到最近的运行和推荐的；改一个任务的那一页，往下滚到什么时候、账号；照推荐的加一个；
+	# 改了文件、还没定合不合并的那一次的详情
+	shot schedule -screen schedule -tips off
+	shot schedule-runs -screen schedule -tips off -down 900
+	shot schedule-task -screen schedule-task -tips off
+	shot schedule-when -screen schedule-task -tips off -down 700
+	shot schedule-new -screen schedule-new -tips off
+	shot schedule-run -screen schedule-run -tips off
 	# 小组件（照小组件的尺寸画的，GlanceGallery）：Claude 的小、中、大和锁屏上的；ChatGPT、Antigravity 的，还没配对过时的
 	shot widgets -screen widgets
 	shot widgets-more -screen widgets-more
@@ -257,7 +266,9 @@ done
 mode=light
 xcrun simctl ui "$UDID" appearance light
 xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
-for screen in list accounts account cost account-cost risk launch launch-projects widgets terminal-review shared-ask; do shot "$screen-bigtext" -screen "$screen" -tips off; done
+for screen in list accounts account cost account-cost risk launch launch-projects widgets terminal-review shared-ask schedule-run; do shot "$screen-bigtext" -screen "$screen" -tips off; done
+# 定时任务的名字、工具、什么时候写全了，开关换到了下面
+shot schedule-bigtext -screen schedule -tips off -down 1400
 shot cemetery-bigtext -screen cemetery -scroll tombs -tips off
 xcrun simctl ui "$UDID" content_size accessibility-large
 shot stats-bigtext -screen stats -tips off

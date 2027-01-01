@@ -15,6 +15,7 @@ use super::diff::Touched;
 use super::record::{cut_middle, flat, summary_row, Record, Row, NOTE_HEAD, SUMMARY_HEAD};
 use super::signs::{self, Does, Pending};
 use super::watch::Sign;
+use crate::cmd::swarm::reply::INTERRUPTED;
 use crate::cmd::topic::Titles;
 use crate::core::base::CCA_HOME;
 use crate::py::obj::{Dict, V};
@@ -45,9 +46,6 @@ const HISTORY: u64 = 24 << 20;
 const TYPED_BACK: u64 = 4 << 20;
 /// Codex 的 rollout 头一行（`session_meta`，带着系统提示）最多读这么多
 const META_MAX: u64 = 4 << 20;
-
-/// Claude Code 里用户打断了这一轮：记成用户说的一句，开头是这个（后面可能接着 `for tool use`；2.1.358 的真记录里数过）
-const INTERRUPTED: &str = "[Request interrupted by user";
 
 /// `~/.cca` 下绝不允许当作会话记录去读的私有子目录
 const PRIVATE_DIRS: &[&str] = &["teams", "secrets", "review", "swarm", "core", "policy", "hub"];

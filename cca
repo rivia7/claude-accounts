@@ -103,11 +103,11 @@ die()  { gui_fail "${FAIL_CODE:-error}" "$*"; printf '%s\n' "${C_R}✗${C_0} $*"
 # 交互输入统一从 fd 3 读：默认是终端；CCA_TTY=文件 时按行读取预置答案（脚本化/测试用）
 # 提问会话（macos/PROTOCOL.md 4.6）：图形界面设了 CCA_PROMPT=1、事件文件，并把答案管道接在 fd 3 上时，
 # 提问发成 ask 事件，答案从 fd 3 读。只有 App 开的封闭流程（添加账号之类）才这样运行
-# 没人看着的（cca 自己在后台起来替你干活的：并行评审 CCA_REVIEWER、在 iPhone 上接着做登录的 CCA_IOS_HELPER）一律不能交互：Claude Code 当评审时在
-# 看不见的伪终端里，fd 0 也是终端，可是谁都答不了，一问就一直等着，登录失效时还会自己打开浏览器登录
+# 没人看着的（cca 自己在后台起来替你干活的：并行评审 CCA_REVIEWER、在 iPhone 上接着做登录的 CCA_IOS_HELPER、定时任务 CCA_SCHEDULED）一律不能交互：
+# Claude Code 当评审时、定时任务的会话在看不见的伪终端里，fd 0 也是终端，可是谁都答不了，一问就一直等着，登录失效时还会自己打开浏览器登录
 TTY_OK=0
 PROMPT_GUI=""
-if [ -n "${CCA_REVIEWER:-}${CCA_IOS_HELPER:-}" ]; then :
+if [ -n "${CCA_REVIEWER:-}${CCA_IOS_HELPER:-}${CCA_SCHEDULED:-}" ]; then :
 elif [ "${CCA_PROMPT:-}" = 1 ] && [ -n "${CCA_EVENTS:-}" ] && { : <&3; } 2>/dev/null; then
 	TTY_OK=1
 	PROMPT_GUI=1
@@ -3173,7 +3173,10 @@ child_env() {   # 需要先 eval "$(py env 名称)"；结果在 UNSETS / SETS �
 	DROPPED=""
 	for v in $(compgen -e | grep -E "$INHERITED_RE" | grep -vE "$INHERITED_KEEP"); do UNSETS+=(-u "$v"); DROPPED="${DROPPED:+${DROPPED} }${v}"; done
 	UNSETS+=(-u CCA_REVIEWER -u CCA_REVIEW_SOCK -u CCA_REVIEW_JOB -u CCA_IOS_HELPER)   # 并行评审的（review_prepare）：别的会话留下的不带，自己的那一份它再加上；在 iPhone 上接着做登录的也不带
+	UNSETS+=(-u CCA_SCHEDULED)   # 定时任务的：你接进去以后，在会话里再运行的 cca 照平常的问
 	tool env
+	# 定时任务的会话里的程序都带着它：里面安排不了以后的事（辅助程序的 remote/schedule/cli.rs 的 inside）；里面另起的 cca、开的协作的队员接着带
+	[ -z "${CCA_SCHEDULED:-}" ] || SETS+=("CCA_IN_SCHEDULE=${CCA_SCHEDULED%%:*}")
 	# 当评审的 Claude Code（辅助程序起的，CCA_REVIEWER）：它的 mod 领要评的内容的 socket 只给它（辅助程序的 review/claude.rs）
 	[ -z "${CCA_REVIEWER:-}" ] || [ "$TOOL" != claude ] || [ -z "${CCA_REVIEW_JOB:-}" ] || SETS+=("CCA_REVIEW_JOB=${CCA_REVIEW_JOB}")
 	# 账号的 Chrome 用的时区（exit_tz_pick）：工具登录时经 BROWSER 调回 cca _browser，它照这个打开（不是 TZ，工具自己不受影响）
@@ -3208,6 +3211,9 @@ agy_env() {   # 数据目录经参数（--gemini_dir，见 AgyTool.run_args）�
 	# 并行评审的那个进程（CCA_REVIEWER）：对话用到模型窗口的八成才自己压缩（有的型号默认不到 13 万 token 就压缩，而且在一轮中间，
 	# 给它看的记录就没了，见 docs/dev/review.md）；在 iPhone 上接着做登录的（CCA_IOS_HELPER）也是，一步一张截图
 	[ -z "${CCA_REVIEWER:-}${CCA_IOS_HELPER:-}" ] || SETS+=(AGY_CLI_AUTO_COMPACT_OVERRIDE=80%)
+	# 没有人看着的会话（定时任务的、协作的队员）：把在做、停下来了写成终端的状态序列，会话宿主照它看做到哪一步了（辅助程序的
+	# remote/host/ear.rs；agy 默认不写）
+	[ -z "${CCA_SCHEDULED:-}${CCA_SWARM_WORKER:-}" ] || SETS+=(AGY_CLI_OSC7501=on)
 }
 pyenv() { [ -x "$HELPER" ] || helper_find || return 127; env "${UNSETS[@]}" "${SETS[@]}" CCA_SELF="$SELF" CCA_TOOL="$TOOL" CCA_BIN="$TOOL_BIN" "$HELPER" "$@"; }   # 在账号的环境里跑 py（先 child_env）
 
@@ -6580,7 +6586,7 @@ local_offer() {   # 在外面、还没配置内置代理：交互时接着配置
 		return 1
 	fi
 	if ! interactive; then
-		if [ -n "${CCA_EVENTS:-}" ] || consent_granted builtin_core; then core_offer; return; fi
+		if { [ -n "${CCA_EVENTS:-}" ] && [ -z "${CCA_SCHEDULED:-}" ]; } || consent_granted builtin_core; then core_offer; return; fi   # 定时任务的没人能点同意
 		fail_warn local_unavailable "在外面要用 cca 内置的代理（$(core_runs_where)）：在终端里运行 cca local setup 配置一次"
 		TOOL=claude gui_terminal local_setup "在外面要用 cca 内置的代理：在终端里配置一次" local setup
 		return 1
@@ -8377,7 +8383,7 @@ cmd_remote() {
 				say "  配对过 ${n} 台机器（cca remote peers 看是哪些；连同它们上面的会话一起列：cca remote list；用它们上面的模板新建会话：cca remote launch）"
 			fi
 			if py remote-launcher wanted launch; then say "  远程启动开着：允许了的配对的设备（手机、电脑）能用模板新建会话（cca remote launcher 看后台进程，cca remote template 管模板）"; fi
-			if py remote-launcher wanted manage; then say "  远程管理开着：允许了的手机能在手机上让这台机器查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转（cca remote launcher 看是哪几台）"; fi
+			if py remote-launcher wanted manage; then say "  远程管理开着：允许了的手机能在手机上让这台机器查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转、看定时任务（cca remote launcher 看是哪几台）"; fi
 			if [ "$(py remote-set inline status)" = on ]; then say "  在终端里启动的会话也用普通屏幕（关掉：cca remote inline off）"; fi
 			if [ "$(py remote-set lan status)" = off ]; then say "  局域网直连关着：同一个网络里的设备也经服务器中转（打开：cca remote lan on）"; fi ;;
 		inline)   # 在终端里启动的会话也用普通屏幕（Claude Code、Codex、Antigravity 不进全屏，输出留在终端自己的滚动历史里：手机上滑动在手机自己的滚动历史里走，
@@ -8660,7 +8666,7 @@ remote_allow_launch() {   # remote_allow_launch 名字 on|off：这台配对的�
 		[ "$inc" = control ] || die "「${name}」现在不能操作这台机器上的会话：先运行 cca remote allow $(shq "$name") control"
 		n=$(py remote-template list ${hub:+--team "$hub"} | grep -c .)
 		dirs=$(py remote-dirs list); dirs=${dirs//$'\n'/、}
-		out="打开以后，「${name}」可以用这台机器上的模板新建会话（它能用的现在有 ${n} 个：cca remote template 看），不用你在这台机器前面。起的会话和在终端里启动的一样：用它挑的账号（这台机器上模板的那个工具、经这个 Team 的服务器的账号都能挑）、在模板写的文件夹里运行（没写的，它从你的授权目录里挑一个：授权目录和它们里面的文件夹都行，${dirs:+现在是 ${dirs}，}cca remote dirs 看和改）、带着模板的参数（模板里有 --dangerously-skip-permissions 这类参数的话，它起的会话也不问就执行命令；带着「协作」的模板起的会话还能用模板圈的账号开队员）。这台机器上会装一个登录以后自己起来的后台进程等它来（关掉：cca remote allow $(shq "$name") launch off）"
+		out="打开以后，「${name}」可以用这台机器上的模板新建会话（它能用的现在有 ${n} 个：cca remote template 看），不用你在这台机器前面。起的会话和在终端里启动的一样：用它挑的账号（这台机器上模板的那个工具、经这个 Team 的服务器的账号都能挑）、在模板写的文件夹里运行（没写的，它从你的授权目录里挑一个：授权目录和它们里面的文件夹都行，${dirs:+现在是 ${dirs}，}cca remote dirs 看和改）、带着模板的参数（模板里有 --dangerously-skip-permissions 这类参数的话，它起的会话也不问就执行命令；带着「协作」的模板起的会话还能用模板圈的账号开队员）。另外也允许它远程管理的话，它还能加、改定时任务，到点照模板新建会话（cca schedule 看）。这台机器上会装一个登录以后自己起来的后台进程等它来（关掉：cca remote allow $(shq "$name") launch off）"
 		[ -n "$PROMPT_GUI" ] || say "$out"
 		consent remote_launch "$pid" "远程启动" "让「${name}」能用模板新建会话吗？" "$out" n
 		case $? in
@@ -8676,7 +8682,7 @@ remote_allow_launch() {   # remote_allow_launch 名字 on|off：这台配对的�
 	okay "$n"; gui_done remote_updated "$n"
 }
 remote_allow_manage() {   # remote_allow_manage 名字 on|off：这台手机（cca App）能不能在手机上管理这台机器（远程管理，docs/dev/launch.md「远程管理」：马上查用量、
-	                        # 统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转，启动器替它运行同样的 cca 命令）。打开要同意（范围是配对编号），只给能看和操作的手机；
+	                        # 统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转、定时任务，启动器替它运行同样的 cca 命令）。打开要同意（范围是配对编号），只给能看和操作的手机；
 	                        # 改好以后照配对表装上 / 卸掉后台进程（和远程启动是同一个：remote_launcher_sync）
 	local row pid name web inc hub n out
 	row=$(py remote-allow --show "$1" 2>&1) || die "${row:-没有这个配对}"
@@ -8684,7 +8690,7 @@ remote_allow_manage() {   # remote_allow_manage 名字 on|off：这台手机（c
 	if [ "$2" = on ]; then
 		[ "$web" = 1 ] || die "「${name}」不是手机：远程管理只给手机上的 cca App（电脑上的 cca App 只管它自己那一台）"
 		[ "$inc" = control ] || die "「${name}」现在不能操作这台机器上的会话：先运行 cca remote allow $(shq "$name") control"
-		out="打开以后，「${name}」可以在手机上让这台机器马上查一次用量、统计折合金额、开关远程会话和 Claude Code 状态栏里的本次金额，改账号的别名（也能改回 Team 给的）、排账号的先后，用掉 ChatGPT 账号重置额度的机会（每次重置都先在手机上问），换这个 Team 的代理中转、给它测速和填优选 IP（要重载路由器的不在手机上做），不用你在这台机器前面。能管的账号和它在手机上看得到的一样（会话经这个 Team 的服务器的）。这台机器上会装一个登录以后自己起来的后台进程等它来（和远程启动是同一个；关掉：cca remote allow $(shq "$name") manage off）"
+		out="打开以后，「${name}」可以在手机上让这台机器马上查一次用量、统计折合金额、开关远程会话和 Claude Code 状态栏里的本次金额，改账号的别名（也能改回 Team 给的）、排账号的先后，用掉 ChatGPT 账号重置额度的机会（每次重置都先在手机上问），换这个 Team 的代理中转、给它测速和填优选 IP（要重载路由器的不在手机上做），看定时任务、合并或者不要它改的东西（加、改、现在就跑另要允许它远程启动），不用你在这台机器前面。能管的账号和它在手机上看得到的一样（会话经这个 Team 的服务器的）。这台机器上会装一个登录以后自己起来的后台进程等它来（和远程启动是同一个；关掉：cca remote allow $(shq "$name") manage off）"
 		[ -n "$PROMPT_GUI" ] || say "$out"
 		consent remote_manage "$pid" "远程管理" "让「${name}」能在手机上管理这台机器吗？" "$out" n
 		case $? in
@@ -8695,13 +8701,13 @@ remote_allow_manage() {   # remote_allow_manage 名字 on|off：这台手机（c
 	fi
 	out=$(py remote-allow "$1" manage "$2" 2>&1) || die "${out:-没有改成}"
 	remote_launcher_sync
-	if [ "$2" = on ]; then n="「${out}」可以在手机上管理这台机器了（查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转）"
+	if [ "$2" = on ]; then n="「${out}」可以在手机上管理这台机器了（查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转、看定时任务）"
 	else n="「${out}」不能再在手机上管理这台机器了"; fi
 	okay "$n"; gui_done remote_updated "$n"
 }
-# 远程启动的后台进程（docs/dev/launch.md）：有允许了远程启动、远程管理的配对的设备，或者能操作这台机器的手机（默认就能续接会话）时
-# （py remote-launcher wanted）装上、起来，一台都没有了卸掉。
-# macOS 上是 LaunchAgent（登录以后自己起来；出错退出了 launchd 过 30 秒再起，正常退出——一台允许的都没有了——不再起）；Linux 上是用户 crontab
+# 远程启动的后台进程（docs/dev/launch.md）：有允许了远程启动、远程管理的配对的设备，或者能操作这台机器的手机（默认就能续接会话），或者有开着的
+# 定时任务时（py remote-launcher wanted）装上、起来，都没有了卸掉。
+# macOS 上是 LaunchAgent（登录以后自己起来；出错退出了 launchd 过 30 秒再起，正常退出——没有它要管的了——不再起）；Linux 上是用户 crontab
 # 里带 # cca-remote-launcher 记号的两行（@reboot 和每 10 分钟一次 serve --if-down：已经在跑就不说话地退出）。都不用 root
 REMOTE_LAUNCHER_LABEL=local.cca.remote-launcher   # 辅助程序 launch.rs 的 LABEL
 REMOTE_LAUNCHER_TAG="# cca-remote-launcher"
@@ -8709,7 +8715,7 @@ remote_launcher_sync() {   # remote_launcher_sync [keep]：照配对表装上或
 	                       # （pair、allow 别的、unpair、换了版本以后的第一条命令）用，装着的不重写——plist 照这个 shell 的 PATH、LANG 写，App 里、ssh 进来的不一样，
 	                       # 换了内容就要先 bootout，正在起的会话会被打断
 	if py remote-launcher wanted; then
-		remote_launcher_install "${1:-}" || warn "后台进程没装上：配对的设备来新建、续接会话要等它（cca remote launcher 看状态；在终端里运行 cca remote launcher serve 也行）"
+		remote_launcher_install "${1:-}" || warn "后台进程没装上：定时任务到点开始、配对的设备来新建和续接会话都要等它（cca remote launcher 看状态；在终端里运行 cca remote launcher serve 也行）"
 	else
 		remote_launcher_remove
 	fi
@@ -8757,6 +8763,152 @@ remote_launcher_cron() {   # remote_launcher_cron has|on|off：Linux 上开机�
 	local c
 	c="$(shq "$SELF") remote launcher serve --if-down >/dev/null 2>&1 $REMOTE_LAUNCHER_TAG"
 	cron_tagged "$REMOTE_LAUNCHER_TAG" "$1" "@reboot $c" "*/10 * * * * $c"
+}
+
+# ---------------------------------------------------------------------------
+# 定时任务（docs/dev/schedule.md）：到点自动用一个账号照会话模板开一个会话，把写好的一句话交给它做；账号自动挑快作废的、剩得多的额度，基础套餐不用。
+# 任务、运行的记录、挑账号、现成的任务都在辅助程序（remote-schedule），到点起会话的是远程启动的那个后台进程（remote_launcher_sync）
+# ---------------------------------------------------------------------------
+SCHEDULE_USAGE="用法: cca schedule [list [--json]]            有哪些定时任务，下一次什么时候，上一次做得怎么样
+      cca schedule add [选项]                加一个（在终端里什么都不写：一步一步问）
+      cca schedule edit 任务 选项…           改一个（写要改的那几样）
+      cca schedule on|off|rm 任务            打开、关掉、删掉
+      cca schedule run 任务                  现在就跑一次
+      cca schedule log [任务|运行] [--json]   跑过哪些；写一次运行的编号是看它的全部
+      cca schedule open 运行                 打开那一次的会话：还开着的接进去，结束了的续接
+      cca schedule merge|drop 运行           它在单独的分支里改的：合进你的代码（只在本机），或者不要了
+      cca schedule presets [--json]          现成的任务有哪些
+      cca schedule pick 模板|--tool 工具 [--account 账号] [--json]   现在会用哪个账号，别的为什么不用
+  选项：--preset 现成的任务 或者 --prompt 要说的话（写 - 从标准输入读）、--template 会话模板 或者 --tool claude|codex|agy（照它自己的设置）、
+        --dir 文件夹、--at 03:00（几个用逗号隔开）、
+        --days 每天|工作日|周末|一三五|每两周的周日、--account 账号（不写是自动挑）、--branch on|off（在单独的分支里做，git 仓库里默认开）、--name 名字
+  话里可以写 {新提交}（上一次以来的提交，像 1a2b3c4..5d6e7f8；没有新提交就不跑）、{上次}（上一次是什么时候）"
+schedule_rows() {   # schedule_rows 参数…：辅助程序列的选项（一行一个，choose_opt 的写法）放进 ROWS
+	local line
+	ROWS=()
+	while IFS= read -r line; do [ -z "$line" ] || ROWS+=("$line"); done <<< "$(py remote-schedule rows "$@" 2>/dev/null)"
+}
+schedule_ask() {   # cca schedule add 在终端里什么都没写：做什么、照哪个模板、在哪个文件夹、什么时候，一样一样问，拼成参数放进 SCHEDULE_ARGS。不加了返回 1
+	local ready said="" name tpl="" tool="" dir at days line
+	local -a ROWS=()
+	SCHEDULE_ARGS=()
+	schedule_rows presets "$(($(term_cols) - 7))"
+	ready=$(choose_opt schedule.preset "定时任务" "" "到点做什么？" "${ROWS[0]%%$'\t'*}" "不加了" "${ROWS[@]}" "own"$'\t'"自己写一句") || return 1
+	if [ "$ready" = own ]; then
+		ready=""
+		said=$(ask "  到点交给会话的话: " "")
+		[ -n "$said" ] || return 1
+		name=$(ask "  给它起个名字: " "")
+		[ -n "$name" ] || return 1
+		SCHEDULE_ARGS+=(--prompt "$said" --name "$name")
+	else
+		SCHEDULE_ARGS+=(--preset "$ready")
+	fi
+	schedule_rows templates ${ready:+"$ready"}
+	case "${#ROWS[@]}" in
+		0)   # 没有做得了它的模板：照工具自己的设置启动（--tool：加的时候顺手建一个这样的模板）
+			tool=claude
+			[ "$ready" = permissions ] ||
+				tool=$(choose_opt schedule.tool "定时任务" "" "用哪个工具做？" claude "不加了" "claude"$'\t'"Claude Code" "codex"$'\t'"Codex" "agy"$'\t'"Antigravity") || return 1 ;;
+		1)
+			IFS=$'\t' read -r tpl name line <<< "${ROWS[0]}"
+			info "照会话模板「${name}」启动（${line}）" ;;
+		*) tpl=$(choose_opt schedule.template "定时任务" "" "照哪个会话模板启动？" "${ROWS[0]%%$'\t'*}" "不加了" "${ROWS[@]}") || return 1 ;;
+	esac
+	if [ -z "$tpl" ] || [ -z "$(py remote-schedule rows dir "$tpl")" ]; then
+		while :; do
+			dir=$(ask "  在哪个文件夹里做（回车是现在这个 ${PWD/#$HOME/~}）: " "$PWD")
+			case "$dir" in "~") dir=$HOME ;; "~/"*) dir="$HOME/${dir#"~/"}" ;; esac
+			if [ ! -d "$dir" ]; then warn "没有这个文件夹：${dir}"
+			elif line=$(py remote-schedule rows fits "$dir" "$ready" "$said" 2>&1); then break
+			else warn "$line"; fi
+			[ -z "${CCA_TTY:-}" ] || return 1   # 预置的答案：不反复问
+		done
+		SCHEDULE_ARGS+=(--dir "$dir")
+	fi
+	IFS=$'\t' read -r days at <<< "$(py remote-schedule rows when "${ready:-own}")"
+	while :; do
+		line=$(ask "  几点开始（几个用逗号隔开；回车是 ${at}）: " "$at")
+		dir=$(ask "  哪几天（每天、工作日、周末、一三五、每两周的周日；回车是 ${days}）: " "$days")
+		name=$(py remote-schedule rows check "$line" "$dir" 2>&1) && break
+		warn "$name"
+		[ -z "${CCA_TTY:-}" ] || return 1
+	done
+	SCHEDULE_ARGS+=(--at "$line" --days "$dir")
+	say ""
+	say "  到点自动用一个账号开会话去做，没有人看着：不再问信不信任这个文件夹，要你确认的操作会停下来等你，并通知你"
+	confirm "  加上吗？" y || return 1
+	if [ -n "$tpl" ]; then SCHEDULE_ARGS+=(--template "$tpl"); else SCHEDULE_ARGS+=(--tool "$tool"); fi
+}
+schedule_change() {   # schedule_change 子命令 参数…：改任务。辅助程序说的第一行是改成了什么，后面几行是细节；改完照有没有开着的任务装上、卸掉后台进程。
+	# 界面上只弹第一行，别的它在列表里看得到；删掉的没有地方再看，留下的分支、文件夹在哪一起说（接成一句）
+	local out head
+	out=$(py remote-schedule "$@" 2>&1) || die "${out:-没有改成}"
+	remote_launcher_sync keep
+	case "$out" in
+		"{"*) printf '%s\n' "$out"; gui_done schedule_updated "" ;;
+		*)
+			head=${out%%$'\n'*}
+			okay "$head"
+			[ "$out" = "$head" ] || say "${out#*$'\n'}"
+			[ "$1" != rm ] || head=${out//$'\n'/。}
+			gui_done schedule_updated "$head" ;;
+	esac
+}
+cmd_schedule() {
+	local out how=""
+	local -a SCHEDULE_ARGS=()
+	[ -f "$CFG" ] || die "还没安装：请先运行 $SELF install"
+	case "${1:-list}" in
+		-h|--help) say "$SCHEDULE_USAGE" ;;
+		ls) shift; py remote-schedule list "$@" ;;
+		list|presets|pick|log) if [ $# -eq 0 ]; then py remote-schedule list; else py remote-schedule "$@"; fi ;;
+		add)
+			shift
+			if [ $# -eq 0 ]; then
+				interactive || die "$SCHEDULE_USAGE"
+				schedule_ask || { say "已取消"; gui_cancelled; return 1; }
+				set -- "${SCHEDULE_ARGS[@]}"
+			fi
+			schedule_change add "$@" ;;
+		edit) [ $# -ge 4 ] || die "写明改哪个、改什么，像 cca schedule edit 名字 --at 04:00。${SCHEDULE_USAGE}"; schedule_change "$@" ;;
+		on|off|rm)   # rm 任务 --by 手机名：从手机上来的，只说留下了几个分支、文件夹
+			[ $# -eq 2 ] || { [ $# -eq 4 ] && [ "$1:$3" = rm:--by ]; } || die "$SCHEDULE_USAGE"
+			schedule_change "$@" ;;
+		run)   # 在终端里看着它开始（挑了哪个账号、没起来的为什么）；界面 App 里起了就回来，做到哪一步它自己看
+			case "$#:${3:-}" in 2:) if interactive; then how=--wait; fi ;; 3:--wait|3:--json) how=$3 ;; *) die "$SCHEDULE_USAGE" ;; esac
+			if [ -n "$how" ]; then py remote-schedule run "$2" "$how"
+			else
+				out=$(py remote-schedule run "$2" 2>&1) || die "${out:-没有起来}"
+				okay "$out"; gui_done schedule_updated "$out"
+			fi ;;
+		open)
+			[ $# -eq 2 ] || die "$SCHEDULE_USAGE"
+			out=$(py remote-schedule open "$2" 2>&1) || die "${out:-没有能打开的会话}"
+			case "$out" in
+				"attach "*)   # 还开着：接进去（和 cca remote attach 一样，直接换成辅助程序）
+					[ -x "$HELPER" ] || helper_find || exit 127
+					CCA_SELF="$SELF" exec "$HELPER" remote-attach "${out#attach }" 3<&- ;;
+				*) exec "$SELF" resume "${out##* }" ;;
+			esac ;;
+		merge)   # 它的改动合进仓库现在的分支：只在这台机器上，不推送
+			[ $# -eq 2 ] || die "$SCHEDULE_USAGE"
+			trap : INT   # 按了 Ctrl-C 也等辅助程序说完：还没开始写的它收拾好就停，开始写你的文件了的做到底
+			out=$(py remote-schedule merge "$2" 2>&1) || die "${out:-没有合并}"
+			okay "$out"; gui_done schedule_updated "$out" ;;
+		drop)
+			[ $# -eq 2 ] || die "$SCHEDULE_USAGE"
+			out=$(py remote-schedule drop --show "$2" 2>&1) || die "${out:-没有这一次运行}"
+			consent schedule_drop "${out%%$'\t'*}" "不要这次的改动" "删掉这一次的改动吗？" "${out#*$'\t'}。删掉以后找不回来。" n
+			case $? in
+				0) ;;
+				1) info "没有删"; gui_cancelled; return 1 ;;
+				*) die "要先同意：在终端里运行 cca schedule drop ${2}（会先问你）" ;;
+			esac
+			out=$(py remote-schedule drop "${out%%$'\t'*}" 2>&1) || die "${out:-没有删掉}"
+			okay "$out"; gui_done schedule_updated "$out" ;;
+		*) die "$SCHEDULE_USAGE" ;;
+	esac
 }
 
 # Codex 0.168 起按账号筛会话：resume / fork 的列表和 --last 里没有别的账号的（--all 也没有）。没写是哪个会话时，有别的账号的就由 cca 列出来
@@ -8851,7 +9003,7 @@ review_prepare() {   # 并行评审（启动时带了 --review 才有：REVIEW_O
 }
 
 run_account() {
-	local key="$1" rc e dropped bad pn mark arg hosted_sid="${CCA_REMOTE_HOSTED:-}"
+	local key="$1" rc e dropped bad pn mark arg kept hosted_sid="${CCA_REMOTE_HOSTED:-}"
 	shift
 	need_bin
 	[ "$TOOL" != agy ] || agy_guard   # 这个版本的 agy 确实把登录存进账号目录的文件，才能让各账号分开登录
@@ -8982,6 +9134,9 @@ run_account() {
 	# 协作的领队退出了：队员一起结束（worktree、分支、对话都留着），说一句的话最后说
 	SWARM_SAID=""
 	[ -z "${SWARM_ID:-}" ] || SWARM_SAID=$(py swarm-end "$SWARM_ID" 2>/dev/null)
+	# 在一次定时任务的文件夹里开的（cca schedule open、cca resume 续接的）：又改了的收进那一次的分支，最后说一句。那一次自己的会话由它的宿主收
+	kept=""
+	case "$PWD" in */.cca-schedule/*) [ -n "${CCA_SCHEDULED:-}" ] || kept=$(py remote-schedule back "$PWD" 2>/dev/null) ;; esac
 	[ "$TOOL" != agy ] || py agy-session-end "$key" "$$" >/dev/null 2>&1   # 折合金额：记下这次运行用过哪些会话（辅助程序的 cost/agy.rs）
 	# 这次会话花了多少（状态栏记下的，账号目录下的 live/cli-<进程号>.json：打印模式这些不画状态栏的、Codex、agy 没有它，不起辅助程序；
 	# 什么都没花的不说）：删掉登记以前算好，在终端里说一句
@@ -8992,6 +9147,7 @@ run_account() {
 	[ "$ACC_KIND" = api ] || [ "${CCA_RISK:-}" = off ] || py risk-record end "$key" -- "$@"
 	[ -z "$e" ] || say "  ${C_D}本次${C_0}  ${e}"
 	[ -z "$SWARM_SAID" ] || say "  ${C_D}协作${C_0}  ${SWARM_SAID}"
+	[ -z "$kept" ] || say "  ${C_D}改动${C_0}  ${kept}"
 	py link "$key" cost >/dev/null || warn "退出后链接共享目录失败"
 	py sync "$key" >/dev/null || warn "退出后同步 .claude.json 失败"
 	e=$(py email "$key")
@@ -9118,7 +9274,7 @@ cmd_resume() {   # 原来的账号还在就用它；不在账号列表里了、T
 SWARM_USAGE="用法: cca [codex] swarm [@领队] [--allow 工具:账号,…] [--max 队员数] [--review] [-- 给领队的参数…]
       cca swarm list [--json]       这台机器上的协作和队员
       cca swarm stop 协作 [队员]     结束一个队员；不写队员是结束整个协作
-      cca swarm clean 协作           清掉结束了的协作留下的 worktree（有没提交的改动的留着）
+      cca swarm clean 协作           清掉结束了的协作留下的 worktree 和分支（还没合进去的、没提交的改动都留着，说为什么）
       cca swarm board 协作 [--since 编号] [--entry 编号] [--json]   协作的看板（只读）
       cca swarm route \"活\" [--kind 类] [--safeguard] [--swarm 协作] [--json]   判别器：这件活交给哪个工具、哪个模型合适（只是建议；--safeguard：可能被 Claude 的 safeguards 拦下）
       cca swarm route --show [--json] | --set 类 工具:模型,… | --reset   判别器的偏好表"
@@ -9202,13 +9358,13 @@ cmd_swarm() {   # cca [codex] swarm …：见 SWARM_USAGE
 			okay "$([ -n "${2:-}" ] && echo "队员 ${2} 结束了" || echo "协作 ${SWARM_FULL:0:8} 结束了")"
 			gui_done swarm_updated "已经结束"
 			return ;;
-		clean)   # 删 worktree、分支：有没提交的改动的、分支上有提交的不删（辅助程序的 swarm-clean），还是先问一句
+		clean)   # 删 worktree、分支：会丢东西的不删（辅助程序的 swarm-clean），还是先问一句
 			shift
 			[ $# -eq 1 ] || die "$SWARM_USAGE"
 			swarm_named "$1"
 			[ -n "$PROMPT_GUI" ] || say "  ${SWARM_DESC}"
 			consent swarm_clean "$SWARM_FULL" "清理协作" "清掉这次协作留下的 worktree 吗？" \
-				"${SWARM_DESC}。没有没提交的改动的 worktree 删掉（被 .gitignore 忽略的文件一起删）；分支上没有新提交的分支删掉，有提交的留着。" y
+				"${SWARM_DESC}。没有没提交的改动的 worktree 删掉（被 .gitignore 忽略的文件一起删）；分支上的提交别的分支都有了的删掉，还有没合进去的留着。" y
 			case $? in
 				0) ;;
 				1) info "没有清理"; gui_cancelled; return 1 ;;
@@ -10090,7 +10246,7 @@ gui_hello() {
 	[ -f "$CCA_HOME/agy.json" ] && ag=true
 	gui_ours "$GUI_APP" && av=$(gui_ver "$GUI_APP")
 	sv=$(gui_ver "$GUI_DIR/next/cca.app")
-	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"ios_login":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_dirs":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"remote_review":1,"remote_share":1,"reviewers":1,"review_launch":1,"resume":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"risk":1,"cemetery":1,"safeguard":1,"usage_sync":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
+	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"ios_login":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_dirs":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"remote_review":1,"remote_share":1,"reviewers":1,"review_launch":1,"resume":1,"schedule":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"risk":1,"cemetery":1,"safeguard":1,"usage_sync":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
 		"$GUI_API" "$GUI_PROMPT" "$(jstr "$VERSION")" "$ed" "$dev" "$inst" "$(jstr "$SELF")" "$(jstr "$CCA_HOME")"
 	printf '"tools":{"claude":{"enabled":true,"bin":%s},"codex":{"enabled":%s,"bin":%s},"agy":{"enabled":%s,"bin":%s}},' \
 		"$(jopt "$CLAUDE_BIN")" "$cx" "$(jopt "$CODEX_BIN")" "$ag" "$(jopt "$AGY_BIN")"
@@ -13697,7 +13853,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	! py private-token status >/dev/null 2>&1 || say "  · 私有版：删掉${KEYSTORE}里私有仓库的 GitHub 令牌（GitHub 上的令牌要你自己去撤销）"
 	if remote_launcher_installed; then   # 远程启动的后台进程（docs/dev/launch.md）
 		if on_linux; then a="删掉 crontab 里带 ${REMOTE_LAUNCHER_TAG} 的那两行"; else a="卸掉 LaunchAgent（${REMOTE_LAUNCHER_LABEL}）"; fi
-		say "  · 远程启动：停掉等配对的设备来起会话的后台进程，${a}"
+		say "  · 远程启动、定时任务：停掉等配对的设备来起会话、到点开始定时任务的后台进程，${a}"
 	fi
 	restore_teams plan
 	say "  · 路由器：移除钩子、cron、端口池（要让 OpenClash / ShellCrash 重载一次，约 20 秒，期间局域网新连接会失败）、/etc/cca 和 cca 的 SSH 公钥"
@@ -13869,6 +14025,23 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              Codex 当领队（Antigravity 只能当队员）。领队退出时队员一起结束，worktree 和分支留着
   cca swarm list [--json] | stop <协作> [队员] | clean <协作> | board <协作> | route "<活>" | route --show|--set|--reset
                              这台机器上的协作和队员 / 结束一个队员、不写队员是整个协作 / 清掉结束了的协作留下的 worktree
+
+定时任务（到点自动开一个会话去做）
+  cca schedule [list [--json]]
+                             有哪些定时任务，下一次什么时候，上一次做得怎么样。到点由后台进程用一个账号照会话模板
+                             （cca remote template）开一个会话，把写好的一句话交给它。账号自动挑：先用快重置还没用完的，
+                             再用订阅快到期的、剩得多的；20 美元一档的基础套餐不用。会改文件的在单独的 git 分支里做，改动
+                             提交到那个分支，不推送、不合并。做完了、停下来等你时通知你；那时电脑在睡，醒来以后补上
+  cca schedule add [选项]     加一个；在终端里什么都不写时一步一步问。--preset 现成的任务（简化新代码、检查新提交、维护
+                             CLAUDE.md、检查提示词……cca schedule presets 列出全部）或者 --prompt 要说的话，--template 会话模板，
+                             --dir 文件夹，--at 03:00，--days 每天|工作日|周末|一三五，--account 账号（不写是自动挑），
+                             --branch on|off（在不在单独的分支里做），--name 名字
+  cca schedule run|edit|on|off|rm <任务>
+                             现在就跑一次 / 改（选项同上） / 打开 / 关掉 / 删掉
+  cca schedule log [任务|运行]  跑过哪些、结果怎么样；cca schedule open <运行> 打开那一次的会话，接着和它说
+  cca schedule merge|drop <运行>
+                             它在单独的分支里改的：合进你现在的分支（只在这台机器上，不推送）/ 不要了
+  cca schedule pick <模板>    现在会用哪个账号，别的为什么不用
 
 用量
   cca usage [账号…] [--json]  查官方账号的订阅用量：5 小时、本周（含分模型）额度用了多少、什么时候重置；
@@ -14253,8 +14426,8 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              后台进程等它来：cca remote launcher 看它的状态，cca remote launcher log 看哪台设备什么时候起过会话）
   cca remote allow 名字 manage on|off
                              让这台手机能 / 不能在手机上管理这台机器：马上查用量、统计折合金额、开关远程会话和状态栏
-                             里的本次金额、改别名、排序、重置额度、换代理中转（打开要同意；同一个后台进程替它在这台机器上
-                             运行同样的命令，cca remote launcher log 看记录）
+                             里的本次金额、改别名、排序、重置额度、换代理中转、看定时任务（打开要同意；同一个后台进程
+                             替它在这台机器上运行同样的命令，cca remote launcher log 看记录）
   cca remote launch [机器] [模板] [--dir 项目] [--account 账号] [--review] [--line 开场白]
                              用配对过的另一台机器上的模板在那台机器上新建会话、接进去（那台机器上要先 cca remote allow
                              这台机器的名字 launch on）。不写模板是列出能用的；--dir 是在哪个项目里启动（名字，或者 ~/… 这样的路径；
@@ -14344,6 +14517,7 @@ main() {
 		clients) shift; cmd_clients "$@" ;;
 		cost) shift; cmd_cost "$@" ;;   # 统计折合金额（App 定时运行，PROTOCOL 3.5；不经过自动更新、Team 的同步）
 		remote) shift; cmd_remote "$@" ;;   # 远程会话：开关、这台机器上可以接入的会话、接入（和工具无关；不经过自动更新、Team 的同步）
+		schedule) shift; cmd_schedule "$@" ;;   # 定时任务（和工具无关：用哪种工具照会话模板；不经过自动更新、Team 的同步）
 		team) shift; cmd_team "$@" ;;   # Team（和工具无关；不经过自动更新、Team 的同步）
 		session-limits) shift; cmd_session_limits "$@" ;;   # 官方账号的会话限制（和工具无关；只改 config.json，不经过自动更新、Team 的同步）
 		risk) shift; cmd_risk "$@" ;;   # 账号风控（不经过自动更新、Team 的同步）
@@ -14400,6 +14574,7 @@ dispatch() {   # 各工具共用的子命令（当前工具由 use_tool 选定�
 		fingerprint) shift; cmd_fingerprint "$@" ;;
 		risk) shift; cmd_risk "$@" ;;
 		swarm) shift; cmd_swarm "$@" ;;
+		schedule) shift; cmd_schedule "$@" ;;
 		resume)   # 续接以前的会话；Codex 自己有这个子命令，照旧交给它
 			if [ "$TOOL" = codex ]; then cca_args "$@"; launch "${CCA_ARGS[@]}"; else shift; cmd_resume "$@"; fi ;;
 		reset) shift; cmd_reset "$@" ;;

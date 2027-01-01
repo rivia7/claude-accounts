@@ -509,8 +509,9 @@ internal fun statusChecks(v: Map<String, Any?>) {
     )
     val oldHostStatus = HostStatus.fromJson(mapOf("v" to 1L), 0.0, now)
     check(
-        s?.resumeLaunch == true && s.canResume && oldHostStatus?.resumeLaunch == false && !oldHostStatus.canResume,
-        "那台电脑能让手机续接会话、让这台手机续接；旧版的宿主不给",
+        s?.resumeLaunch == true && s.canResume && s.hasSchedule &&
+            oldHostStatus?.resumeLaunch == false && !oldHostStatus.canResume && !oldHostStatus.hasSchedule,
+        "那台电脑能让手机续接会话、让这台手机续接，有定时任务；旧版的宿主不给",
     )
     check(
         s?.ccaVersion == wm["cca"] as? String && s?.update == wm["update"] as? String && s?.androidApp == wm["android"] as? String &&

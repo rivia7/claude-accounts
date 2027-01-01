@@ -34,6 +34,7 @@ import com.cca.remote.kit.HostReviewerKnobs
 import com.cca.remote.kit.HostRisk
 import com.cca.remote.kit.HostRiskSettings
 import com.cca.remote.kit.HostSafeguard
+import com.cca.remote.kit.HostSchedule
 import com.cca.remote.kit.HostSession
 import com.cca.remote.kit.HostSessionLimits
 import com.cca.remote.kit.HostStatus
@@ -57,6 +58,12 @@ import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.Review
 import com.cca.remote.kit.ReviewerKnob
 import com.cca.remote.kit.ReviewerKnobs
+import com.cca.remote.kit.ScheduleAsk
+import com.cca.remote.kit.ScheduleChange
+import com.cca.remote.kit.ScheduleReply
+import com.cca.remote.kit.ScheduleRun
+import com.cca.remote.kit.ScheduleTask
+import com.cca.remote.kit.ScheduleWhen
 import com.cca.remote.kit.SerialQueue
 import com.cca.remote.kit.SessionShare
 import com.cca.remote.kit.ShareLife
@@ -216,7 +223,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         "reviewers" to reviewersJSON(s.reviewers), "review_launch" to s.reviewPerSession, "resume_launch" to s.resumeLaunch, "resume" to s.canResume,
         "reviews" to s.reviews.map(::reviewedJSON), "reviews_left_out" to s.reviewsLeftOut, "browser_macs" to macsJSON(s.macs),
         "browser_all" to s.browserAll, "browser_now" to s.browserNow, "browser_now_one" to s.browserNowOne,
-        "relay" to s.relays.map(::relayJSON), "swarm" to s.swarm,
+        "relay" to s.relays.map(::relayJSON), "swarm" to s.swarm, "schedule" to s.hasSchedule,
         "risk_settings" to riskSettingsJSON(s.riskSettings), "risk" to hostRiskJSON(s.risk),
         "cemetery" to hostCemeteryJSON(s.cemetery), "safeguard" to hostSafeguardJSON(s.safeguard), "act" to actualJSON(s.actualModels),
     )
@@ -491,6 +498,37 @@ fun boardEntryJSON(e: BoardEntry): Map<String, Any?> {
 fun shareJSON(s: SessionShare): Map<String, Any?> = mapOf(
     "id" to s.id, "outside" to s.outside, "name" to s.name, "control" to s.control, "waiting" to s.waiting, "until" to s.until,
     "watching" to s.watching, "member" to s.member,
+)
+
+/** 一个定时任务、一次运行、那一份（Schedule.kt）读成模型以后的样子 */
+fun scheduleTaskJSON(t: ScheduleTask): Map<String, Any?> = mapOf(
+    "id" to t.id, "name" to t.name, "preset" to t.preset, "prompt" to t.prompt, "template" to t.template, "template_name" to t.templateName,
+    "tool" to t.tool, "dir" to t.dir, "days" to t.whenRuns.days, "times" to t.whenRuns.times, "weeks" to t.whenRuns.weeks, "when" to t.whenText,
+    "fixed" to t.fixed, "account" to t.account, "account_name" to t.accountName,
+    "pick" to t.pick?.let {
+        mapOf("account" to it.account, "name" to it.name, "plan" to it.plan, "why" to it.why, "none" to it.none, "hidden" to it.hidden)
+    },
+    "branch" to t.branch, "on" to t.on, "by" to t.by, "next" to t.nextEpoch,
+    "retry" to t.retry?.let { mapOf("at" to it.atEpoch, "code" to it.code, "text" to it.text) }, "problem" to t.problem,
+    "problem_text" to t.problemText,
+)
+
+fun scheduleRunJSON(r: ScheduleRun): Map<String, Any?> = mapOf(
+    "id" to r.id, "task" to r.task, "name" to r.name, "state" to r.state.raw, "live" to r.live, "manual" to r.manual, "due" to r.dueEpoch,
+    "at" to r.atEpoch, "began" to r.beganEpoch, "over" to r.overEpoch, "code" to r.code, "text" to r.text, "result" to r.result, "tool" to r.tool,
+    "hidden" to r.hidden, "account" to r.account, "account_name" to r.accountName, "plan" to r.plan, "why" to r.why, "dir" to r.dir,
+    "branch" to r.branch, "onto" to r.onto, "files" to r.files, "fate" to r.fate?.raw, "decide" to r.decide, "said" to r.said, "more" to r.more,
+    "sid" to r.sid, "resume" to resumeJSON(r.resume), "prompt" to r.prompt,
+)
+
+fun scheduleJSON(s: HostSchedule): Map<String, Any?> = mapOf(
+    "digest" to s.digest, "can_add" to s.canAdd, "more" to s.more, "tasks" to s.tasks.map(::scheduleTaskJSON), "runs" to s.runs.map(::scheduleRunJSON),
+    "presets" to s.presets.map {
+        mapOf(
+            "id" to it.id, "name" to it.name, "about" to it.about, "edits" to it.edits, "days" to it.whenRuns.days, "times" to it.whenRuns.times,
+            "weeks" to it.whenRuns.weeks, "when" to it.whenText, "prompts" to it.prompts, "needs" to it.needs,
+        )
+    },
 )
 
 fun turnJSON(t: SwarmTurn?): Map<String, Any?>? = t?.let { mapOf("state" to it.state.raw, "at" to it.at, "limit" to it.limit, "code" to it.code) }
@@ -898,6 +936,7 @@ fun main(argv: Array<String>) {
         "manage" -> manage(client, args, ::peerOf)
         "swarm" -> swarm(client, args, ::peerOf)
         "share" -> share(client, args, ::peerOf)
+        "schedule" -> schedule(client, args, ::peerOf)
         else -> {
             say("不认识的命令 ${cmd}")
             exitProcess(64)
@@ -1056,6 +1095,95 @@ fun share(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): N
             finish(1)
         }
         is ShareReply.Failed -> {
+            put("fail ${r.failure.code}")
+            finish(1)
+        }
+    }
+}
+
+/**
+ * schedule 配对编号 list [--have 摘要] | log 运行 | pick 模板 | add 选项… | edit 任务 选项… | on|off|rm|run 任务 | merge 运行 | drop 运行 [--granted]
+ * 那台机器上的定时任务（Schedule.kt，RemoteClient.schedule）：经那台机器的启动器。选项：--template 模板 --preset 现成的任务 --name 名字 --prompt 话
+ * --dir 文件夹 --at 03:10,… [--days 1,3,…] [--weeks 几周] --account 编号|auto --branch on|off。说（一行）：
+ * same、done {text, started, schedule: {digest, can_add, more, tasks, runs, presets}（没带列表是 null）}、run {一次运行}、
+ * picked {none, accounts: [{id, name, plan, usable, code, why, hidden}]}、pending、consent 标题<TAB>问题<TAB>说明（退出码 2）、
+ * refused 原因码 原因、fail 原因（退出码 1）
+ */
+fun schedule(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): Nothing {
+    if (args.size < 3) {
+        put("fail no_peer")
+        finish(1)
+    }
+    val peer = peerOf(args[1])
+    val rest = args.drop(3)
+    val opt = { k: String -> optAfter(rest, k) }
+    val whenRuns = opt("--at")?.let { at ->
+        ScheduleWhen(
+            opt("--days")?.split(",")?.mapNotNull { it.toIntOrNull() } ?: ScheduleWhen.everyDay, at.split(",").filter { it.isNotEmpty() },
+            opt("--weeks")?.toIntOrNull() ?: 1,
+        )
+    }
+    val change = ScheduleChange(
+        opt("--template"), opt("--preset"), opt("--name"), opt("--prompt"), opt("--dir"), whenRuns,
+        opt("--account")?.let { if (it == "auto") "" else it }, opt("--branch")?.let { it == "on" },
+    )
+    val id = rest.firstOrNull()
+    val ask: ScheduleAsk? = when (args[2]) {
+        "list" -> ScheduleAsk.Listed(opt("--have"))
+        "log" -> id?.let { ScheduleAsk.Log(it) }
+        "pick" -> id?.let { ScheduleAsk.Pick(it) }
+        "add" -> ScheduleAsk.Add(change)
+        "edit" -> id?.let { ScheduleAsk.Edit(it, change) }
+        "on", "off" -> id?.let { ScheduleAsk.Turn(it, args[2] == "on") }
+        "rm" -> id?.let { ScheduleAsk.Remove(it) }
+        "run" -> id?.let { ScheduleAsk.Run(it) }
+        "merge" -> id?.let { ScheduleAsk.Merge(it) }
+        "drop" -> id?.let { ScheduleAsk.Drop(it, "--granted" in rest) }
+        else -> null
+    }
+    if (ask == null) {
+        say("用法：ccaguest schedule 配对编号 list [--have 摘要] | log 运行 | pick 模板 | add … | edit 任务 … | on|off|rm|run 任务 | merge 运行 | drop 运行 [--granted]")
+        exitProcess(64)
+    }
+    val l = client.list().firstOrNull { it.peer.pid == peer.pid }?.launcher ?: run {
+        put("fail no_launcher")
+        finish(1)
+    }
+    when (val r = client.schedule(peer, l.sid, ask)) {
+        ScheduleReply.Same -> {
+            put("same")
+            finish(0)
+        }
+        is ScheduleReply.Done -> {
+            put("done " + jsonLine(mapOf("text" to r.text, "started" to r.started, "schedule" to r.schedule?.let(::scheduleJSON))))
+            finish(0)
+        }
+        is ScheduleReply.Run -> {
+            put("run " + jsonLine(scheduleRunJSON(r.run)))
+            finish(0)
+        }
+        is ScheduleReply.Picked -> {
+            val accounts = r.pick.accounts.map {
+                mapOf(
+                    "id" to it.id, "name" to it.name, "plan" to it.plan, "usable" to it.usable, "code" to it.code, "why" to it.why, "hidden" to it.hidden,
+                )
+            }
+            put("picked " + jsonLine(mapOf("none" to r.pick.none, "accounts" to accounts)))
+            finish(0)
+        }
+        ScheduleReply.Pending -> {
+            put("pending")
+            finish(0)
+        }
+        is ScheduleReply.Consent -> {
+            put("consent ${r.title}\t${r.question}\t${r.detail}")
+            finish(2)
+        }
+        is ScheduleReply.Refused -> {
+            put("refused ${r.code} ${r.text}")
+            finish(1)
+        }
+        is ScheduleReply.Failed -> {
             put("fail ${r.failure.code}")
             finish(1)
         }

@@ -31,7 +31,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 - 同一个账号（工具 + 键）的 `app` / `web` / `billing` / `limit-resets` / `mail open` / `rename` / `ios test` 一次只跑一个（同一个资料目录绝不能开两份），`devices`、`key --show` / `key --forget` 也是同一个账号一次一个；`usage` 每个工具一次一个；同一个账号的 `reset`
   一次一个；`router sync` 全局一次一个，`relay use|prefer|ip|speedtest`（2.5）和它排同一个队；`update 版本号`、`gui update` 全局一次一个（一个接着一个）。`_gui hello|state|live|mail-list`、`update --check --json`
   随时可以跑。`clients check|mode|auto-install|install` 共用一个客户端更新闸门，不能重叠执行（见 8）。`remote on|off|inline|lan|allow|unpair|end|rename|unshare`、写了给谁或者 `--link` 的 `remote share`（9.7）、
-  `remote template add|rm`、`remote dirs add|rm`、`swarm stop|clean` 全局一次一个（都改配对表、共享的表、开关、模板、授权目录和会话）；`remote share <会话> --json`（9.7，只读）随时可以跑，App 自己保证同一个弹层一次一个；`swarm list --json`、`swarm board --json`、`swarm route --show --json`（9.6）随时可以跑，App 自己保证一次一个；`swarm route --set|--reset` 一次一个；`remote list --json` 随时可以跑，App 自己保证一次一个（服务器给每台设备限了流，见 9.1）；
+  `remote template add|rm`、`remote dirs add|rm`、`swarm stop|clean`、`schedule add|edit|on|off|rm|run|merge|drop`（9.8）全局一次一个（都改配对表、共享的表、开关、模板、授权目录、定时任务和会话）；`remote share <会话> --json`（9.7，只读）随时可以跑，App 自己保证同一个弹层一次一个；`swarm list --json`、`swarm board --json`、`swarm route --show --json`（9.6）随时可以跑，App 自己保证一次一个；`swarm route --set|--reset` 一次一个；`schedule list --json`、`schedule log <运行> --json`、`schedule pick … --json`（9.8）随时可以跑，App 自己保证各自一次一个；`remote list --json` 随时可以跑，App 自己保证一次一个（服务器给每台设备限了流，见 9.1）；
   `remote template list --json` 也是 App 自己保证一次一个；`remote projects … --json`、`remote launch … --json`（9.5）排成一队、一次一个，不和改配对表的那几条排队；`remote review`（9.2，4.1.6 起）一次一个，也不和改配对表的那几条排队。
 - 建议的超时：`hello` 5 秒、`state` 15 秒、`live` 30 秒、`_gui mail-list` 45 秒（连 Gmail）、`usage` 150 秒、`check` 180 秒（App 定时检测几个账号时 300 秒）、`app` / `web` / `billing` / `limit-resets` / `mail open` 120 秒、`router sync` 180 秒、`gui update` 300 秒、
   `rename`、`reorder` 60 秒、`update --check --json` 150 秒、`update 版本号` 300 秒、`devices --json` 30 秒、
@@ -46,6 +46,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `remote launch … --json` 110 秒（同上，再等新会话在服务器上登记好最多 45 秒）。
   `swarm list --json` 30 秒（问一遍每个队员的会话宿主），`swarm stop` 40 秒，`swarm clean` 120 秒（删 git worktree、分支，9.6）；`swarm board --json`、
   `swarm route --show --json`、`swarm route --set|--reset` 15 秒（只读写这台 Mac 上的文件），`swarm route "<活>" --json` 30 秒（设了外部判别器时最多等它 10 秒）。
+  `schedule list --json`、`schedule log <运行> --json` 30 秒（只读这台 Mac 上的文件，不查额度），`schedule add|edit|on|off|rm|run` 40 秒（要装上、卸掉后台进程；`run` 起了就回来，不等它做完），
+  `schedule merge|drop` 120 秒（在仓库里合并、删分支），`schedule pick … --json` 260 秒（太旧的额度要一个接一个重新查，最多 6 个账号，180 秒以后不再查下一个，一个最多 60 秒；9.8）。
   `cost hook on|off` 60 秒（改共享的设置前要等别的命令同步完账号），一次一个。`cost line on|off` 30 秒（只改 config.json），一次一个。`cost review <模型>` 30 秒（只改 config.json，统计在后台），一次一个。
   `fingerprint KEY --json` 6 小时（一个账号要几分钟，可这台设备上一次只检测一个账号：排在别的检测后面要等它们，3.6「排队」），同一个账号一次一个；
   `fingerprint threshold <百分比>` 30 秒（只改 config.json）。`session-limits <项> <数>`、`[codex|agy] reviewer <工具:账号>|off`、`[codex|agy] reviewer --model|--effort|--fast …` 30 秒（只改 config.json），
@@ -70,7 +72,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   见 2.2 的 `config.hubs`）、`presence/team.<编号>.usage.json`（Team 里别的设备查到、同步过来的额度，见 2.2 的 `usage`：收到的和上次一样时不改写），`risk/local.json`、`risk/team.<编号>.remote.json`（账号风控、「Claude 墓碑」：这台设备的记录和标记、别的设备经 Team 的服务器同步来的，见 2.2 的 `risk`、`cemetery`；
   收到的和上次一样时不改写。`risk/` 里别的文件不算：`sync.json` 每同步一次都改写，`state` 不读它），以及 `bin/cca`（换了就重新 `hello`）。另有多账号协作的看板 `swarm/<协作的编号>/board.jsonl`（9.6 的 `board_file`，
   编号是 16 个小写十六进制字符；只认这个文件名）：它变了不读 `state`，只是开着的「看板」再要一次 `swarm board --json`。还有会话共享给了谁 `remote/share/shares.json`（9.7：对方打开了链接、到期了、
-  在终端里改了；一个都没有时没有这个文件）：它变了也不读 `state`，「远程会话」一页看得见时马上再查一次 `remote list --json`。3.6.0 以前还有维护者的映射 `policy/policy.json` 和经维护者的服务器同步的
+  在终端里改了；一个都没有时没有这个文件）：它变了也不读 `state`，「远程会话」一页看得见时马上再查一次 `remote list --json`。定时任务的 `remote/schedule/tasks.json`、
+  `remote/schedule/runs/<运行的编号>.json`（9.8：到点开始了、做完了、在终端里改了；编号是 16 个小写十六进制字符，`remote/schedule/` 里别的文件不算）：同样不读 `state`，「定时任务」看得见时再要一次 `schedule list --json`。3.6.0 以前还有维护者的映射 `policy/policy.json` 和经维护者的服务器同步的
   `cost/remote.json`、`cost/sync.json`、`presence/status.json`（不带 Team 编号的那几份）：3.6.0 的 cca 启动时删掉，不再写，App 也不看了；
   桌面 App 的 bundle id：Claude App `com.anthropic.claudefordesktop`、ChatGPT App `com.openai.codex`、Antigravity App `com.google.antigravity`（它们启动、退出时刷新 `app.running`）。
   Gemini App `com.google.GeminiMacOS` 只和客户端更新有关（退出时见 8 的 `auto_install_pending`、`running`），不刷新 `state`。
@@ -136,6 +139,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   （3.8.0-beta.6 及更早）时 App 不给「允许远程管理」。
 - `resume`（4.2.6 起）：能续接以前的会话（6：`cca resume <会话的 id> [@账号] [--review]`）：`cost_sessions[]`、`reviews[]` 的 `resume`（2.2）看它。没有这个字段时
   App 不给「续接」（旧版 cca 会把 `resume` 当成启动账号的参数）。
+- `schedule`（新加的）：有定时任务（9.8）：到点照会话模板自动开一个会话去做定好的事（`cca schedule …`、同意项 `schedule_drop`）。现在是 1。没有这个字段（旧版 cca）时
+  「远程会话」页没有「定时任务」、不调 `cca schedule`（旧版 cca 会把 `schedule` 当成启动账号的参数）。
 - `remote_fill`（3.9.3 起）：全屏显示的终端能叫会话照它排（9.3「全屏」：App 往伪终端里写 `ESC _ cca;fill=1 ESC \`）。没有这个字段（3.9.2 及更早）时
   App 不写这一句：那时的接入端不认得它，会当成按键送给会话（Esc 会打断 Claude Code 正在做的事）；全屏时会话照旧取各处都画得下的大小。
 - `remote_rename`（3.9.5 起）：有 `cca remote rename <会话的 id> <别名>`（给会话起别名，9.2），`remote list --json` 的会话有 `alias`、`can_rename`（9.1）。
@@ -1520,7 +1525,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
 - `screen`（4.1.11 起，只在提问会话的 `login <账号> --ios` 里，4.15）：手机的实时画面。`label` 是哪台手机；带 `ws`（`ws://127.0.0.1:<端口>/ws/<一次性凭证>`，`swipt-remote.1`）和 `web`（同一个画面的本机网页）是开着了，
   另带 `hands`（true）是轮到人操作（停在 `ios.verify` 那一问上），没有它只能看；带 `why`（一句话）是这次看不了（登录照样进行）；都没有是现在没有画面：结束了（cca 接着就给手机锁屏），或者前面没看成、到 `ios.verify` 又去看一次（开没开好接着再发一条）。开始找手机时就可能发，什么时候开好什么时候发（可能在 `ios.verify` 问出来以后），轮到谁变了再发一次（地址不变）：
   App 只照最后一条，不从别处推断。画面自己断了 App 重新连（控机换了、手机换网络），连到 cca 说结束为止。
-- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接；3.8.1 起 ChatGPT、Gemini 的 `mail open` 也是它：验证码复制到了剪贴板）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）| `ios_ready` / `ios_forgotten` / `ios_tested` / `ios_logged_in`（4.15：iOS 远程设备登录配置好（4.1.13 起 `ios import` 也是它）、移除、连通测试通过、在 iOS 设备上完成登录，单账号操作带 `tool`、`key`）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`；`remote join` 打开了共享链接也是它，9.7）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4；4.1.6 起评审的意见定了交不交（`remote review`，9.2）也是它；会话共享好了、停止了，9.7，也是它），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；多账号协作（9.6）是 `swarm_updated`（`swarm stop`、`swarm clean`、`swarm route --set|--reset` 做完了），`message` 是给人看的那句话，App 原样显示、再查一次 `swarm list --json` 和 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail）/ `team_password`（3.8.9 起，`cca team password`：给 ChatGPT、Gemini 账号设好 / 不再给登录密码）/ `team_ios`（4.1.11 起，`cca team ios`：指定、不再指定登录用的 iPhone，改怎么连它们）/ `team_entry_added` / `team_entry_removed` / `team_entry_used`（新加的，`cca team entry add` 和 `attach` / `rm` / `use`：加好了、去掉了入口，这台设备手动加上了入口的地址），`message` 是给人看的那句话；`alias_reset`（3.8.6 起，恢复默认别名：`rename KEY --team` 带着 `tool`、`key`（新的键），`team reset-aliases` 的 `key` 是 null，4.4、4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`team_dropped`（3.9.6 起，`team dropped delete|keep|park`：Team 不再给的账号删除了、保留了、移出账号列表了，4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5）、`exit_tz`（3.9.3 起，`tz 账号 on|off` 改好了，带 `tool`、`key`，4.4a）、`cost_line`（`cost line on|off` 改好了，3.5）、`cost_review`（`cost review` 改好了，3.5）、`fp_threshold`（3.9.20 起，`[codex|agy] fingerprint threshold` 改好了，带 `tool`，3.6）、`session_limits`（4.0.22 起，`session-limits` 改好了，本来就是这样也是它，2.2）、`risk_settings` / `risk_unmute` / `risk_banned` / `risk_unban` / `risk_mark`（新加的，`[codex|agy] risk set|unmute|banned|unban`、`risk mark` 做完了，App 原样显示 `message`、再读一次 `state`）、`reviewer`（新加的，`[codex|agy] reviewer 工具:账号|off`、`[codex|agy] reviewer --model|--effort|--fast …` 改好了，本来就是这样也是它，2.2）、`relay`（新加的，`relay use|ip|speedtest` 做好了，2.5），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`browser_backup` / `browser_restore` / `browser_export` / `browser_import`（4.0.27 起，`[codex|agy] browser backup|restore|export|import` 做完了，带 `tool`、`key`，4.4b）/ `browser_push` / `browser_pull`（`[codex|agy] browser push|pull` 云端零知识同步/恢复做完了，带 `tool`、`key`）/ `browser_kernel`（`[codex|agy] browser kernel install|update|rollback` 做完了；`browser kernel auto on|off` 改好了的另带 `tool`、`key`）/ `browser_setup`（新加的，`[codex|agy] browser setup` 走完了：专属的浏览器打得开了，带 `tool`、`key`）/ `browser_config`（新加的，`[codex|agy] browser config team|own|set` 换好了，本来就是这样也是它，带 `tool`、`key`）/ `browser_sync`（4.1.1 起，`[codex|agy] browser sync on|off` 改好了，带 `tool`、`key`；`--all` 的不带）/ `browser_backup_all`（4.1.1 起，`browser backup --all` 都做完了）/ `browser_sync_now`（4.1.2 起，`browser sync now` 都做完了）/ `team_activated` / `team_browser_profile` / `team_browser_config`（`cca team activate` / `cca team browser-profile` / `cca team browser-config`（新加的）做好了，4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`edition`（3.8.13 起，`update private|public`：换成私有版、
+- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接；3.8.1 起 ChatGPT、Gemini 的 `mail open` 也是它：验证码复制到了剪贴板）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）| `ios_ready` / `ios_forgotten` / `ios_tested` / `ios_logged_in`（4.15：iOS 远程设备登录配置好（4.1.13 起 `ios import` 也是它）、移除、连通测试通过、在 iOS 设备上完成登录，单账号操作带 `tool`、`key`）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`；`remote join` 打开了共享链接也是它，9.7）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4；4.1.6 起评审的意见定了交不交（`remote review`，9.2）也是它；会话共享好了、停止了，9.7，也是它），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；多账号协作（9.6）是 `swarm_updated`（`swarm stop`、`swarm clean`、`swarm route --set|--reset` 做完了），`message` 是给人看的那句话，App 原样显示、再查一次 `swarm list --json` 和 `remote list --json`；定时任务（9.8）是 `schedule_updated`（`schedule add|edit|on|off|rm|run|merge|drop` 做完了），`message` 是给人看的那句话（带 `--json` 加、改的是空的），App 原样显示、再要一次 `schedule list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail）/ `team_password`（3.8.9 起，`cca team password`：给 ChatGPT、Gemini 账号设好 / 不再给登录密码）/ `team_ios`（4.1.11 起，`cca team ios`：指定、不再指定登录用的 iPhone，改怎么连它们）/ `team_entry_added` / `team_entry_removed` / `team_entry_used`（新加的，`cca team entry add` 和 `attach` / `rm` / `use`：加好了、去掉了入口，这台设备手动加上了入口的地址），`message` 是给人看的那句话；`alias_reset`（3.8.6 起，恢复默认别名：`rename KEY --team` 带着 `tool`、`key`（新的键），`team reset-aliases` 的 `key` 是 null，4.4、4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`team_dropped`（3.9.6 起，`team dropped delete|keep|park`：Team 不再给的账号删除了、保留了、移出账号列表了，4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5）、`exit_tz`（3.9.3 起，`tz 账号 on|off` 改好了，带 `tool`、`key`，4.4a）、`cost_line`（`cost line on|off` 改好了，3.5）、`cost_review`（`cost review` 改好了，3.5）、`fp_threshold`（3.9.20 起，`[codex|agy] fingerprint threshold` 改好了，带 `tool`，3.6）、`session_limits`（4.0.22 起，`session-limits` 改好了，本来就是这样也是它，2.2）、`risk_settings` / `risk_unmute` / `risk_banned` / `risk_unban` / `risk_mark`（新加的，`[codex|agy] risk set|unmute|banned|unban`、`risk mark` 做完了，App 原样显示 `message`、再读一次 `state`）、`reviewer`（新加的，`[codex|agy] reviewer 工具:账号|off`、`[codex|agy] reviewer --model|--effort|--fast …` 改好了，本来就是这样也是它，2.2）、`relay`（新加的，`relay use|ip|speedtest` 做好了，2.5），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`browser_backup` / `browser_restore` / `browser_export` / `browser_import`（4.0.27 起，`[codex|agy] browser backup|restore|export|import` 做完了，带 `tool`、`key`，4.4b）/ `browser_push` / `browser_pull`（`[codex|agy] browser push|pull` 云端零知识同步/恢复做完了，带 `tool`、`key`）/ `browser_kernel`（`[codex|agy] browser kernel install|update|rollback` 做完了；`browser kernel auto on|off` 改好了的另带 `tool`、`key`）/ `browser_setup`（新加的，`[codex|agy] browser setup` 走完了：专属的浏览器打得开了，带 `tool`、`key`）/ `browser_config`（新加的，`[codex|agy] browser config team|own|set` 换好了，本来就是这样也是它，带 `tool`、`key`）/ `browser_sync`（4.1.1 起，`[codex|agy] browser sync on|off` 改好了，带 `tool`、`key`；`--all` 的不带）/ `browser_backup_all`（4.1.1 起，`browser backup --all` 都做完了）/ `browser_sync_now`（4.1.2 起，`browser sync now` 都做完了）/ `team_activated` / `team_browser_profile` / `team_browser_config`（`cca team activate` / `cca team browser-profile` / `cca team browser-config`（新加的）做好了，4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`edition`（3.8.13 起，`update private|public`：换成私有版、
   换回公开版、更新到最新的私有版、换好了令牌、删掉了令牌，`message` 是给人看的那句话：App 原样显示，重新 `hello`，`cca_version` 变了就照 5 换上同版本的 App）（3.5.2 的 cca 还有自己的同步服务器的 `hub_joined`、`hub_removed`、`hub_left`、`hub_deployed`、`hub_hosted`，3.5.3 去掉了；3.6.0 以前还有
   维护者的共享的 `policy_on`、`policy_off`，3.6.0 去掉了，4.12）。`result.route`：`router` | `local` | `direct` | null。
 - `fail.code`：`error`（其它）| `app_missing` | `api_account` | `tool_missing` | `table_invalid` | `sync_failed` | `no_router` | `port_closed` |
@@ -1600,7 +1605,9 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
 | `settings_fix` | 这次要改的摘要（16 位十六进制：文件、原文的摘要和要去掉的几项，文件变了就对不上） | `cca settings fix`：先把共享的 `~/.claude/settings.json`（`settings.local.json`）整份备份在旁边，再只去掉会盖掉各账号设置的几项（第三方 API、代理、云厂商开关、账号目录这类，连同官方账号用不了的模型名）；`cca agy settings fix`：同样先备份共享的 `~/.gemini/antigravity-cli/settings.json`，再只去掉 Google Cloud 项目那几项（`gcp`）。App 不运行这条命令，在终端里问 | yes |
 | `swarm` | 圈定的账号和上限的摘要（16 个十六进制字符：上限和排好的「工具 TAB 账号的编号」一行行，SHA-256 的前 16 位；圈的先后不同也是同一个） | `cca [codex] swarm @领队 --allow 工具:账号,… [--max N]`（9.6）：开一次多账号协作——这个会话当领队，cca 给它一组工具（MCP），它用圈定的账号开队员：每个队员是那个账号完整的会话（它自己的登录、出口、额度），在仓库的 `.cca-swarm/` 下自己的 git worktree 和分支里改文件，跑命令等用户接进它的会话里确认；领队退出时队员一起结束。`detail` 说队员在哪改（不在 git 仓库里时说队员和领队在同一个文件夹里改）、最多同时开几个、能用哪几个账号。同意只对这一次（这些账号、这个上限）有效。App 把开协作交给终端（9.6），在终端里问 | yes |
 | `swarm_stop` | 协作的编号（16 个十六进制字符）；只结束一个队员时是 `<编号>:<队员的名字>` | `cca swarm stop <协作> [队员]`（9.6）：结束整个协作（全部队员；领队在远程会话里时也结束它）或者一个队员，等于关掉它们的终端：正在做的那一步会中断；worktree、分支和对话都留着。`detail` 开头是这次协作的那一句（编号、进行中还是已结束、领队、文件夹、还算数的队员）。同意只对这一次协作（这一个队员）有效 | no |
-| `swarm_clean` | 协作的编号 | `cca swarm clean <协作>`（9.6）：清掉结束了的协作留下的：没有没提交的改动的 worktree 删掉（被 .gitignore 忽略的文件一起删），分支上没有新提交的删掉，有提交的分支、有没提交的改动的 worktree 留着；都清干净了记录也删掉。还在进行的不清（cca 直接 `fail`） | yes |
+| `swarm_clean` | 协作的编号 | `cca swarm clean <协作>`（9.6）：清掉结束了的协作留下的：没有没提交的改动的 worktree 删掉（被 .gitignore 忽略的文件一起删），分支上的提交别的分支都有了的（没有新提交的、已经合进去的）删掉；还有没合进去的分支留着，会丢东西的 worktree（没提交的改动、子模块里没推送的提交、里面还开着程序）整个留着；都清干净了记录也删掉。还在进行的不清（cca 直接 `fail`） | yes |
+
+| `schedule_drop` | 运行的编号（16 个十六进制字符） | `cca schedule drop <运行>`（9.8）：不要定时任务这一次的改动：它的分支（和还在的 worktree）删掉，找不回来。`detail` 开头是哪个任务的哪一次、改了几个文件、在哪个分支。你正在用的分支和工作区不动。同意只对这一次运行有效 | no |
 
 - `grant` 是 `item:scope`（scope 为空时就是 `item`），App 原样回传，不要自己拼。范围对不上的授权不算（同意了重载 OpenClash，不等于同意重载 ShellCrash；
   同意了用某个 IP 启动，换了 IP 要重新问）。
@@ -1849,6 +1856,9 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
 | `router.nodes` | `router setup` | `multi`（至少一个） | 账号可用的出口节点（现在的预先选好；还有账号在用的不能去掉） |
 | `edit.form` | `[codex] edit` | `choice`（`menu`）、`text` | 账号表的常用项，一页：每个官方账号的节点（Team 的配置锁定了的只有一个选项，答案不算数）；第三方 API 账号的接口地址、模型、出口、环境变量（只有 Claude 的有）。不显示 key。见下 |
 | `install.node` | `[codex\|agy] install-cli`、用到没装的命令时 | `choice` | Team 的配置没指定安装用的节点（或者这台机器没有它的定义）时：经内置代理的哪个节点装（只用这一次，选了就算同意）。App 平时把 `install-cli` 交给终端 |
+| `schedule.preset` | `schedule add`（终端，什么选项都没写时） | `choice` | 定时任务做什么：现成的任务（9.8 的 `presets`，会改文件的注明），最后一项是自己写一句。只在终端里问（App 的弹层里填好、参数都给全） |
+| `schedule.tool` | `schedule add`（终端，还没有做得了它的会话模板时） | `choice` | 用哪个工具做：`claude` / `codex` / `agy`（照它自己的设置启动，加的时候顺手建一个这样的会话模板）。只在终端里问 |
+| `schedule.template` | `schedule add`（终端，做得了它的会话模板不止一个时） | `choice` | 照哪个会话模板启动。只有一个时不问（说一句是哪个）。只在终端里问 |
 | `mail.setup` | `[codex\|agy] mail setup [--account]` | `text`、`secret` | 邮箱助手（App 里一页问完，4.11）：收登录邮件的 Gmail 地址（校验 gmail，预填上次的）、应用专用密码（校验 `any`，Gmail 的密码带空格）。cca 登录一次核对过才存进钥匙串；地址 / 密码不对、连不上时带着原因重问 |
 | `mail.address` | `mail setup`（终端） | `text` | 邮箱助手的终端流程：收登录邮件的 Gmail 地址（预填上次的；地址不对、要换地址时重问）。App 里用 `mail.setup` 一页问完 |
 | `mail.password` | `mail setup`（终端） | `secret` | 邮箱助手的终端流程：这个 Gmail 的应用专用密码（cca 登录一次核对过才存进钥匙串；不对时重问）。只经答案管道 |
@@ -1949,6 +1959,13 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `remote dirs add\|rm <文件夹>` | 「远程启动」一节「授权目录」的「添加…」「移除」，新建模板弹层里的「添加授权目录…」（要 `hello.remote_dirs`） | 无交互命令（9.4） |
 | `remote projects <配对的 id> --json` | 「新建会话…」的弹层里选了 `pick` 的模板、点「刷新」（要 `hello.remote_dirs`，9.5） | 无交互命令，只读 |
 | `remote template add … [--replace <编号>] [--model …] [--effort …] [--fast on\|off] --args-line …`、`remote template rm <编号>` | 「远程启动」一节的「新建模板…」、每个模板的「修改…」「删除…」（要 `hello.remote_launch`；模型这几项要 `choices`） | 无交互命令（参数都给全，cca 不问；9.4） |
+| `schedule list --json` | 「远程会话」页的「定时任务」（打开时、「刷新」、改过东西以后、`remote/schedule/` 里的文件变了时；要 `hello.schedule`，9.8） | 无交互命令，只读 |
+| `schedule pick <模板>\|--tool <工具> [--account <账号>] --json` | 加、改定时任务的弹层里「看看现在用哪个」 | 无交互命令（太旧的额度重新查一次，9.8） |
+| `schedule log <运行> --json` | 一次运行的「详情」：它最后说的全文 | 无交互命令，只读 |
+| `schedule add …`、`schedule edit <任务> …`、`schedule on\|off\|rm\|run <任务>` | 「定时任务」的「添加任务…」、现成任务的「添加…」、每个任务的开关、「现在运行」「修改…」「删除…」 | 无交互命令（参数都给全，cca 不问；删除 App 自己先问一句，9.8）；`result` 的 `schedule_updated` |
+| `schedule merge <运行>`、`schedule drop <运行>` | 改了文件、还没定要不要的运行的「合并」「不要了…」 | 无交互命令，`drop` 先 `consent.schedule_drop`（4.2、9.8）；`result` 的 `schedule_updated` |
+| `schedule open <运行>` | 结束了的运行的「续接」 | 终端（6）；会话还开着的 App 照 `sid` 在界面里的终端接入（9.3） |
+| `schedule`（`add` 什么都不写，`list`、`log`、`presets`、`pick` 不带 `--json`） | 没有入口 | 终端里自己运行 |
 | `remote allow <配对的 id> launch on\|off` | 「已配对的机器」里手机那一行的「允许远程启动」（要 `hello.remote_launch`；有 `hello.remote_launch_machines` 时电脑那一行也有） | 无交互命令，打开时先 `consent.remote_launch`（4.2、9.4） |
 | `remote allow <配对的 id> manage on\|off` | 「已配对的机器」里手机那一行的「允许远程管理」（要 `hello.remote_manage`；电脑那一行没有） | 无交互命令，打开时先 `consent.remote_manage`（4.2、9.2） |
 | `remote launch <配对的 id> <模板的编号> --digest <摘要> --size <列>x<行> [--dir <项目>] [--account <账号的编号>] [--review] [--line <开场白>] --json` | 「可以接入的会话」里允许这台 Mac 远程启动的那台机器那一组的「新建会话…」（要 `hello.remote_launch_machines`，9.5） | 无交互命令；起好了 App 接着 `remote attach`（9.3） |
@@ -2917,7 +2934,7 @@ worktree、分支和对话都留着。一个账号同时只当一个队员，领
   领队用的工具选好了由谁评审时才有，默认关着、不记。
 - `cca swarm stop <协作> [<队员的名字>]`：结束整个协作（全部队员，领队在远程会话里时也结束它）或者一个队员。无交互命令，先 `consent.swarm_stop`（4.2，默认 no）；
   做完是 `result` 的 `swarm_updated`。只结束一个队员时，领队之后还能再开一个（名额空出来了）。
-- `cca swarm clean <协作>`：清掉结束了的协作留下的 worktree 和分支（有没提交的改动的 worktree、有新提交的分支留着，`result` 的 `message` 说清了什么、留着什么）。
+- `cca swarm clean <协作>`：清掉结束了的协作留下的 worktree 和分支（会丢东西的 worktree、还有没合进去的分支留着，`result` 的 `message` 说清了什么、留着什么、为什么；仓库已经不在了的只删记录，也说一句）。
   无交互命令，先 `consent.swarm_clean`（4.2）；还在进行的协作 cca 直接 `fail`。App 在结束了的协作上给「清理…」。
 
 **看板**（docs/dev/swarm.md「共享看板和判别器」）：一次协作里所有会话共用的一份记录——领队派的活、每个队员每一轮的结果（cca 自动贴）、
@@ -3013,3 +3030,68 @@ worktree、分支和对话都留着。一个账号同时只当一个队员，领
 - App 里：这台 Mac 上的会话那一行、接着它的终端上面有「共享…」，点开一个弹层：上面选「Team 里的设备」还是「Team 外面的人」——前一种列出 `members`（能挑几台）、能做什么、多久，后一种只有多久；下面是「正在共享」，一行一个，各有「停止共享」。
   做成了什么、没做成的原因都写在弹层里，弹层不关；会话结束了就不能再共享。弹层开着时 `shares` 跟着最近一次查到的列表换。
 - 终端里：`cca remote share`（不带会话：现在共享出去的都列出来；`--json` 是 `{"version": 1, "kind": "remote_shares", "shares": […]}`，一项多一个 `session`）、`cca remote share <会话>`（给人看的那一份）；不带 `--json` 时末尾都写着这台设备自己的核对码。App 不用。
+
+### 9.8 定时任务：`cca schedule`（要 `hello.schedule`）
+
+一个定时任务是：定好的一句话、照哪个会话模板启动（9.4）、在哪个文件夹里做、什么时候、用哪个账号。到点了后台的启动器（9.4 的 `launcher`，同一个后台进程）自己开一个会话去做，没有人看着：
+不问信不信任这个文件夹，要人确认的操作停下来等，并通知。做完了记下它最后说的话，没人接着用就自己结束会话。电脑那时在睡，醒来以后补最近的那一次。怎么挑账号、怎么算做完、改动放在哪见 docs/dev/schedule.md。
+
+`cca schedule list --json`（只读：不联网、不查额度、不打开项目里的东西）：
+
+```json
+{"version": 1, "kind": "schedule", "running": true,
+ "tasks": [
+  {"id": "1a2b3c4d", "name": "简化新代码", "preset": "simplify", "prompt": "/simplify {新提交} 这些提交改到的代码。…", "template": "0a1b2c3d", "template_name": "改代码",
+   "tool": "claude", "dir": "/Users/me/projects/site", "days": [1, 2, 3, 4, 5], "times": ["03:10"], "weeks": 1, "when": "工作日 03:10",
+   "account": null, "account_name": null, "pick": {"account": "工作", "plan": "Max 20x", "why": "本周的额度 10 小时后重置，还剩 45%", "none": null},
+   "branch": true, "on": true, "by": null, "next_epoch": 1794078600.0, "retry": null, "problem": null, "problem_text": null}
+ ],
+ "runs": [
+  {"id": "0a1b2c3d4e5f6a7b", "task": "1a2b3c4d", "name": "简化新代码", "state": "done", "live": false, "manual": false,
+   "due_epoch": 1793992200.0, "at_epoch": 1793992201.0, "began_epoch": 1793992210.0, "over_epoch": 1793993100.0, "code": null, "text": null,
+   "result": "做完了，改了 3 个文件（还没合并）", "prompt": "/simplify 1a2b3c4..5d6e7f8 这些提交改到的代码。…", "tool": "claude",
+   "account_key": "工作(alice@example.com)", "account": "工作", "plan": "Max 20x", "why": "本周还剩 90%", "sid": "3a3a…（32 个十六进制字符）", "session": "…",
+   "dir": "/Users/me/projects/site/.cca-schedule/…", "repo": "/Users/me/projects/site", "branch": "cca-schedule/…", "onto": "main", "base": "…", "commit": "…",
+   "files": 3, "fate": null, "decide": true, "said": "整理了 3 处：…", "more": false, "open": "resume"}
+ ],
+ "presets": [
+  {"id": "simplify", "name": "简化新代码", "about": "把新提交里重复、绕弯的代码理顺，不改行为", "edits": true, "days": [1, 2, 3, 4, 5], "times": ["03:10"], "weeks": 1,
+   "when": "工作日 03:10", "prompts": {"claude": "/simplify {新提交} …", "codex": "把 {新提交} …", "agy": "把 {新提交} …"}, "needs": null}
+ ]}
+```
+
+- `running`：后台的启动器在运行（有开着的任务它却没在运行，到点不会开始：App 说一句，补救是 `cca remote launcher`）。
+- `tasks[]`，照加的先后。`id`：任务的编号（8 个十六进制字符，下面的命令都用它）；`preset`：从哪个现成的任务来的（自己写的是 null）；`prompt`：交给会话的话，原样（`{新提交}`、`{上次}` 到时候才换）；
+  `template`、`template_name`、`tool`：会话模板和它的工具（模板没有了后两个是 null）；`dir`：在哪个文件夹里做；`days`：星期几（星期一是 1、星期日是 7）、`times`：几点（`HH:MM`，最多 6 个）、`weeks`：几周一轮（1～4），
+  `when` 是它们给人看的样子，App 原样显示；`account`、`account_name`：指定的账号的编号和现在的名字，自动挑的都是 null；
+  `pick`：自动挑的现在会用哪个（只看记着的额度，到点时旧的会重新查）：`account`、`plan`、`why`，一个能用的都没有时它们是 null、`none` 说为什么；指定了账号的是 null；
+  `branch`：在单独的 git 分支里做；`on`：开着；`by`：在哪台手机上建的（这台 Mac 上建的是 null）；`next_epoch`：下一次（关着的是 null）；
+  `retry`：到点了没起成、过一会儿再试（`due_epoch` 是哪一次、`at_epoch` 什么时候再试、`code`、`text` 为什么），没有是 null；
+  `problem`、`problem_text`：现在跑不了的原因码和说法（`no_template` | `no_line` 模板的参数里已经有一句话了 | `need_dir` | `no_dir` | `bad_dir` 手机上建的、文件夹不在授权目录里了 | `no_swarm` | `no_account`），跑得了是 null。App 原样显示 `problem_text`，不认识的原因码照样。
+- `runs[]`，最近的在前，一个任务留最近的几次（改动还没定要不要的一直留着）。`id`：运行的编号（16 个十六进制字符）；`task`、`name`：哪个任务和它那时的名字；`state`：`starting`（在启动）| `working` | `ask`（在等你）|
+  `done` | `failed`（没做成）| `skipped`（没开始），认不出的当 `working`；`live`：会话还开着；`manual`：手动跑的；`due_epoch`、`at_epoch`、`began_epoch`、`over_epoch`：该什么时候跑、实际什么时候开始、会话开始做了、结束了（没有的是 null）；
+  `result`：做得怎么样，给人看的几个字，App 原样显示；`code`、`text`：没做成、没开始的原因码和说法，在等你的那一句，改动没收好的（没提交成、停在别的分支上，合并以前要先处理好）为什么、还在哪里（都没有是 null）；`prompt`：这一次实际交给它的话；
+  `tool`、`account_key`、`account`、`plan`、`why`：用了哪个账号、为什么是它；`sid`：会话的编号（9.1 的 `sessions[].id`）；`session`：会话记录里的编号；
+  `dir`、`repo`、`branch`、`onto`、`base`、`commit`：在哪个文件夹里做的，单独的分支里做的另有仓库、分支、开始时仓库在哪个分支上、从哪个提交开始、最后一个提交；`files`：改了几个文件；
+  `fate`：改动怎么处理的（`merged` | `dropped` | `gone` 分支没有了，还没处理是 null）；`decide`：改动等你定要不要（这一轮停下了就能定，会话还开着的先结束它；true 时 App 给「合并」「不要了…」）；
+  `said`：它最后说的话（最多 400 个字，`more` 是还有没给的，全文在 `schedule log <运行> --json`）；`open`：`attach`（会话还开着：App 照 `sid` 接入）| `resume`（结束了，能续接：`cca schedule open <运行>`）| null。
+- `presets[]`：现成的任务，照值不值得排的。`edits`：会改文件（不改的只报告）；`days`、`times`、`weeks`、`when`：什么时候跑合适；`prompts`：交给各种工具的话（没有的那种工具做不了）；`needs`：还要先做什么才用得了（没有是 null）。
+- `cca schedule log <运行> --json`：上面 `runs[]` 那样的一个对象（另有 `version`、`kind` 是 `schedule_log`），`said` 是全文。没有这一次了是 `fail`。
+- `cca schedule pick <模板>|--tool <工具> [--account <账号>] --json`：现在会用哪个账号（太旧的额度先重新查）：
+  `{"version": 1, "kind": "schedule_pick", "tool": "claude", "accounts": [{"account", "key", "id", "plan", "usable", "code", "why", "five_hour_left", "weekly_left", "weekly_resets_epoch", "subscription_ends_epoch", "age_seconds", "sessions"}], "none": null}`。
+  `accounts` 照会用的先后（用不了的在后面）；`usable` 是 false 时 `code`（`basic` 基础套餐 | `plan` 认不出套餐 | `api` | `login` 没登录、登录失效了 | `no_usage` | `quota` | `limit` | `exit` 出口现在用不了 | `dropped`）和 `why` 说为什么不用；
+  `none`：一个能用的都没有时说为什么，有是 null。带 `--account` 的只有那一个（不看套餐）。
+
+| 命令 | 做什么 | 方式 |
+|---|---|---|
+| `cca schedule add [--preset <现成的>] [--name <名字>] [--prompt <话>] (--template <模板的编号> \| --tool <工具>) [--dir <文件夹>] [--days <1,3,5>] [--weeks <1～4>] [--at <03:10,12:00>] [--account <账号>\|auto] [--branch on\|off]` | 加一个。`--preset`：没写的名字、话、时间照现成的；没有它时要写 `--name`、`--prompt`、`--at`。`--tool`：照这个工具自己的设置启动（没有这样的会话模板时顺手建一个）。`--dir`：模板没写文件夹的要给，写了的不能给。`--account`：账号的键、别名、邮箱，不给是自动挑。`--branch`：不给时文件夹在 git 仓库里就在单独的分支里做；写 `on` 而不在 git 仓库里、这件现成的任务要改的文件被 git 忽略了（改了带不回来）是 `fail` | 无交互命令；`result` 的 `schedule_updated`。没加成是 `fail`（`error`，`message` 说清楚），App 留着弹层 |
+| `cca schedule edit <任务> …` | 改一个：同样的选项，只写要改的（没有 `--preset`、`--tool`）。换了工具的模板时原来指定的账号改成自动挑 | 同上 |
+| `cca schedule on\|off <任务>` | 打开、关掉。打开的从现在算起，关着时该跑的不补 | 无交互命令；`result` 的 `schedule_updated` |
+| `cca schedule run <任务>` | 现在就跑一次（关着的也行）。起了就回来（这一次已经记在 `runs[]` 里），做到哪看它 | 同上；跑不了的（模板、文件夹、账号没有了：任务的 `problem`）是 `fail`。上一次还在做的照样是 `result`：这一次记成没开始（`runs[]` 里 `skipped`、`busy`）。还有几次改动没定也照跑 |
+| `cca schedule rm <任务>` | 删掉任务和它的记录；还没合并的分支留在仓库里（`message` 接着说在哪，还有没删掉的文件夹）。这一轮停下了、没人开着的会话先结束；正在跑的、有人开着它的会话的不能删（`fail`） | 无交互命令，App 先自己问一句；`result` 的 `schedule_updated` |
+| `cca schedule merge <运行>` | 把它的改动合进仓库现在的分支（只在这台 Mac 上，不推送）。仓库换到了别的分支、你没提交的改动里有它也改了的文件、有冲突、它的改动还没收好的是 `fail`（`message` 说清楚），什么都没动 | 无交互命令；`result` 的 `schedule_updated` |
+| `cca schedule drop <运行>` | 不要它的改动：分支删掉 | 无交互命令，先 `consent.schedule_drop`（4.2，默认 no）；`result` 的 `schedule_updated` |
+
+- 会话结束以后又续接、改了文件的：续接的会话结束时收进同一个分支（`files`、`commit` 跟着变），已经合并过、不要过的也重新 `decide`。
+- 定时任务的会话在「远程会话」的列表里和别的会话一样（9.1）；在它里面不能加、改、开关、删、起定时任务，也不能合并、删改动，加、改、删会话模板（都是 `fail`）。
+- 手机上的「定时任务」经远程管理让这台 Mac 做同样的事（9.2 的 `remote_manage`）；文件夹只能选授权目录里的（9.4）。

@@ -17,6 +17,8 @@ final class DemoBackend: Backend {
     private var aliases: [String: String] = [:]
     /// 在终端里定过评审的意见交不交的会话：不再列它等着的意见
     private var reviewed: Set<String> = []
+    /// 工作室的 Mac mini 上的定时任务
+    private var schedule: DemoSchedule
     /// 别人只共享给这台手机看的会话（一个会话一项）；这台手机请电脑共享出去的（会话编号 → 现在给了谁）
     private var incoming: [Peer]
     private var given: [String: [SessionShare]]
@@ -25,6 +27,7 @@ final class DemoBackend: Backend {
         let server = ServerRef(url: "https://demo.example.com", pins: [])!
         let now = Date().timeIntervalSince1970
         incoming = [DemoShares.incoming(server, now: now)]
+        schedule = DemoSchedule(now)
         given = [DemoShares.sid: [DemoShares.first(now: now)]]
         all = [
             Peer(pid: String(repeating: "a1", count: 16), fp: "SHA256:demo-studio", name: "工作室的 Mac mini", at: now - 86400 * 9, server: server,
@@ -98,8 +101,9 @@ final class DemoBackend: Backend {
             default:
                 sessions = []
             }
-            let listed = sessions + launched.filter { $0.pid == p.pid }.map(\.session)
             let status = DemoAccounts.status(p.pid, machine: p.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
+            takeScheduled(p, status)
+            let listed = sessions + launched.filter { $0.pid == p.pid }.map(\.session)
             return PeerListing(peer: p, gone: false, sessions: listed.filter { !ended.contains($0.sid) }.map(dressed), failure: nil,
                                status: status, statusServed: true, launcher: DemoLaunch.launcher(p, reviews: status.flatMap(DemoLaunch.reviews)))
         } + shares().map { PeerListing(peer: $0, gone: false, sessions: DemoShares.sessions($0, started: t), failure: nil) }
@@ -137,8 +141,12 @@ final class DemoBackend: Backend {
         let now = Date().timeIntervalSince1970
         guard let host = DemoAccounts.status(peer.pid, machine: peer.name, now: now, tweaks: tweaks) else { return .refused(code: "no_record", text: "") }
         if session == DemoAccounts.past(9) { return .refused(code: "running", text: "这个会话还开着：先关掉那一边的，再续接") }
-        guard let old = host.cost?.sessions.first(where: { $0.resume?.id == session }) else { return .refused(code: "no_record", text: "") }
-        guard let id = account ?? old.resume?.account, let who = host.accounts.first(where: { $0.id == id }) else { return .refused(code: "need_account", text: "") }
+        // 「会话与评审」里列的，或者定时任务的一次运行
+        let listed = host.cost?.sessions.first { $0.resume?.id == session }
+        guard let old = listed.map({ (tool: $0.tool, account: $0.resume?.account, dir: $0.dir, topic: $0.topic) }) ?? schedule.past(session) else {
+            return .refused(code: "no_record", text: "")
+        }
+        guard let id = account ?? old.account, let who = host.accounts.first(where: { $0.id == id }) else { return .refused(code: "need_account", text: "") }
         guard who.dropped == nil else { return .refused(code: "dropped", text: "") }
         guard let dir = old.dir else {
             return .refused(code: "no_dir", text: "没有记下这个会话原来在哪个文件夹：只能在电脑的终端里续接（cca resume）")
@@ -166,8 +174,8 @@ final class DemoBackend: Backend {
         switch op {
         case .usage, .cost:
             break
-        case .swarmBoard, .swarmRoute, .shareList, .share, .shareLink, .unshare:
-            // 看板、偏好表、会话共享回的是数据，经 swarm(peer:launcher:op:)、sharing(peer:launcher:op:)
+        case .swarmBoard, .swarmRoute, .shareList, .share, .shareLink, .unshare, .schedule:
+            // 看板、偏好表、会话共享、定时任务回的是数据，经 swarm(peer:launcher:op:)、sharing(peer:launcher:op:)、schedule(peer:launcher:ask:)
             return .refused(code: "bad", text: "")
         case .remote(let on):
             tweaks.remote[peer.pid] = on
@@ -598,6 +606,23 @@ final class DemoBackend: Backend {
         }
     }
 
+    /// 定时任务（工作室的 Mac mini 让这台手机管理它）：DemoSchedule 照请求改、照真的 cca 说；刚点了「现在运行」的，它的会话过几秒也列在会话里
+    func schedule(peer: Peer, launcher: HostLauncher, ask: ScheduleAsk) async -> ScheduleReply {
+        try? await Task.sleep(for: .milliseconds(600))
+        guard launcher.usable else { return .failed(RemoteFailure("nohost")) }
+        guard launcher.info.canManage else { return .refused(code: "denied", text: "") }
+        guard ManageOp.schedule(ask).payload != nil else { return .failed(RemoteFailure("bad_ask")) }
+        let now = Date().timeIntervalSince1970
+        return schedule.answer(ask, host: DemoAccounts.status(peer.pid, machine: peer.name, now: now, tweaks: tweaks), launcher: launcher, now: now)
+    }
+
+    private func takeScheduled(_ p: Peer, _ host: HostStatus?) {
+        guard p.pid.hasPrefix("a1") else { return }
+        for x in schedule.sessions(p.name, host: host, now: Date().timeIntervalSince1970) where !launched.contains(where: { $0.session.sid == x.session.sid }) {
+            launched.append((p.pid, x.session, x.line))
+        }
+    }
+
     /// 一个会话现在共享给了谁：到点了的、没人打开的链接过了 10 分钟的不算
     private func current(_ sid: String, _ now: Double) -> [SessionShare] {
         (given[sid] ?? []).filter { ($0.until ?? .infinity) > now }
@@ -674,6 +699,7 @@ final class DemoBackend: Backend {
         let lead = session.info.swarm?.worker == false
         l.ended = { [weak self] in
             self?.ended.insert(sid)
+            self?.schedule.end(sid, now: Date().timeIntervalSince1970)
             // 结束领队就是结束整个协作：队员一起结束（和电脑上的 cca 一样）
             if lead { self?.ended.formUnion(DemoSwarm.workers) }
         }
@@ -951,6 +977,8 @@ enum DemoAccounts {
             doc["relay"] = tweaks.relayDoc(pid, now: now)
             // 能开多账号协作（「⋯」里有「判别器…」）
             doc["swarm"] = 1
+            // 有定时任务（「远程会话」页上多一个切换）：DemoSchedule
+            doc["schedule"] = 1
             doc["risk_settings"] = tweaks.riskSettingsDoc(pid)
             doc["risk"] = tweaks.hostRiskDoc(pid, accounts: listed, now: now)
             doc["cemetery"] = tweaks.hostCemeteryDoc(accounts: listed, now: now)

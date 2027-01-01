@@ -7,6 +7,7 @@ paths:
   - "cli/src/cmd/session.rs"
   - "cli/src/cmd/meter/live.rs"
   - "cli/src/cmd/remote/launch.rs"
+  - "cli/src/cmd/remote/schedule/again.rs"
   - "cli/src/cmd/remote/status.rs"
   - "cli/src/cmd/remote/peers.rs"
   - "cli/src/cmd/remote/template.rs"
@@ -36,6 +37,7 @@ docs/dev/ios.md「在手机上续接会话」；那一页别的在 `review-map.m
   夹具 `state.json`、`Generic.swift` 的 `resumeInvariants` ↔ 回归 10f2.resume（那时的 state 存成 `$GF/state_resume.json` 给契约测试）
 - 它看的几样：发布的 `session-usage.json` 的 `l`（最后用的身份）、`x`（记录没了；`sessions.rs` 的 `publish`、`record_of`）；评审记录的 `last`（`review/log.rs`）；现在开着哪个会话：三种工具写的 `live/cli-<进程号>.json` 的 `now`
   （`meter/{live,codex,agy}.rs`）↔ `session.rs` 的 `cli_open`
+- 定时任务跑过的会话：`schedule/again.rs` 的 `Ran`（谁在用、文件夹、那一次的记录）、`back`（收拾掉的 worktree 再开一次）↔ `past.rs` 的 `sessions`、`Desk`、查文件夹在不在的那几处 ↔ `cca schedule open` ↔ 手机上一次运行的 `resume`（`schedule/phone.rs`，编号和会话用量那一行的一样）↔ 回归 10f6
 - 命令：bash 的 `cmd_resume` ↔ `past-find`、`past-list`、`past-args` 的参数和给 `eval` 的 `PAST_…` ↔ `RESUME_USAGE`、`cca help` ↔ 两份 README ↔ PROTOCOL 的命令表、4.6 的 `resume.session`、6 ↔ Mac 的 `Handoff.resume`；
   `cca codex resume` 是 Codex 自己的（`dispatch` 的 `resume)`），两边共用 `codex_resume.rs` 的 `foreign`（要 `fork` 的）
 - 参数只由 `cca resume` 定：启动器起的也是它（`spawn.rs` 的 `Spec.past`；`spawn_headless` 的命令、环境 ↔ 回归 10f2.resume 的 `rs_far`），`past-args` 在 `run_account` 登录以后再定一遍（`PAST_RESUME`：Codex 是接着还是分叉）；启动器手里的 `Plan.args` 只给风控看

@@ -140,9 +140,9 @@ impl By {
 }
 
 /// 各工具账号表里的账号：(工具名, 账号目录名) → 账号表里的键
-type Keys = HashMap<(&'static str, String), String>;
+pub type Keys = HashMap<(&'static str, String), String>;
 
-fn account_keys() -> Keys {
+pub fn account_keys() -> Keys {
     let mut out = HashMap::new();
     for tool in tools() {
         let table = fs::load_quiet(&tool.table).and_then(|t| t.as_dict()).unwrap_or_default();

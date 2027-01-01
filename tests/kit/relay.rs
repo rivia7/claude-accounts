@@ -14,7 +14,7 @@
 //! - [`Entry`]：一个真的入口进程（Team 的服务器前面只转连接的那一个），登记在服务器上；[`Base::far_url`] 是一个连不上的
 //!   服务器地址（扮演连不上服务器、连得上入口的设备）
 //! - [`Popen`]：一个接着管道的子进程（等它的一行输出、之后收齐剩下的；原来的 subprocess.Popen）；[`pgrep`]
-//! - [`SpecPeer`]、[`Reader`]：照文档自己说话的另一头（原来的 PyPeer、Reader）
+//! - [`SpecPeer`]、[`Reader`]：照文档自己说话的另一头（原来的 PyPeer、Reader）；[`Near`]：这台机器上接着宿主的一处，等它推来的通知
 //! - 用例里写断言用的小东西：[`secs`]、[`names`]、[`only`]、[`has`]、[`matches`]、[`parsed`]、[`cols`] / [`rows_of`]、[`walk`]、[`named_like`]
 //!
 //! 和原来不一样的几处（都是 Rust 里本来的样子）：
@@ -48,6 +48,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -104,6 +105,47 @@ pub const REVIEW_SET: u8 = 0x10;
 pub const REVIEW: u8 = 0x22;
 /// 宿主 → 说 REVIEW_SET 的那一处：定下了没有（一个字节：0 定了、1 说的那几条已经不在等了、2 这个会话没开评审或者评审没有回应）
 pub const REVIEWED: u8 = 0x23;
+
+/// 接着宿主的一处（照 server/README.md「两头之间的通道」的帧另写的）：说过 HELLO，等它推来的通知
+pub struct Near {
+    sock: UnixStream,
+    got: Vec<u8>,
+}
+
+impl Near {
+    /// cca：那台设备的 ~/.cca
+    pub fn new(t: &mut Ctx, cca: &Path, sid: &str) -> Near {
+        // 临时目录的路径可能太长，socket 的地址放不下：经一个短的链接连
+        let link = PathBuf::from(format!("/tmp/cca-near-{}-{}", std::process::id(), &sid[..8]));
+        std::os::unix::fs::symlink(cca.join("remote"), &link).expect("建短的链接");
+        let gone = link.clone();
+        t.defer(move || {
+            let _ = std::fs::remove_file(gone);
+        });
+        let mut sock = UnixStream::connect(link.join(format!("{}.sock", &sid[..12]))).expect("连上宿主");
+        sock.set_read_timeout(Some(Duration::from_secs(20))).expect("设读的时限");
+        sock.write_all(&frame(HELLO, &[1, 0, 0, 80, 0, 24])).expect("说 HELLO");
+        Near { sock, got: Vec::new() }
+    }
+
+    /// 下一条通知；别的帧不要
+    pub fn note(&mut self) -> Value {
+        loop {
+            while let Some(len) = self.got.get(1..5).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize) {
+                if self.got.len() < 5 + len {
+                    break;
+                }
+                let f: Vec<u8> = self.got.drain(..5 + len).collect();
+                if f[0] == NOTIFY {
+                    return json::parse(&String::from_utf8_lossy(&f[5..])).expect("通知是 JSON");
+                }
+            }
+            let some = recv(&mut self.sock, 4096);
+            assert!(!some.is_empty(), "宿主关掉了连接");
+            self.got.extend(some);
+        }
+    }
+}
 
 /// 一张图片拆成的 IMAGE 帧（每帧最多 chunk 个字节的数据）：照 server/README.md 自己拼的
 pub fn image_frames(data: &[u8], chunk: usize) -> Vec<Vec<u8>> {

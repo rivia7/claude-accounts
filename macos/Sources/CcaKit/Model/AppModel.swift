@@ -31,6 +31,11 @@ enum SharingView: String, Sendable, CaseIterable {
     case team, browsers
 }
 
+/// 「远程会话」页看哪一样（AppModel.remoteView，记在 App 的设置里，默认会话）：可以接入的会话，还是定时任务
+enum RemoteView: String, Sendable, CaseIterable {
+    case sessions, schedule
+}
+
 /// 「账号风控」页看哪一样（AppModel.riskView，记在 App 的设置里，默认风险检测）：风险检测、触发 SafeGuard 的次数，还是 Claude 墓碑
 enum RiskView: String, Sendable, CaseIterable {
     case check, safeguard, cemetery
@@ -84,6 +89,10 @@ enum Sheet: Identifiable, Equatable {
     case swarmRoute(SwarmRouteDraft)
     /// 把一个会话共享给别人（PROTOCOL 9.7）。
     case remoteShare(RemoteShareDraft)
+    /// 加一个、改一个定时任务（PROTOCOL 9.8）。
+    case scheduleTask(ScheduleDraft)
+    /// 定时任务的一次运行：说了什么、用的哪个账号、改动怎么办（PROTOCOL 9.8）。
+    case scheduleRun(ScheduleRunModel)
 
     var id: String {
         switch self {
@@ -96,6 +105,8 @@ enum Sheet: Identifiable, Equatable {
         case .swarmBoard(let b): return "swarm-board:" + b.id.uuidString
         case .swarmRoute(let d): return "swarm-route:" + d.id.uuidString
         case .remoteShare(let d): return "remote-share:" + d.id.uuidString
+        case .scheduleTask(let d): return "schedule-task:" + d.id.uuidString
+        case .scheduleRun(let m): return "schedule-run:" + m.id.uuidString
         }
     }
 }
@@ -134,6 +145,8 @@ struct AppHooks {
     var chooseDirectory: @MainActor (String?) async -> String? = { _ in nil }
     /// 选远程启动的模板在哪个文件夹里起会话（从这里开始看）；取消时是 nil。
     var chooseTemplateDirectory: @MainActor (String?) async -> String? = { _ in nil }
+    /// 选定时任务在哪个文件夹里做（从这里开始看）；取消时是 nil。
+    var chooseScheduleDirectory: @MainActor (String?) async -> String? = { _ in nil }
     /// 选一个授权目录（从这里开始看）；取消时是 nil。
     var chooseRemoteDir: @MainActor (String?) async -> String? = { _ in nil }
     /// 选保存到哪个文件（先填着这个文件名）；取消时是 nil。已经有这个文件时面板自己问过要不要换掉
@@ -362,6 +375,15 @@ final class AppModel {
         selection = .sharing
     }
 
+    /// 「远程会话」页看会话还是定时任务（默认会话）。界面上用 remoteViewShown；换到定时任务时查一次
+    var remoteView: RemoteView = .sessions {
+        didSet {
+            guard remoteView != oldValue else { return }
+            defaults.set(remoteView.rawValue, forKey: Prefs.remoteView)
+            if scheduleVisible { refreshSchedule() }
+        }
+    }
+
     /// 「账号风控」页看哪一样（默认风险检测）。界面上用 riskViewShown
     var riskView: RiskView = .check {
         didSet {
@@ -537,6 +559,8 @@ final class AppModel {
         /// 「共享与同步」页看哪一样（SharingView：team、browsers）、「账号风控」页看哪一样（RiskView：check、safeguard、cemetery）
         static let sharingView = "sharing.view"
         static let riskView = "risk.view"
+        /// 「远程会话」页看哪一样（RemoteView：sessions、schedule）
+        static let remoteView = "remote.view"
         /// 评审导图顶上的「并行评审怎么用」点过没有：open、closed（没点过的没有这一项：照有没有评过的会话）
         static let reviewGuide = "review.guide"
         /// 按 Team 筛选账号（TeamFilter.stored）：侧栏、总览、菜单栏面板共用
@@ -589,6 +613,7 @@ final class AppModel {
         if let v = defaults.string(forKey: Prefs.sessionsView).flatMap(SessionsView.init(rawValue:)) { sessionsView = v }
         if let v = defaults.string(forKey: Prefs.sharingView).flatMap(SharingView.init(rawValue:)) { sharingView = v }
         if let v = defaults.string(forKey: Prefs.riskView).flatMap(RiskView.init(rawValue:)) { riskView = v }
+        if let v = defaults.string(forKey: Prefs.remoteView).flatMap(RemoteView.init(rawValue:)) { remoteView = v }
         switch defaults.string(forKey: Prefs.reviewGuide) {
         case "open": reviewGuideOpen = true
         case "closed": reviewGuideOpen = false
@@ -3481,13 +3506,17 @@ final class AppModel {
     /// 这一页看得见时才定时查（马上查一次）；看不见、cca 没有就停。刚看得见时模板也查一次（模板不定时查，见 refreshRemoteTemplates）
     private func reconcileRemotePolling() {
         let on = phase == .ready && remoteAvailable && remoteVisible
-        if on && !scheduler.remotePollingRunning { refreshRemoteTemplates() }
+        if on && !scheduler.remotePollingRunning {
+            refreshRemoteTemplates()
+            if scheduleVisible { refreshSchedule() }
+        }
         scheduler.updateRemotePolling(enabled: on)
     }
 
     private func pollRemote() {
         guard remoteVisible, hooks.systemConditions().idleSeconds < UsagePolling.awayAfter else { return }   // 走开了：没人看
         refreshRemote(manual: false)
+        if scheduleVisible { refreshSchedule() }
     }
 
     /// 查一次可以接入的会话和配对过的机器。查不成时上次查到的照样显示，旁边说原因。正在查时又要查：查完再查一次（刚改过东西）
@@ -3636,7 +3665,7 @@ final class AppModel {
     }
 
     /// 开关、对方能做什么、取消配对、结束会话（只有它 cca 要先问同意，走平时的重跑流程）：做完显示 cca 说的那句话，再查一次
-    private func runRemote(_ command: CcaCommand, failureTitle: String) {
+    private func runRemote(_ command: CcaCommand, failureTitle: String, then: (@MainActor (AppModel) -> Void)? = nil) {
         guard phase == .ready, remoteAvailable, let client, !remoteBusy else { return }
         remoteBusy = true
         let prompter = hooks.prompter
@@ -3646,6 +3675,7 @@ final class AppModel {
             self.remoteBusy = false
             self.finish(r, failureTitle: failureTitle, success: nonEmpty(r.resultEvent?.message) ?? "已修改")
             self.refreshRemote(manual: true)
+            then?(self)
         }
     }
 
@@ -4032,7 +4062,7 @@ final class AppModel {
 
     // MARK: 远程管理（PROTOCOL 9.2）
 
-    /// cca 有远程管理（`hello.remote_manage`）：手机能让这台 Mac 马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转。
+    /// cca 有远程管理（`hello.remote_manage`）：手机能让这台 Mac 马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转、看定时任务。
     /// 旧版 cca 没有：不给「允许远程管理」
     var remoteManageAvailable: Bool { remoteAvailable && hello?.remoteManage == 1 }
 
@@ -4172,6 +4202,225 @@ final class AppModel {
     func removeRemoteTemplate(_ t: RemoteTemplate) {
         guard remoteLaunchAvailable else { return }
         runRemote(.remoteTemplateRemove(id: t.id), failureTitle: "删除模板「\(t.name)」失败")
+    }
+
+    // MARK: 定时任务（PROTOCOL 9.8）
+
+    /// cca 有定时任务（`hello.schedule`）：「远程会话」页才能换到「定时任务」。旧版 cca 会把 `schedule` 当成启动账号的参数：不调
+    var scheduleAvailable: Bool { remoteLaunchAvailable && hello?.schedule == 1 }
+    /// 「远程会话」页实际显示的（旧版 cca 总是会话）；设置里的不改
+    var remoteViewShown: RemoteView { scheduleAvailable ? remoteView : .sessions }
+    /// 「定时任务」正看得见（没有在显示终端）
+    var scheduleVisible: Bool { remoteVisible && remoteViewShown == .schedule && remoteShown == nil }
+    /// 最近一次查到的任务、运行、现成的任务（只在内存里）
+    private(set) var schedule = ScheduleSnapshot()
+    private(set) var scheduleLoading = false
+    @ObservationIgnored private var scheduleAgain = false
+
+    /// 查一次定时任务（`cca schedule list --json`：只读、不联网、不查额度）：看得见时和会话列表一起定时查，任务、记录变了（watcherFired 的 schedule）、
+    /// 改过东西以后也查（changed）。正在查时又要查：有东西变了才查完再查一次，只是刚看得见的用正在查的这一次
+    func refreshSchedule(changed: Bool = false) {
+        guard phase == .ready, scheduleAvailable, let client else { return }
+        if scheduleLoading {
+            if changed { scheduleAgain = true }
+            return
+        }
+        scheduleLoading = true
+        track { [weak self] in
+            let (doc, r) = await client.document(.scheduleList, as: ScheduleDoc.self, prompter: nil)
+            guard let self else { return }
+            self.scheduleLoading = false
+            if let doc {
+                self.schedule = ScheduleSnapshot(doc: doc, error: nil)
+            } else if r.failure?.reason != .cancelled {
+                self.schedule.error = nonEmpty(r.failure?.message) ?? "无法获取定时任务"
+            }
+            if self.scheduleAgain {
+                self.scheduleAgain = false
+                self.refreshSchedule()
+            }
+        }
+    }
+
+    /// 打开「远程会话」页的「定时任务」（看得见了就查一次：showRemoteList）
+    func openSchedule() {
+        remoteView = .schedule
+        showRemoteList()
+    }
+
+    /// 任务能照着起的模板：现在用得了、能带一句话的；keep 是任务现在用的那个，用不了了也列着（换不换由人定）
+    /// preset 给了时只列做得了它的工具的
+    func scheduleTemplates(_ preset: SchedulePreset? = nil, keep: String? = nil) -> [RemoteTemplate] {
+        (remoteTemplates.doc?.templates ?? []).filter { t in
+            guard let tool = t.tool else { return false }
+            return t.id == keep || (t.problem == nil && t.line && preset.map { $0.prompt(tool) != nil } ?? true)
+        }
+    }
+
+    /// 不照模板、照工具自己的设置起的那几个选项：现成的任务只列做得了它的工具
+    func scheduleTools(_ preset: SchedulePreset?) -> [ToolID] {
+        remoteTemplateTools.filter { t in preset.map { $0.prompt(t) != nil } ?? true }
+    }
+
+    /// 「新建任务…」「添加…」：preset 是现成的那一个（自己写一句的不给）。会话先选第一个合适的模板，没有时照工具自己的设置
+    func newScheduleTask(_ preset: SchedulePreset? = nil) {
+        guard phase == .ready, scheduleAvailable else { return }
+        let d = ScheduleDraft(preset: preset, dir: sessionDirectories.first ?? "")
+        let tools = scheduleTools(preset)
+        if let t = scheduleTemplates(preset).first, let tool = t.tool {
+            d.choose(.template(t.id), tool: tool, dir: t.dir)
+        } else if let t = tools.contains(tool) ? tool : tools.first {
+            d.choose(.tool(t), tool: t)
+        }
+        present(.scheduleTask(d))
+    }
+
+    /// 「修改…」：模板已经没有了的先空着，等人另选
+    func editScheduleTask(_ t: ScheduleTask) {
+        guard phase == .ready, scheduleAvailable else { return }
+        let d = ScheduleDraft(original: t, preset: t.preset.flatMap { schedule.doc?.preset($0) }, dir: sessionDirectories.first ?? "")
+        if let tpl = scheduleTemplates(keep: t.template).first(where: { $0.id == t.template }), let tool = tpl.tool {
+            d.choose(.template(tpl.id), tool: tool, dir: tpl.dir)
+        }
+        present(.scheduleTask(d))
+    }
+
+    /// 弹层里选了会话怎么起
+    func chooseScheduleSession(_ d: ScheduleDraft, _ s: ScheduleSession) {
+        switch s {
+        case .template(let id):
+            guard let t = remoteTemplates.doc?.templates.first(where: { $0.id == id }), let tool = t.tool else { return }
+            d.choose(s, tool: tool, dir: t.dir)
+        case .tool(let t): d.choose(s, tool: t)
+        }
+        d.error = nil
+    }
+
+    /// 选任务在哪个文件夹里做（面板从现在填的、最近用的文件夹开始）
+    func chooseScheduleDirectory(_ d: ScheduleDraft) {
+        Task { [weak self] in
+            guard let self, let dir = await self.hooks.chooseScheduleDirectory(nonEmpty(d.dir) ?? self.sessionDirectories.first ?? self.homeDir) else { return }
+            d.dir = dir
+            d.error = nil
+        }
+    }
+
+    /// 「看看会用哪个」（`cca schedule pick`）：太旧的额度 cca 先重新查，可能要一会儿；查着的时候换了会话、账号的，查回来的不要
+    func loadSchedulePicks(_ d: ScheduleDraft) {
+        guard phase == .ready, scheduleAvailable, let client, let session = d.session, !d.picksLoading else { return }
+        let account = d.account
+        d.picksLoading = true
+        d.picksError = nil
+        Task {
+            let (doc, r) = await client.document(.schedulePick(session, account: account), as: SchedulePickDoc.self, prompter: nil)
+            d.picksLoading = false
+            guard d.session == session, d.account == account else { return }
+            if let doc {
+                d.take(doc)
+            } else if r.failure?.reason != .cancelled {
+                d.picksError = nonEmpty(r.failure?.message) ?? "无法查询会用哪个账号"
+            }
+        }
+    }
+
+    /// 存好弹层里的任务（`cca schedule add|edit`，选项见 `ScheduleDraft.options`）。cca 说不行时把原因写在弹层里，接着改；存好了关掉弹层、说一句、
+    /// 再查一次。改的时候什么都没动：关掉就行
+    func saveScheduleTask(_ d: ScheduleDraft) {
+        guard phase == .ready, scheduleAvailable, let client, d.canSave else { return }
+        let options = d.options
+        if d.original != nil, options.isEmpty {
+            dismissSheet()
+            return
+        }
+        d.error = nil
+        d.saving = true
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.scheduleSave(task: d.original?.id, options: options), prompter: prompter)
+            guard let self else { return }
+            d.saving = false
+            if case .failed(let f) = r.status, f.reason == .command {
+                d.error = nonEmpty(f.message) ?? "保存定时任务失败"
+                return
+            }
+            if self.sheet == .scheduleTask(d) { self.sheet = nil }
+            self.finish(r, failureTitle: "保存定时任务失败", success: nonEmpty(r.resultEvent?.message) ?? "定时任务已保存")
+            self.refreshRemote(manual: true)
+            self.refreshSchedule(changed: true)
+        }
+    }
+
+    func setScheduleTask(_ t: ScheduleTask, on: Bool) {
+        runSchedule(.scheduleSwitch(task: t.id, on: on), failureTitle: "\(on ? "打开" : "关闭")「\(t.name)」失败")
+    }
+
+    /// 「现在运行」：起了就回来，做完有通知
+    func runScheduleTask(_ t: ScheduleTask) {
+        runSchedule(.scheduleRun(task: t.id), failureTitle: "运行「\(t.name)」失败")
+    }
+
+    /// 删掉一个任务（界面先问过一句；cca 不发 consent）
+    func removeScheduleTask(_ t: ScheduleTask) {
+        runSchedule(.scheduleRemove(task: t.id), failureTitle: "删除「\(t.name)」失败")
+    }
+
+    /// 一次运行的改动：合进仓库现在的分支、不要了（cca 先要同意：`consent.schedule_drop`）。详情开着的跟着换（记录变了）
+    func mergeSchedule(_ r: ScheduleRun) {
+        runSchedule(.scheduleMerge(run: r.id), failureTitle: "合并「\(r.name)」的改动失败")
+    }
+
+    func dropSchedule(_ r: ScheduleRun) {
+        runSchedule(.scheduleDrop(run: r.id), failureTitle: "删除「\(r.name)」的改动失败")
+    }
+
+    private func runSchedule(_ command: CcaCommand, failureTitle: String) {
+        guard scheduleAvailable else { return }
+        runRemote(command, failureTitle: failureTitle) { m in
+            m.refreshSchedule(changed: true)
+            if case .scheduleRun(let d)? = m.sheet { m.loadScheduleRun(d) }
+        }
+    }
+
+    /// 「详情」：列表里的那一份先显示着，再要全文
+    func openScheduleRun(_ r: ScheduleRun) {
+        guard phase == .ready, scheduleAvailable else { return }
+        let m = ScheduleRunModel(r)
+        present(.scheduleRun(m))
+        loadScheduleRun(m)
+    }
+
+    /// 要一次全文：要着的时候又要的，这次要完再要一次
+    func loadScheduleRun(_ m: ScheduleRunModel) {
+        guard phase == .ready, scheduleAvailable, let client else { return }
+        if m.loading {
+            m.again = true
+            return
+        }
+        m.loading = true
+        Task { [weak self] in
+            let (doc, r) = await client.document(.scheduleLog(run: m.run.id), as: ScheduleLogDoc.self, prompter: nil)
+            m.loading = false
+            if let run = doc?.run {
+                m.take(run)
+            } else if r.failure?.reason != .cancelled {
+                m.error = nonEmpty(r.failure?.message) ?? "无法获取这次运行的详情"
+            }
+            if m.again {
+                m.again = false
+                self?.loadScheduleRun(m)
+            }
+        }
+    }
+
+    /// 接着看一次运行：会话还开着的在这一页里接上它，结束了的在终端里续接（`cca schedule open <运行>`）
+    func openScheduleSession(_ r: ScheduleRun) {
+        guard scheduleAvailable, let how = r.open else { return }
+        if how == .attach, let s = remote.doc?.sessions.first(where: { $0.isLocal && $0.id == r.sid }), s.attachable {
+            dismissSheet()
+            attachRemote(s, readOnly: false)
+            return
+        }
+        runInTerminal(.scheduleOpen(r.id, title: "「\(r.name)」的会话"))
     }
 
     // MARK: 用别的机器上的模板新建会话（PROTOCOL 9.5）
@@ -4379,6 +4628,7 @@ final class AppModel {
         remoteShown = nil
         remoteFullScreen = false
         selection = .remoteSessions
+        if scheduleVisible { refreshSchedule() }
     }
 
     /// 全屏显示正显示的这个终端，或者退出全屏（`remoteFullScreen`）。没在显示终端时不能全屏
@@ -5001,6 +5251,12 @@ final class AppModel {
             if remoteVisible { refreshRemote(manual: false) }
             return
         }
+        // 定时任务到点开始了、做完了、在终端里改了：看得见时再查一次，开着的「详情」再要一次全文（不读 state）
+        if t == .schedule {
+            if scheduleVisible { refreshSchedule(changed: true) }
+            if case .scheduleRun(let m)? = sheet { loadScheduleRun(m) }
+            return
+        }
         guard isVisible else {
             dirty = true
             if t == .hello { helloDirty = true }
@@ -5009,7 +5265,7 @@ final class AppModel {
         switch t {
         case .hello: Task { await connect() }
         case .state, .core, .live: refreshState()   // live：CcaWatcher 限过频率后交来的是 state，这里只为写全
-        case .swarm, .share: break   // 上面处理了
+        case .swarm, .share, .schedule: break   // 上面处理了
         }
     }
 

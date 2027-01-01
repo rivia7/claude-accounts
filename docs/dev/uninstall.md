@@ -11,7 +11,7 @@
 3. 每个账号：把会话里新产生的共享内容并回 `~/.claude`、`~/.codex`、`~/.gemini`（`py link`、`py sync`），退出登录、删凭证；钥匙串里 cca 存的
    key、浏览器安全主密钥（`cca-browser-safe-storage`）、邮箱助手的密码、远程会话配对和会话共享的密钥（`py remote-forget`：共享出去的一起收回，告诉服务器）、私有仓库的 GitHub 令牌（`py private-token forget`，release.md「私有版」）；退出各个 Team（`restore_teams`：服务器上移除这台设备；是管理员的，根密钥跟着 `~/.cca` 删掉、
    备份里也不带，第 2 步列出来时说了）；路由器（`router_uninstall`，失败时问要不要接着做本机的）；本机端口池、本机 UDP 的系统服务、内核、
-   crontab 里开机起内核的那一行、上报和统计折合金额的后台进程、远程启动的后台进程（`remote_launcher_remove`：LaunchAgent / crontab 的那两行，launch.md；装着时确认清单里说一句，`remote_launcher_installed`）；`cca cost hook on` 加在共享的 `~/.claude/settings.json` 里的 hook（`py cost-hook off`：
+   crontab 里开机起内核的那一行、上报和统计折合金额的后台进程、远程启动（也是定时任务）的后台进程（`remote_launcher_remove`：LaunchAgent / crontab 的那两行，launch.md；装着时确认清单里说一句，`remote_launcher_installed`）；`cca cost hook on` 加在共享的 `~/.claude/settings.json` 里的 hook（`py cost-hook off`：
    要拿 `~/.cca` 里的锁，所以在删 `~/.cca` 以前；去不掉（不是合法的 JSON 之类）时说一声、接着做，cca 删掉以后它什么也不做）。
 4. 打包备份 `~/cca-backup-日期.tar.gz`（600；哪些不进包见 `cmd_restore` 里 `tar` 那一句的注释）。没打成就留着 `~/.cca`、停下。
    账号专属浏览器的资料、本机备份（`browser-backups`）以及几百 MB 的浏览器内核包（`kernels`）不进包：登录状态在里面，Cookie 只有这台 Mac 钥匙串的主密钥解得开；要留着的先
@@ -34,7 +34,7 @@
 | 并行评审收会话内容的 socket（只有 `~/.cca` 的路径太长、放不下时，review.md） | 系统给这个用户的临时目录（Linux 是 `XDG_RUNTIME_DIR`）的 `cca-review-<摘要>/` | 会话结束时接收进程自己删 |
 | 在 iPhone 上登录时请 Gemini 接着做的 socket（同样只在路径太长时，ios-login.md「脚本没走完时」） | 同一个临时目录的 `cca-ios-<摘要>/` | 接着做完了 cca 自己删 |
 | 空了的 `~/.local/bin` | | `path_unhint`（`rmdir`：里面还有东西就删不掉） |
-| 远程启动的后台进程（launch.md） | macOS：`~/Library/LaunchAgents/local.cca.remote-launcher.plist`；Linux：用户 crontab 里带 `# cca-remote-launcher` 的两行 | 第 3 步、`py remote-forget` 之前的 `remote_launcher_remove`：`bootout`、删掉 / 删掉那两行，再停掉在跑的 |
+| 远程启动、定时任务的后台进程（launch.md、schedule.md） | macOS：`~/Library/LaunchAgents/local.cca.remote-launcher.plist`；Linux：用户 crontab 里带 `# cca-remote-launcher` 的两行 | 第 3 步、`py remote-forget` 之前的 `remote_launcher_remove`：`bootout`、删掉 / 删掉那两行，再停掉在跑的 |
 | Claude App 里的会话记下账号的 hook（3.6.9 起） | 共享的 `~/.claude/settings.json` 的 `hooks.SessionStart` 里命令带 ` _session-start --desktop` 的那一条 | 第 3 步的 `py cost-hook off`（只去掉这一条；第 2 步的清单里开着时才列）。文件是 cca 为它新建的，去掉以后留下 `{}` |
 | 并行评审给 Antigravity 的会话放的全局插件（review.md「Codex、agy 的会话」） | agy 共享的数据目录（`~/.gemini`）的 `config/plugins/cca-review/`，和 agy 头一次加载它时自己在 `config/config.json` 里记下的 `plugins.cca-review` | 第 3 步的 `py review-forget`（`hook.rs` 的 `forget_agy`：删这个目录——是链接的只删链接——和那一项，`plugins` 空了一起去掉；设置文件不是 JSON 的不碰）。没开过 Antigravity 会话的评审就没有它们 |
 
@@ -51,6 +51,8 @@
 - `~/.claude`、`~/.claude.json`、`~/.codex`、`~/.gemini` 和 `claude` / `codex` / `agy` 命令：不是 cca 的。cca 写进这几份里的东西也留着
   （`~/.claude.json` 里给附加目录记的 `hasTrustDialogAccepted`——并行评审给副本记的会话结束时就去掉了——、征得同意后在 `~/.codex/config.toml` 里关掉的 `system_proxy_fallback`、
   `cca settings fix` 留在旁边的 `settings.json.cca-backup-*`）：没记过哪些是 cca 写的，分不出来。
+- 定时任务在你的仓库里留下的（schedule.md「单独的分支」）：还没合并的分支 `cca-schedule/…`、`.cca-schedule/` 里还没收拾的 worktree（和那里的一份 `.gitignore`）。里面是它改好、你还没定要不要的东西；
+  没有了 cca 就自己用 git 合并，或者 `git worktree remove`、`git branch -D`。任务和运行的记录（`~/.cca/remote/schedule`）在备份里。
 - Google 账号里的应用专用密码、Team 的同步服务器（只退出，不卸载服务器：管理员照 team.md「部署」卸载）。
 - 钉在程序坞里的启动器图标：启动器删了以后是个问号，没去改程序坞的设置。
 - 临时目录里 App 放事件文件的 `cca-gui-events`：空目录，系统自己会清；开发时编的另一份 App 可能正用着。

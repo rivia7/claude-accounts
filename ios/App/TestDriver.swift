@@ -14,6 +14,10 @@ import UIKit
 /// - `-test-resume <会话的编号>`（HostResume.id；可以再给 `-test-account <名字>`）：同上，等「会话与评审」里有这个以前的会话，照「续接」那样请电脑
 ///   接着它（给了名字的照「换个账号续接」）→ `resume ok <新会话的编号>` / `resume fail <原因码> <App 说的那句话>`（列表里没有它是 no_past，
 ///   没有叫这个名字、能换成的账号是 no_pick）；起来了接着像 -test-attach 那样
+/// - `-test-schedule <模板编号>`（`-test-line <让它做什么>`、`-test-then <改成什么>`，里面的 \n 是换行）：配好以后（或者本来就配过）换到「定时任务」，等 App 自己要到
+///   那台电脑的 → `schedule list 几个任务 几个推荐的`；照按钮做的那几样走，每做成一样说一句：照这个模板加一个 → `schedule added 名字 会用哪个账号`，现在就跑、收场以后点开详情
+///   → `schedule ran 结果 改了几个文件 它说的`（停 4 秒，让测试截一张），合并 → `schedule merged`，改成 -test-then 的那一句 → `schedule edited`，再跑一次
+///   （又是 ran），不要了 → 电脑上的 cca 先问的 `schedule asks 那一句`，同意了 → `schedule dropped`，删掉 → `schedule removed`；哪一步没成是 `schedule fail 哪一步 App 说的那句话`
 /// - `-test-restore`（不带 -test-pair、-test-attach）：当成被系统关掉以后再打开，照场景里记着的接上（AppModel.restore；别的 -test- 开关在时
 ///   不接，-test-open 除外），等它把终端接上、显示出来 → `restored 会话编号` / `restore fail none`（60 秒没有），接着像 -test-attach 那样（`state open` …，后面几项照样）
 /// - `-test-open <链接>`：当成点了小组件、别处的链接（AppModel.open），再看 10 秒有没有终端显示出来 → `opened 会话编号` / `opened none`
@@ -66,6 +70,7 @@ enum TestDriver {
     /// Pusher 起来之前
     static func prepare() {
         // 只看着连接的（-test-watch）也不弹「能不能发通知」：弹着的时候 App 一直是 inactive，回到前台也到不了 active
+        if value("-test-schedule") != nil { Pusher.shared.testing = true }   // 同上：弹着的时候「定时任务」不算看得见，App 不去要
         if args.contains("-test-watch") {
             Pusher.shared.testing = true
             // 连接的事（查问题用：断开的原因、回到前台时多久没听到对面）
@@ -118,6 +123,7 @@ enum TestDriver {
             }
             return say("opened none")
         }
+        if let id = value("-test-schedule") { return await schedule(model, id) }
         let t: TerminalSession
         if let id = value("-test-launch") {
             guard let launched = await launch(model, id) else { return }
@@ -196,6 +202,76 @@ enum TestDriver {
         if args.contains("-test-watch") {
             await watch(t)
         }
+    }
+
+    /// -test-schedule（见最上面）：列表、任务、运行记录都等 App 自己去要（不替它刷新），改的都经按钮做的那几样（AppModel 的 saveScheduleTask、schedule……）
+    private static func schedule(_ model: AppModel, _ template: String) async {
+        func fail(_ step: String, _ why: String? = nil) { say("schedule fail \(step) \(why ?? model.toast?.text ?? "")") }
+        func words(_ k: String) -> String { (value(k) ?? "").replacingOccurrences(of: #"\n"#, with: "\n") }
+        func shelf() -> ScheduleShelf? { model.scheduleShelves.first(where: \.canAdd) }
+        func listed() -> LaunchTemplate? { shelf().flatMap { model.launcher($0.peer) }?.info.templates.first { $0.id == template } }
+        /// 填好开着的那一页、存：存好了它自己关掉，给出列表里新的那一份
+        func save(_ prompt: String) async -> ScheduleTask? {
+            guard let d = model.scheduleDraft else {
+                fail("page")
+                return nil
+            }
+            d.prompt = prompt
+            model.saveScheduleTask(d)
+            guard await until(60, { model.scheduleDraft == nil || d.error != nil }), d.error == nil,
+                  let now = shelf()?.tasks.first(where: { $0.item.prompt == prompt })?.item else {
+                fail("save", d.error ?? d.lacks)
+                return nil
+            }
+            return now
+        }
+        /// 现在就跑，等它收场，点开详情（全文要到了才有交给它的话）
+        func run(_ task: ScheduleTask, on p: Peer) async -> ScheduleRunPage? {
+            let before = Set(shelf()?.runs.map(\.id) ?? [])
+            func over() -> ScheduleRun? { shelf()?.runs.first { !before.contains($0.id) && !$0.item.live }?.item }
+            model.schedule(.run(task: task.id), on: p)
+            guard await until(90, { over() != nil }), let r = over() else {
+                fail("run")
+                return nil
+            }
+            model.openScheduleRun(r, on: p)
+            guard let page = model.scheduleRunFor, await until(30, { page.run.prompt != nil }) else {
+                fail("log", model.scheduleRunFor?.error)
+                return nil
+            }
+            say("schedule ran \(page.run.state.rawValue) \(page.run.files) \(page.run.said)")
+            return page
+        }
+        model.tab = .sessions
+        model.remoteMode = .schedule
+        guard await until(90, { listed() != nil }), let all = shelf(), let t = listed() else { return fail("list") }
+        let p = all.peer
+        say("schedule list \(all.tasks.count) \(all.presets.count)")
+        model.newScheduleTask(on: p)
+        model.scheduleDraft?.choose(t)
+        model.scheduleDraft?.name = "整理"
+        guard let task = await save(words("-test-line")) else { return }
+        say("schedule added \(task.name) \(task.pick?.name ?? "-")")
+        guard let one = await run(task, on: p) else { return }
+        try? await Task.sleep(for: .seconds(4))
+        model.schedule(.merge(run: one.run.id), on: p, page: one)
+        guard await until(60, { one.run.fate == .merged }) else { return fail("merge") }
+        say("schedule merged")
+        model.scheduleRunFor = nil
+        model.editScheduleTask(task, on: p)
+        guard let changed = await save(words("-test-then")) else { return }
+        say("schedule edited")
+        guard let two = await run(changed, on: p) else { return }
+        model.schedule(.drop(run: two.run.id, granted: false), on: p, page: two)
+        guard await until(60, { two.ask != nil }), let ask = two.ask else { return fail("ask") }
+        say("schedule asks \(ask.title)")
+        model.answerScheduleDrop(two, yes: true)
+        guard await until(60, { two.run.fate == .dropped }) else { return fail("drop") }
+        say("schedule dropped")
+        model.scheduleRunFor = nil
+        model.schedule(.remove(task: task.id), on: p)
+        guard await until(60, { shelf()?.tasks.isEmpty == true }) else { return fail("remove") }
+        say("schedule removed")
     }
 
     /// -test-swipe（见最上面）
@@ -574,6 +650,27 @@ enum TestDriver {
         case .open: return "open"
         case .retrying: return "retrying"
         case .closed(let why): return "closed " + why
+        }
+    }
+
+    /// 截图用（-down 900，CcaApp.openScreen）：最上面那一页往下滚这么多点，看长的一页的下半截
+    static func scroll(down points: Double) async {
+        try? await Task.sleep(for: .milliseconds(900))   // 弹出来的一页还在往上滑
+        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        var top = window?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        func longest(_ v: UIView) -> UIScrollView? {
+            let mine = (v as? UIScrollView).map { [$0] } ?? []
+            return (mine + v.subviews.compactMap(longest)).max { $0.contentSize.height < $1.contentSize.height }
+        }
+        guard let v = top?.view.flatMap(longest) else { return }
+        // 一段一段滚：列表里还没排到的行先照估的高，滚到了才是真的
+        var left = points
+        while left > 0 {
+            let most = v.contentSize.height + v.adjustedContentInset.bottom - v.bounds.height
+            v.setContentOffset(CGPoint(x: 0, y: min(v.contentOffset.y + min(left, 300), max(most, -v.adjustedContentInset.top))), animated: false)
+            left -= 300
+            try? await Task.sleep(for: .milliseconds(60))
         }
     }
 

@@ -6,7 +6,7 @@
 // 重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值、改会话限制、换并行评审的账号、备份和恢复账号浏览器的资料（一个账号的、
 // 所有账号一次）、和云端自动同步、换账号浏览器的配置、给它指定机型和系统、跟不跟着自动更新内核、
 // 代理中转（换、测速、填优选 IP、测延迟：Relay.kt）；
-// 多账号协作的看板、判别器的偏好表启动器自己答（Board.kt）；把会话共享给 Team 里的设备、给 Team 外面的人一个只能看的链接（Share.kt）。
+// 多账号协作的看板、判别器的偏好表启动器自己答（Board.kt）；把会话共享给 Team 里的设备、给 Team 外面的人一个只能看的链接（Share.kt）；定时任务（Schedule.kt）。
 // 格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 package com.cca.remote.kit
 
@@ -231,6 +231,9 @@ sealed class ManageOp {
 
     /** 停止一个共享（cca remote unshare 编号）：id 是 SessionShare.id */
     data class Unshare(val id: String) : ManageOp()
+
+    /** 定时任务的哪一样（Schedule.kt），回话经 RemoteClient.schedule 读 */
+    data class Schedule(val ask: ScheduleAsk) : ManageOp()
 
     /**
      * MANAGE 的内容：{"v":1,"op":…}，紧凑的 JSON、非 ASCII 原样、键照这个先后，各样只带它要的（server/README.md「启动器」）。
@@ -480,6 +483,7 @@ sealed class ManageOp {
                     if (!lowerHex(id, 32)) return null
                     s.append("\"unshare\",\"id\":\"$id\"")
                 }
+                is Schedule -> s.append(ask.fields ?: return null)
             }
             val b = utf8(s.append("}").toString())
             return if (b.size <= payloadMax) b else null
@@ -498,8 +502,8 @@ sealed class ManageOp {
         /** 一次最多共享给几台（辅助程序 share.rs 的 PER_SESSION：一个会话最多共享给这么多） */
         const val shareMax = 8
 
-        /** MANAGE 的内容最长多少个字节 */
-        const val payloadMax = 4096
+        /** MANAGE 的内容最长多少个字节（4.2.7 及以前的 cca 是 4096：只有定时任务的会超过，它们不认那几样） */
+        const val payloadMax = 16384
 
         /** 模型检测的阈值能设多少（百分之几：辅助程序 fingerprint/threshold.rs 的 MIN～MAX） */
         val thresholdRange = 1..99
@@ -617,12 +621,13 @@ sealed class ManageResult {
 object ManageWait {
     /**
      * 从要票据算起，最多等这么久（秒）：比那台电脑等命令的 15 秒（ops.rs 的 WAIT）长，它先回的 pending 等得到。代理中转的测速、测延迟，一键备份、
-     * 和云端同步浏览器、共享会话（要问 Team 的服务器）那台电脑等 75 秒（WAIT_TEST：没做成的原因、测出来的延迟、开好的链接只在回话里）
+     * 和云端同步浏览器、共享会话（要问 Team 的服务器）、定时任务里慢的那几样那台电脑等 75 秒（WAIT_TEST：没做成的原因、测出来的延迟、开好的链接只在回话里）
      */
     fun timeout(op: ManageOp): Double =
         when (op) {
             is ManageOp.RelaySpeed, is ManageOp.RelayTest, is ManageOp.BrowserBackupAll, is ManageOp.BrowserSyncNow -> 90.0
             is ManageOp.Share, is ManageOp.ShareLink -> 90.0
+            is ManageOp.Schedule -> if (op.ask.slow) 90.0 else 30.0
             else -> 30.0
         }
 }

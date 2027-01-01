@@ -360,11 +360,11 @@ object SessionResume {
 
 /**
  * 展开的会话下面的两个按钮（iPhone 的 SessionResumeRow）：「续接」用它原来的账号，「换个账号续接」挑别的；原来的账号在这里用不了的只有「选一个账号
- * 续接」和一句为什么。请电脑的启动器接着它（AppModel.startResume），起来了打开它的终端
+ * 续接」和一句为什么。请电脑的启动器接着它（AppModel.startResume），起来了打开它的终端。定时任务一次运行的详情（ScheduleViews.kt）也用它
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SessionResumeRow(model: AppModel, state: AppState, past: PastSession) {
+internal fun SessionResumeRow(model: AppModel, state: AppState, past: PastSession) {
     val mine = state.resumeAccount(past)
     val working = state.resuming[past.peer.pid] == past.resume.id
     val note = SessionResume.note(state, past, mine)

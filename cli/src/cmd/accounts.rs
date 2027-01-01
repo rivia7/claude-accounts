@@ -258,11 +258,11 @@ pub(crate) fn api_base_settings(key: &str, v: &Dict) -> Dict {
 
 /// 经 --settings 交给 Claude Code 的全部 hooks：session_hook，再加 cca 自己带的「做完了 / 在等你」（remote/hook.rs：Stop、
 /// PermissionRequest、Notification，回调 cca _remote-hook）——远程会话开着时（推给接着这个会话的各处），或者这台 Mac 上弹通知时
-/// （popup.rs 的 `on`：macOS 上 config.json 的 popup 不是 false）；多账号协作的领队、队员再加看板的三个（swarm/inject.rs，接在同一个
+/// （popup.rs 的 `on`：macOS 上 config.json 的 popup 不是 false），定时任务的会话总是带（宿主照它们记做得怎么样）；多账号协作的领队、队员再加看板的三个（swarm/inject.rs，接在同一个
 /// 事件已有的后面）。都没有是 None
 pub fn claude_hooks(key: &str) -> Option<Dict> {
     let hooks = session_hook(key).unwrap_or_default();
-    if super::remote::notify_hooks_on() || super::remote::popup_on() {
+    if super::remote::notify_hooks_on() || super::remote::popup_on() || super::remote::scheduled_run().is_some() {
         for (event, groups) in super::remote::notify_hooks().items() {
             hooks.set(event, groups);
         }
@@ -279,7 +279,7 @@ pub fn claude_hooks(key: &str) -> Option<Dict> {
 /// 还没用上的口令（hub/hub.json、hub/id_ed25519、hub-hosted.json：3.5.3 以前加入过的设备上可能还有，升级时删掉）、Team 的整个目录（根密钥、管理员的主密钥、这台设备的密钥和拿到的配置：里面有节点凭证）、Codex 的登录 token、各账号的
 /// Chrome 和桌面 App 资料目录里的 cookie，包括这个账号自己的；没有钥匙串的系统上 Claude Code 的登录凭证、cca 存的 API key；多账号协作的记录：
 /// 起队员用的环境在里面，模型改了它就能让队员带着别的环境起来，封条 `seal` 只管圈定的账号和上限——领队的 MCP 服务不归这些规则管，照样读写；
-/// 会话共享的记录：模型改了它就能让只能看的变成能操作的）。
+/// 会话共享的记录：模型改了它就能让只能看的变成能操作的；定时任务：到点自己发给模型的话在里面）。
 /// ~/.cca 里新加了凭证类的文件要补进来
 pub const CCA_DIR_PRIVATE: &[&str] = &[
     "policy/id_ed25519",
@@ -307,6 +307,8 @@ pub const CCA_DIR_PRIVATE: &[&str] = &[
     "ios/**",
     // 会话共享（remote/share.rs）：哪个会话共享给了谁、能不能操作，打开别人的共享链接用的密钥
     "remote/share/**",
+    // 定时任务（remote/schedule/）：到点自己发给模型的那段话在里面，模型改了它就能给自己留一句以后没人看着时再执行的话
+    "remote/schedule/**",
     // agy 的登录和拷给 Antigravity App 的那一份；unified 的另是一份（tool.rs 的 `agy_token`）
     "agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token",
     "agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token-unified",
@@ -890,12 +892,13 @@ fn menu_lines(rows: &[MenuRow], last: Option<&str>, width: usize) -> Vec<String>
 
 /// `py set-last 账号 [--color]`：记下这次启动的账号（菜单里默认选它）。顺便打印启动横幅里的两行，启动时本来就要起这个辅助程序，不为它们再起一个：
 /// 第一行是套餐那一句，Claude Code 记的套餐过时了才有（login_plan_note）；第二行是它的 Team 是哪一档（牌子和名字，激活了浏览器服务才有）。没有的是空行。多账号协作的队员（MCP 服务起的，带着 CCA_SWARM_WORKER）不记：账号是领队点的，
-/// 不是用户这次挑的（2026-12-09 真账号试用时队员换掉了 Codex 上次用的账号）；并行评审的那个进程（CCA_REVIEWER）、在 iPhone 上接着做登录的（CCA_IOS_HELPER）也不记
+/// 不是用户这次挑的（2026-12-09 真账号试用时队员换掉了 Codex 上次用的账号）；定时任务自动挑的（CCA_SCHEDULED）、并行评审的那个进程（CCA_REVIEWER）、在 iPhone 上接着做登录的（CCA_IOS_HELPER）也不记
 pub fn cmd_set_last(args: &[String]) -> R<()> {
     arity("cmd_set_last", args, 1, 2)?;
     let key = &args[0];
     let worker = crate::py::proc::getenv("CCA_SWARM_WORKER").is_some_and(|w| !w.is_empty());
-    if !worker && !super::review::is_reviewer() && !super::login::ios_agent::is_helper() {
+    if !worker && super::remote::scheduled_run().is_none() && !super::review::is_reviewer() && !super::login::ios_agent::is_helper()
+    {
         let c = cfg_load()?;
         t().state(&c, true).set("last", key.as_str());
         cfg_save(&c)?;
@@ -1564,6 +1567,18 @@ impl Tool {
                 };
                 if super::remote::inline_screen() {
                     s.set("tui", "default");
+                }
+                // 没有人看着的会话（定时任务的、协作的队员），宿主照终端标题前面的记号认它在不在干活（host/ear.rs）：用户自己的设置里把标题关了
+                // 的，这一次打开。定时任务的，它自己的定时（`/loop`、CronCreate）关掉：几点做什么只由 cca 的任务定，没人看着时不让它一直开着、
+                // 自己排活。都实测过 2.1.358
+                let scheduled = super::remote::scheduled_run().is_some();
+                if scheduled || super::swarm::inject::is_worker() {
+                    let env = s.dict("env").unwrap_or_default();
+                    env.set("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "");
+                    if scheduled {
+                        env.set("CLAUDE_CODE_DISABLE_CRON", "1");
+                    }
+                    s.set("env", env);
                 }
                 if !s.is_empty() {
                     out.push("--settings".to_string());

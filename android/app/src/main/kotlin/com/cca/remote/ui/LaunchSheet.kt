@@ -391,9 +391,9 @@ object LaunchSheet {
         accounts.firstOrNull { it.id == a.id } ?: if (a.aid.isEmpty()) null else accounts.firstOrNull { it.aid == a.aid }
 }
 
-/** 一组里的一句灰字（没有模板、不让启动、没有能挑的账号） */
+/** 一组里的一句灰字（没有模板、不让启动、没有能挑的账号）。它和下面几个「定时任务」的那几页（ScheduleViews.kt）也用 */
 @Composable
-private fun SheetText(text: String) {
+internal fun SheetText(text: String) {
     Text(text, style = Type.callout, color = palette.secondary, modifier = Modifier.fillMaxWidth().padding(16.dp))
 }
 
@@ -402,7 +402,7 @@ private fun SheetText(text: String) {
  * 点一下选它
  */
 @Composable
-private fun TemplateRow(t: LaunchTemplate, account: AccountStatus?, withAccount: Boolean, picked: Boolean, enabled: Boolean, pick: () -> Unit) {
+internal fun TemplateRow(t: LaunchTemplate, account: AccountStatus?, withAccount: Boolean, picked: Boolean, enabled: Boolean, pick: () -> Unit) {
     val tool = Texts.templateTool(t, withAccount)
     Row(
         Modifier.fillMaxWidth()
@@ -435,7 +435,7 @@ private fun TemplateRow(t: LaunchTemplate, account: AccountStatus?, withAccount:
 
 /** 选好的项目（还没选时说一句），右边一个箭头：点了去「选择项目」那一页 */
 @Composable
-private fun ProjectPicked(dir: String?, enabled: Boolean, choose: () -> Unit) {
+internal fun ProjectPicked(dir: String?, enabled: Boolean, choose: () -> Unit) {
     Row(
         Modifier.fillMaxWidth()
             .clickable(enabled = enabled, role = Role.Button, onClickLabel = "选择项目", onClick = choose)
@@ -456,7 +456,7 @@ private fun ProjectPicked(dir: String?, enabled: Boolean, choose: () -> Unit) {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProjectPage(model: AppModel, state: AppState, peer: Peer, picked: String?, back: () -> Unit, pick: (String) -> Unit) {
+internal fun ProjectPage(model: AppModel, state: AppState, peer: Peer, picked: String?, back: () -> Unit, pick: (String) -> Unit) {
     var filter by rememberSaveable { mutableStateOf("") }
     val all = state.projects[peer.pid]
     val groups = remember(all, filter) { all?.groups(filter).orEmpty() }
@@ -552,7 +552,7 @@ private fun ProjectRow(dir: String, root: String?, i: Int, count: Int, picked: B
 
 /** 一个项目：名字，下面是在哪（在授权目录 root 那一组里的只写它下面的那一截：Texts.projectRow） */
 @Composable
-private fun ProjectLabel(dir: String, root: String?, modifier: Modifier = Modifier) {
+internal fun ProjectLabel(dir: String, root: String?, modifier: Modifier = Modifier) {
     val (name, note) = Texts.projectRow(dir, root)
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         GlyphIcon(Glyph.Folder, tint = palette.secondary, size = 20.dp)
@@ -565,7 +565,7 @@ private fun ProjectLabel(dir: String, root: String?, modifier: Modifier = Modifi
 
 /** 能挑的一个账号：头像、名字（那台电脑上的叫法）和套餐、现在怎么样（那台电脑放上来的账号里有它时：额度用完了、建议先用……）；点一下选它 */
 @Composable
-private fun PickRow(a: LaunchAccount, status: AccountStatus?, picked: Boolean, now: Double, enabled: Boolean, pick: () -> Unit) {
+internal fun PickRow(a: LaunchAccount, status: AccountStatus?, picked: Boolean, now: Double, enabled: Boolean, pick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth()
             .selectable(selected = picked, enabled = enabled, role = Role.RadioButton, onClick = pick)
@@ -595,7 +595,7 @@ private fun PickRow(a: LaunchAccount, status: AccountStatus?, picked: Boolean, n
 
 /** 选着的那一行右边的勾（没选着的占着位置不画） */
 @Composable
-private fun Check(on: Boolean, modifier: Modifier = Modifier) {
+internal fun Check(on: Boolean, modifier: Modifier = Modifier) {
     GlyphIcon(Glyph.Check, tint = palette.accent, size = 17.dp, modifier = modifier.alpha(if (on) 1f else 0f))
 }
 

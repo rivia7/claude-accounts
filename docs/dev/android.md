@@ -28,6 +28,7 @@ iPhone App（ios.md）在 Android 上的那一份：和它一样是服务器上�
 | A18 | 续接以前的会话：在「会话与评审」里用原来的账号接着它，原来的账号用不了时先选一个（和命令行、Mac App、iPhone 同一次：ios.md、launch.md 的「在手机上续接会话」） | 做完了（2026-12-31，随 4.2.6 发布）：单元测试 270 个（`LaunchManageTest` 多了 5 个，`AccountPagesTest` 多了 1 个）；`e2e` 28 条都过（多了和 iPhone 共用的 `a_phone_resumes_a_session`）；演示模式里几种情形各走了一遍（用原来的账号、换一个、要先选一个的、还开着的、没记下文件夹的、换成 Team 不再分配的），「续接」「换个账号续接」也真的点过，截图 137 张看过。真手机没试过。`:kit`：会话用量、评审导图每一行的 `HostResume`，`HostStatus.canResume` / `resumeLaunch`、`LauncherInfo.canResume`、`RemoteClient.resume`；`ccaguest` 的 `resume`，对照多了 5 项（`KIT_CHECKS` 649 → 654，两边一样）。App：展开的会话下面的「续接」「换个账号续接」、评审导图卡片上的「续接」、设置里怎么让电脑允许的那一句（A20 起没有了：不用另外打开）。没加依赖，也没多要权限 |
 | A19 | 屏幕上自己滚的一块（/btw 的面板、评审的窗口、Codex 翻着看的几屏）直接拖着翻（和 iPhone、Mac App 同一次：ios.md「滚动」的「屏幕上自己滚的一块」，这边的做法在「终端」的「拖动」） | 做完了（2026-12-31，随 4.2.7 发布）：单元测试 278 个；`e2e` 的 `android_kit` 过了 29 个（`term_page` 照例跳过），真的 App 里 /btw 的面板、评审的窗口各拖 12 行带惯性，App 认出来的和程序翻的行数一样，截图看过（`e2e-swipe-btw`、`e2e-swipe-pane`）。真手机没试过。`:kit` 的 `Scroll.kt` 照 Swift 的加了 `ScreenPanel`（对照多了 65 项，`KIT_CHECKS` 654 → 719，两边一样），`TermRoll`、`TermView`、`ScrollVeil`、`term.js` 跟着改，新的 `PanelRollTest`，端到端多拖两种窗口。页面在真的 Chrome 里试过（`node tests/android_term.mjs`） |
 | A20 | 启动时从授权目录里选项目、续接会话不用另外打开（和命令行、Mac App、iPhone 同一次：launch.md「在哪个文件夹里启动」「在手机上续接会话」） | 做完了（2026-12-31，随 4.2.8 发布）：单元测试 285 个（`LaunchManageTest` 多了 4 个）；`e2e` 的 `android_kit` 过了 30 个（`term_page` 照例跳过；多了 `a_launch_in_the_emulator`：真的 App 对着真的启动器选一个项目、在那里启动；和 iPhone 共用的 `a_phone_launches_a_session` 多了问有哪些项目、在选的那个里启动，`a_phone_resumes_a_session` 改成不用打开什么就能续接），截图 155 张，改到的几页看过（多了 `launch-project`、`launch-projects`、`launch-projects-find`，2 倍字号的 `bigtext-launch-projects`）。真手机没试过。`:kit`：新的 `Projects.kt`（iPhone 的 `Projects.swift`）、`LaunchTemplate.pick`、LAUNCH 的 `d`、`RemoteClient.projects`；`ccaguest` 的 `projects`、`launch … --dir`，对照多了 15 项（`KIT_CHECKS` 719 → 734，两边一样）。App：新建会话那一页的「在哪个项目里启动」和里面的「选择项目」（下面「远程启动、远程管理」），去掉了设置里怎么让电脑允许续接的那一句、「可以续接会话」。没加依赖，也没多要权限 |
+| A21 | 定时任务（和命令行、Mac App、iPhone 同一次：schedule.md、ios.md「定时任务」） | 做完了（2027-01-02）：单元测试 293 个（`ScheduleTest` 8 个）；`e2e` 的 `android_kit` 过了 32 个（`term_page` 照例跳过；多了 `a_schedule_in_the_emulator`：真的 App 对着真的启动器、真的 cca 把一个任务加上、跑、合并、改、不要了、删掉，还有和 iPhone 共用的 `a_phone_plans_tasks`），截图 169 张，定时任务的 14 张看过（api37 九张、2 倍字号三张、平板两张），横过来选时间、弹着键盘时也另外看过。真手机没试过。`:kit`：新的 `Schedule.kt`（iPhone 的 `Schedule.swift`）、`ManageOp.Schedule`、`RemoteClient.schedule`、`HostStatus.hasSchedule`；`ccaguest` 的 `schedule`，对照多了 18 项（`KIT_CHECKS` 734 → 752，两边一样）。App：「远程会话」页顶上的切换、列表、加和改的那一页、一次运行的详情（下面「远程启动、远程管理」）。没加依赖，也没多要权限 |
 
 定下来的（维护者 2026-12-03，别重新讨论）：
 - 范围：做到和 iPhone App 一样（不只是远程会话），分阶段
@@ -51,7 +52,7 @@ Claude 提的、维护者没反对的：Kotlin + Jetpack Compose；minSdk 26（A
 | | iPhone、iPad | Android 手机、平板 |
 |---|---|---|
 | 数据 | 配对的电脑放上来的账号状态和会话的说明（协议核心 CcaRemoteKit） | 同一份（`:kit`，和 CcaRemoteKit 一个文件对一个文件） |
-| 页、操作 | 总览（点进去是账号页）、用量统计、折合金额（会话与评审）、远程会话、共享与同步；设置、配对、新手教程和提示卡片。接入（操作 / 只看）、贴图片、给会话起别名、远程启动、续接以前的会话、结束会话、把会话共享给别人、看别人共享来的（只能看）、远程管理 | 同左 |
+| 页、操作 | 总览（点进去是账号页）、用量统计、折合金额（会话与评审）、远程会话、共享与同步；设置、配对、新手教程和提示卡片。接入（操作 / 只看）、贴图片、给会话起别名、远程启动、续接以前的会话、定时任务、结束会话、把会话共享给别人、看别人共享来的（只能看）、远程管理 | 同左 |
 | 通知 | Apple 的推送服务转来，通知扩展解开 | App 在前台服务里连着 Team 的服务器收（直推），自己解开 |
 | 小组件 | 主屏幕的小、中、大，锁屏上的长条 | 桌面上的「账号额度」，大小照桌面给的 |
 | 大屏、键盘 | iPad：侧栏、分栏（1、2、4 格），⌘ 的快捷键 | 平板：左边一竖排、分栏（1、2、4 格），Ctrl+Alt 的快捷键 |
@@ -79,6 +80,8 @@ Claude 提的、维护者没反对的：Kotlin + Jetpack Compose；minSdk 26（A
   单元测试 198 个、截图 102 张、拖动调整先后两台都过，`e2e` android_kit 21 个过（跳过的一个是 `term_page`）
 - 会话共享（ios.md「会话共享」）：「共享会话」是盖在上面的一整页（iPhone 是弹出的一页）；二维码由 ZXing 算好、自己画（iPhone 是系统的 CoreImage），一样白底黑点、容错选中等；
   复制的链接标成敏感的，系统的剪贴板小窗里不显示内容（Android 13 起），到时候不会自己拿掉（iPhone 定得了；链接 10 分钟没人打开就作废）；「共享给你的」那几行左滑露出的「不再显示」是自己画的，长按弹的菜单同「会话列表」
+- 定时任务（ios.md「定时任务」）：加和改是盖在上面的一整页（iPhone 是弹出的一页），改过字以后按返回键先问一句要不要丢掉（iPhone 那一页这时往下拉关不掉，只有「取消」关得掉）；几点是点了那一行弹出来的系统的钟（iPhone 是行里的时间选择器）；
+  一行左右滑露出来的「现在运行」「删除」是自己画的，同会话列表
 - 配对（「App」）：扫码前问相机的权限，不给时是「允许使用相机」，拒绝两次以后换成「在系统设置里打开」，从系统设置回来重新看一眼；相机打不开时说用下面的「粘贴」；扫码是 CameraX + ZXing（反色的码也认）；
   「粘贴」是普通的按钮（iPhone 是系统的 `PasteButton`；Android 12 起系统提示「已粘贴」），剪贴板里没有字时说一句；正在配时返回键不管用（iPhone 是不能往下划掉）
 - 平板、键盘（「平板、键盘快捷键」）：iPad 的 ⌘ 换成 Ctrl+Alt（Android 把带 Meta 的组合键留给系统），粘贴是 Ctrl+Alt+V（iPad 的 ⌘V），系统的快捷键列表（Meta+/）里列着这几项；
@@ -264,7 +267,7 @@ android/
   （账号的几页：`--es screen accounts|account|account-cost|account-fp|account-actual|stats|cost|cost-sessions|cost-sessions-usd|review-map|review-guide|sharing`，筛选照默认的、或者 `--es tool|plan|team|layout|days|scope` 给的，`--ei account N` 是照配对的先后第几个账号，摆好了、真的画到屏幕上了说 `screen ready`
   （Android 10 起听系统说「这一帧交出去了」：模拟器没有显卡，夜景那样的一页头一次要现编几十个着色器，两三秒才出来，界面线程早就闲着了）；
   远程启动、远程管理：`--es screen launch|launch-project|launch-projects|reorder|browser-pick|browsers|risk|safeguard|cemetery|manage-ask|alias-teams|alias-ask|list-manage|toast`，和 iPhone 的 `-screen` 同名（`cemetery` 可以再给 `--es axis source`、`--es group max`、`--es scroll compare|tombs|end`，同 iPhone 的 `-axis`、`-group`、`-scroll`）；`--es launch 模板编号`（再给 `--es line`、`--es launch-account`、`--es dir`）照「新建会话」那样起一个、接着接入，
-  说 `launch size 列 行`、`launch ok 会话编号` / `launch fail 原因码 那句话`（模板没写文件夹的先说 `launch projects 几个`），和 iPhone 的 `-test-launch` 一样；`--es resume 会话的编号`（再给 `--es launch-account`：换成这一个）照「续接」那样接着以前的一个，说 `resume ok 会话编号` / `resume fail 原因码 那句话`，和 iPhone 的 `-test-resume` 一样；会话共享：`--es screen share|share-control|share-link|shared-only|shared-ask`，和 iPhone 的 `-screen` 同名；平板的分栏：`--es screen deck|deck-full`（和 iPhone 的同名：接入两个会话、再全屏），
+  说 `launch size 列 行`、`launch ok 会话编号` / `launch fail 原因码 那句话`（模板没写文件夹的先说 `launch projects 几个`），和 iPhone 的 `-test-launch` 一样；`--es resume 会话的编号`（再给 `--es launch-account`：换成这一个）照「续接」那样接着以前的一个，说 `resume ok 会话编号` / `resume fail 原因码 那句话`，和 iPhone 的 `-test-resume` 一样；`--es schedule 模板编号`（再给 `--es line 让它做什么`、`--es then 改成什么`，里面的 `\n` 是换行）把一个定时任务走一遍，每做成一样说一句 `schedule …`，和 iPhone 的 `-test-schedule` 一样；会话共享：`--es screen share|share-control|share-link|shared-only|shared-ask`，和 iPhone 的 `-screen` 同名；平板的分栏：`--es screen deck|deck-full`（和 iPhone 的同名：接入两个会话、再全屏），
   `--ez watch true` 一直说在哪一页、全不全屏、正在用哪一格（`watch 页 full|- 会话编号|none`），按了快捷键说 `key 名字`；小组件：`--es screen widgets|widgets-more`（照小组件的尺寸画的几个，
   `src/debug` 的 `widget/WidgetGallery.kt`，和 iPhone 的 `GlanceGallery` 同名的两页），`--ez glance true` 说 App 写给小组件的那一份（`glance 几个账号 工具:名字:标签=百分比,…`，和 iPhone 的 `-test-glance` 一样），
   `--ez widget true` 请桌面放一个，`--ez where true` 说 App 在哪一页；新手引导：`--es screen tutorial|whatsnew`（`--ei step 第几步`）、`--es tips off` 关掉提示卡片，和 iPhone 的
@@ -338,6 +341,8 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
   `AppModel.startResume` / `resume`（能操作那台电脑就能，4.2.8 起没有开关；要请电脑做的是 `model/Launch.kt` 的 `LaunchWhat`：照模板的、续接的，风控问过再起照它再请一次），`:kit` 的 `RemoteClient.resume`、`LaunchAsk.resumePayload`。和 iPhone 不一样的只有菜单：
   iPhone 是一层套一层的子菜单，这边点「换个账号续接」「带并行评审续接」换一页（同「更换」评审的那个菜单）。「用量」里的菜单照那一排按钮的左边摆：
   照第二个按钮摆的话往右放不下，会被 Material 推到贴着屏幕的边。会话那几行各包在 `key(x.id)` 里：刷新时换了先后，开着的菜单跟着它那个会话走
+- 定时任务（2027-01-01，和 iPhone 同一次写的，ios.md「定时任务」；schedule.md）：「远程会话」页顶上的切换（`RemoteModePicker`，`AppState.remoteMode`）和列表（`ui/ScheduleViews.kt` 的 `scheduleSections`）、加和改的 `ScheduleTaskScreen`（填着的在 `AppState.scheduleDraft`）、一次运行的 `ScheduleRunScreen`；
+  字在 `ui/ScheduleTexts.kt`，`model/Schedule.kt` 是 `ScheduleShelf`、`ScheduleDraft`（不变的一份，改一样换一份），`AppModel` 的「定时任务」一节和 iPhone 同名，演示的在 `model/DemoSchedule.kt`；选项目是新建会话的那一页 `ProjectPage`
 - 结束会话：会话列表里长按一行、不动就松手弹出的菜单（接入、只看，不操作、结束会话…；读屏是这一行的自定义操作）和往左滑露出的「结束」，问过一句才结束（`AppModel.end`：
   开着它能操作的终端时用那个终端结束，不然在后台照新会话的大小接上它、结束、断开，20 秒还没结束成说一声）；在结束的那一行右边转圈、写「正在结束…」
 - 远程管理（`ui/ManageViews.kt`）：会话列表、总览里每台电脑名字右边的「⋯」（`MachineMenu`：刷新用量、统计折合金额、调整账号的顺序…、恢复默认别名…、打开 / 关闭远程会话、
@@ -684,6 +689,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   `AccountPagesTest` 账号的几页的口径和说法（拿演示的两台电脑：账号的先后、用量统计不列第三方 API、折合金额页只列有记录的第三方 API 账号（在官方账号后面、算进合计）、那一句建议、没有会话时那一句、合计是分开列的几行加起来（算上不在列表里的账号，无法识别账号列着、不算；所有设备、只看一台的都是）、不在列表里的账号去重（并成一项的电脑、两台电脑都放了同一个账号）和图的纵轴、合计下面的说明、一台电脑经几个 Team 配对时那几样只算一份、Team 不再分配时滚到折合金额是第几项、滚到模型检测和实际模型是第几项、请了检测模型以后什么时候不再说正在检测、演示的模型检测、总览里上次模型检测的结论（`overviewShowsTheLastModelCheck`：一个系列一句、读屏的整句最后是它、没比出来的不放、登录有问题时不放、提示卡片多的那一句）、几台电脑上的同一个账号总览只列一次（`overviewListsEachAccountOnce`：留哪一份（别的都一样时留能请电脑检测模型的）、没有 `aid` 的照列、别的电脑下面那一句）、别的设备查到、经 Team 同步来的额度（`usageFromAnotherDevice`：几句说法、没登录的账号还没有额度时那一句；`statsPreferTheLoggedInCopy`：用量统计先留登录着的那一份）、
   会话用量展开的几行、按时间 / 按金额排、评审导图（列哪几个会话、几台电脑放在一起的先后、账号和会话的说法、什么时候有入口、顶上列哪几台电脑）、各台电脑上传的那一行、共享与同步按 Team 分、总览一行几张卡片、工位显示器里滚动的代码每一帧都走），`CostChartTest` 图的纵轴、横轴、表头的日期（和 Mac App 的 `CostTests` 同几项），`CemeteryTest` Claude 墓碑那张夜景的排法（和 Mac App 的 `CemeteryTests` 同几条，星星、草用的骰子和 iPhone 掷出一样的数，会动的几处踩着同一个点），`SafeguardTest` 触发 SafeGuard 的次数和提醒（过了今天、这一周、这个月的当成 0 次，正建议停着的不标「建议先用」，几句说法和 Mac App 的 `SafeguardTests` 一样，提醒的开关），`ActualModelsTest` 实际模型（几句说法和 iPhone、Mac App 一字不差，哪几天的写法，那一节什么时候出现，演示数据读得出来），
   `LaunchManageTest` 远程启动、远程管理（开场白：换行、制表符换成空格，按码位数；新会话照多大起：上次打字时的、照屏幕估的、超出范围的收回来；新建会话那一页的几句话、列哪几个模板和账号、挑账号时每个账号下面那一句、起会话时打开并行评审（`launchWithReview`：什么时候有这个开关、那一句、带没带给电脑、没选好时说什么，风控问过再起也带着）、选项目（`launchInAChosenProject`、`projectsThatCannotBeRead`、`aProjectThatIsGone`、`projectTexts`：先问那台电脑有哪些、最近用过的在前、带没带给电脑，没读到时说什么、能再读，选的没有了重新读一遍、去掉它，风控问过再起也带着）；
+  `ScheduleTest` 定时任务（一台电脑一组、经几个 Team 配对的合成一组，时间的写法，加和改只发不一样的，几句说法和 iPhone 一字不差，演示的电脑当成真的走一遍：加、改、开关、删、现在就跑、看全文、合并、不要了先问）；
   续接以前的会话（`resumingAPastSession`、`resumingNeedsAnotherAccountOrFails`、`resumingWithADroppedAccount`、`riskBeforeResuming`、`resumeTexts`：能不能续接、用原来的账号、换一个、带并行评审，Team 不再分配、还没定的账号不列也不让用，没续接成的说法和哪几个顺手刷新，起来了打开它的终端）；
   电脑的「⋯」里放哪几项、用量那一节的按钮跟着正在做的那一样转圈；提示的说法；AppModel 里照新会话的大小带着开场白请电脑起、起来了打开它的终端，没起成时那一页开着写在那一页上、关了弹出来，
   重置额度先问，一起恢复默认别名问两次，调整顺序记下，Team 不再分配的账号保留、删除（先问，不同意不删）、移出账号列表、定过了再请，检测模型（请了以后说正在检测、别处正在检测、刚检测过、第三方 API 账号不能检测），备份、恢复浏览器资料（备份好了说多大、新的一份排在最前，恢复照电脑问的那几句先问、不是红的，还没打开过的、没有那一份的），换浏览器的配置（改用 Team 的、换回自己的都先问，没有能换的），给它指定机型和系统（`browserPicksAMac`：先问换成什么样的、哪几台跟着换，装不上的），开关自动更新内核（`browserKernelFollowsOrStays`），开关自动同步、一键备份和全部同步（`browsersSyncAndBackUpTogether`：一个账号的、一起的，等回话时显示要改成的样子，存不了云端的，关着自动同步的不动，立即同步一个账号的）、「所有账号的浏览器」那一页（`browsersPage`：列哪些、说几个关着、推进哪一栏、只能看的电脑没有）、「账号风控」那一页看哪一样（`riskPageModes`：默认风险检测，切换了记着，电脑只放上来一样时就是它；总览里去那一页的那一行说什么），Claude 墓碑里标套餐、来源、选属于哪个 Team（`cemeteryGroupsAndMarks`：排着队一个一个请，标好以前先照选的显示，两种分法的几组跟着变），代理中转（`relayTexts` 那几句；`relayChangesAndTests`：演示的电脑上换成网络直连、测延迟的两行、路由器那一份改优选 IP、改成优先用这个 Team 的只记下、Team 不再有的中转），在后台结束会话），
@@ -731,7 +737,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   滚到「折合金额」的账号页，Claude 那一组最后的「不在列表里的账号」，「会话与评审」展开一个、按金额排的、点开「换个账号续接」的（`cost-sessions-resume`：截完选「API」，没打开终端就停），它的评审导图（`review-map`、往下滚的 `review-map-more`、点开「更换」的 `review-map-change`、点开「并行评审怎么用」的 `review-guide`），按天、只看一台设备，紧凑的总览、ChatGPT 的、Gemini 的，出口有问题、路由器选错了节点的账号页），
   照小组件的尺寸画的小组件（`--es screen widgets|widgets-more`：Claude 的小、中、大和 ChatGPT 的小；ChatGPT、Gemini 的中，没配对过的，最矮的；深色的一张；
   `widgets` 那一页最底下、截图里看不到的地方另画一个最满的，视图超了 Glance 的上限就摆不好），
-  远程启动、远程管理、账号风控的 46 张（新建会话那一页、挑了模板以后的、选了项目的（`launch-project`）、选项目的那一页（`launch-projects`）、在里面按名字找的（`launch-projects-find`：点一个选上再回来）、再往下打开了「并行评审」的，电脑的「⋯」菜单和里面「并行评审」的两层（账号、模型）、「模型检测的阈值」的两层，换了评审账号以后的那一句提示（最长的一句，看它显示得全不全、过 8 秒还在不在：`reviewer-toast`），账号页上改别名的菜单和对话框、能管理时的账号页、Team 不再分配的账号的账号页（还有从折合金额点进来、滚到「折合金额」的），滚到「模型检测」的账号页（能请电脑检测的、只能看的）、滚到「实际模型」的 Gemini 账号页（`account-actual`），再往下「浏览器」点开的「更多」、给它选机型和系统的那一页、所有账号的浏览器，账号风控（风险检测、SafeGuard、从总览上的那一行点进去再点「Claude 墓碑」切过去的），Claude 墓碑（分组对比按套餐、按来源，只看 Max 的，已封号的几行、点「标记来源」的菜单，夜景上点了一块碑的，滚到最后的、补标记时问的那一句），重置额度、一起恢复默认别名先问的、选 Team 的，
+  远程启动、远程管理、账号风控的 47 张（新建会话那一页、挑了模板以后的、选了项目的（`launch-project`）、选项目的那一页（`launch-projects`）、在里面按名字找的（`launch-projects-find`：点一个选上再回来）、再往下打开了「并行评审」的，定时任务的九张（`schedule`、往下滚到运行和推荐的 `schedule-runs`、滑开一行的 `schedule-swipe`、改一个的 `schedule-task`、往下滚到什么时候的 `schedule-when`、点开钟的 `schedule-clock`、再把手机横过来的 `schedule-clock-wide`（放不下表盘，是两个输入框）、照推荐的加的 `schedule-new`、一次运行的 `schedule-run`；2 倍字号另有 `bigtext-schedule`、`bigtext-schedule-run`、`bigtext-schedule-task`，平板横着的 `schedule`、`schedule-task`），电脑的「⋯」菜单和里面「并行评审」的两层（账号、模型）、「模型检测的阈值」的两层，换了评审账号以后的那一句提示（最长的一句，看它显示得全不全、过 8 秒还在不在：`reviewer-toast`），账号页上改别名的菜单和对话框、能管理时的账号页、Team 不再分配的账号的账号页（还有从折合金额点进来、滚到「折合金额」的），滚到「模型检测」的账号页（能请电脑检测的、只能看的）、滚到「实际模型」的 Gemini 账号页（`account-actual`），再往下「浏览器」点开的「更多」、给它选机型和系统的那一页、所有账号的浏览器，账号风控（风险检测、SafeGuard、从总览上的那一行点进去再点「Claude 墓碑」切过去的），Claude 墓碑（分组对比按套餐、按来源，只看 Max 的，已封号的几行、点「标记来源」的菜单，夜景上点了一块碑的，滚到最后的、补标记时问的那一句），重置额度、一起恢复默认别名先问的、选 Team 的，
   调整顺序、拖了一行以后的，关了远程会话以后的列表、没结束成的提示，长按一行的菜单、左滑露出的「结束」、点了以后问的那一句：TestDriver 的
   `--es screen launch|launch-project|launch-projects|reorder|browser-pick|browsers|risk|safeguard|cemetery|manage-ask|alias-teams|alias-ask|list-manage|toast`，别的是 box.sh 经 uiautomator 找到那一处点、拖），
   api26 十四张：它的终端那两张（整页、全屏）是画不了终端的那一句说明，见「终端」，全屏那张看没有挖孔时两个小按钮放在细的那一条里；小组件那张是 Android 12 以前的画法），
@@ -745,11 +751,11 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   用不了的那一项 App 不该说），再开着动画进出一次全屏（`motion_check`：系统的动画时长放回 1 倍，按两下 Ctrl+Alt+Enter，每按一下动画开始过、挪完了（TestDriver
   `--ez sizes true` 的 `glide`、`glide end`），框挪完了是最后的大小（没有 `glide stuck`），每一格的终端只改一次大小（`view`），api37 的整页终端也这样看一遍）。回归不跑它（要测试机）：动了 `android/`，提交前跑一遍、看截图
 - 端到端：`bash android/box.sh e2e`（几分钟）。这台 Mac 上照测试机的芯片交叉编好辅助程序、`cca-test`、`suite`（musl，和 `tests/linux.sh` 一样的编法），连同源码送过去；
-  那头编 `ccaguest`（`:guest:installDist`），在临时容器里跑 `suite --module android_kit`：`kit::phone` 里和 iPhone 共用的 16 个（对照 `kit::spec`，两份通过的项数都要正好是 `KIT_CHECKS`；配对、列会话、接入、敲键、只看、
+  那头编 `ccaguest`（`:guest:installDist`），在临时容器里跑 `suite --module android_kit`：`kit::phone` 里和 iPhone 共用的 17 个（对照 `kit::spec`，两份通过的项数都要正好是 `KIT_CHECKS`；配对、列会话、接入、敲键、只看、
   配对码不对和用过的（`wrong_pin_and_used_code`）、结束会话、改名和贴图片、评审找到的在手机上定（`a_phone_decides_review_findings`）、局域网直连、远程启动、续接以前的会话（`a_phone_resumes_a_session`）、远程管理（含普通屏幕、局域网直连的开关）、
-  远程管理里 Team 的几样（`a_phone_manages_team_things`）、推送、账号的状态（Android 的另查新版本的那一项 `android`）、服务器有入口时手机经它连（`a_phone_behind_an_entry`）、会话共享的两头（`a_phone_opens_a_shared_session`、`a_phone_shares_a_session`）），Android 才有的直推 `direct_pushes_reach_the_phone`（写在 `tests/android_kit.rs` 里，用 `kit::phone` 的 `Guest`）；
-  真的 cca（送去的辅助程序）、真的服务器（`kit::relay`），手机那一头是 `ccaguest`（`CCA_ANDROID_GUEST` 指给它；没有时这 17 个跳过，所以这台 Mac 上的回归里它们是跳过的）。
-  再加模拟器里真的 App：`in_the_emulator`、`a_shared_session_in_the_emulator`、`a_launch_in_the_emulator`（`CCA_ANDROID_APK` 指着调试版，没有时跳过）。suite 的容器和模拟器的容器共用网络（`--network container:`），`adb` 连得上它；App 经 `adb reverse` 连 suite 在 127.0.0.1 上起的服务器。
+  远程管理里 Team 的几样（`a_phone_manages_team_things`）、定时任务（`a_phone_plans_tasks`）、推送、账号的状态（Android 的另查新版本的那一项 `android`）、服务器有入口时手机经它连（`a_phone_behind_an_entry`）、会话共享的两头（`a_phone_opens_a_shared_session`、`a_phone_shares_a_session`）），Android 才有的直推 `direct_pushes_reach_the_phone`（写在 `tests/android_kit.rs` 里，用 `kit::phone` 的 `Guest`）；
+  真的 cca（送去的辅助程序）、真的服务器（`kit::relay`），手机那一头是 `ccaguest`（`CCA_ANDROID_GUEST` 指给它；没有时这 18 个跳过，所以这台 Mac 上的回归里它们是跳过的）。
+  再加模拟器里真的 App：`in_the_emulator`、`a_shared_session_in_the_emulator`、`a_launch_in_the_emulator`、`a_schedule_in_the_emulator`（`CCA_ANDROID_APK` 指着调试版，没有时跳过）。suite 的容器和模拟器的容器共用网络（`--network container:`），`adb` 连得上它；App 经 `adb reverse` 连 suite 在 127.0.0.1 上起的服务器。
   每次先卸载再装；配对链接像别的 App 那样打开（系统照清单交给 App，停在「先问一句」，问的是链接里写的那台电脑；共享会话的链接也这样打开一次），再经 TestDriver 配对、
   列会话（电脑上记着的是 App 的默认名字；box 把会话的说明封给新配的手机要一会儿，重开 App 查到为止，最多 30 秒），
   小组件（`widget`：box 放上来 alice 的用量，App 写给小组件的那一份另开一份读得出来（`--ez glance true`）；`--ez widget true` 请桌面放一个，点桌面问的那一句的「添加」，
@@ -770,7 +776,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   才重建：事件日志里 MainActivity 又 onCreate 了）、换回来时一直数着；回到桌面、像系统那样关掉进程（调试版 `run-as` 发 SIGKILL）再打开接回原来那个终端；又关掉、
   先点小组件的链接（像小组件那样指名交给 MainActivity：清单对外只接配对链接）再打开照点的不接回；
   每次回来敲的字、接回以后粘贴的那一行都到了；截一张 `e2e-back`），关掉重开配对还在，密钥库自检，取消配对后服务器上没了、前台服务停了、桌面上的小组件说没配对；
-  截图：列着真会话的那一页、桌面上的小组件（配对着的、取消配对以后的）、终端、设置里「通知」那一节、拉下来的通知栏（和 shots 一样先关掉动画、状态栏用演示模式）。`a_shared_session_in_the_emulator` 照 iPhone 的 `a_shared_session_in_the_simulator`（ios.md「测试」）：没配对过电脑的 App 打开别人共享会话的链接，接进去只能看，那头停止共享就断开（截图 `e2e-shared`、`e2e-shared-over`）。`a_launch_in_the_emulator` 照 iPhone 的 `a_launch_in_the_simulator`：没写文件夹的模板，App 问有哪些项目、选一个、启动，新会话开在那里（截图 `e2e-launch`）。结果、日志、截图拿回 `android/build/e2e/`（`results.tsv`、`logs/`、`out.log`、`shots/`）。动了 `android/kit`、`android/guest`、`tests/kit/phone.rs`、协议的格式，或者 App 的配对、存储、终端、TestDriver，提交前跑
+  截图：列着真会话的那一页、桌面上的小组件（配对着的、取消配对以后的）、终端、设置里「通知」那一节、拉下来的通知栏（和 shots 一样先关掉动画、状态栏用演示模式）。`a_shared_session_in_the_emulator` 照 iPhone 的 `a_shared_session_in_the_simulator`（ios.md「测试」）：没配对过电脑的 App 打开别人共享会话的链接，接进去只能看，那头停止共享就断开（截图 `e2e-shared`、`e2e-shared-over`）。`a_launch_in_the_emulator` 照 iPhone 的 `a_launch_in_the_simulator`：没写文件夹的模板，App 问有哪些项目、选一个、启动，新会话开在那里（截图 `e2e-launch`）。`a_schedule_in_the_emulator` 照 iPhone 的 `a_schedule_in_the_simulator`：在 App 里照会话模板加一个定时任务、现在就跑、合并，改了再跑一次、不要了，删掉（截图 `e2e-schedule`）。结果、日志、截图拿回 `android/build/e2e/`（`results.tsv`、`logs/`、`out.log`、`shots/`）。动了 `android/kit`、`android/guest`、`tests/kit/phone.rs`、协议的格式，或者 App 的配对、存储、终端、TestDriver，提交前跑
 - 发布版：`bash android/box.sh release`（下面「签名和发布」：单元测试、签名和包的核对、在刚开的 api37 里开一次，截欢迎页和配对链接那一句），要这台 Mac 上的签名钥匙；release.sh 每次公开版都跑。
   调试版也开着 R8，压掉了还要用的东西 `test`、`e2e` 已经看得出大半；动了编译脚本、R8 的规则、依赖，提交前再跑一遍它
 

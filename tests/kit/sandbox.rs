@@ -98,14 +98,19 @@ impl Sandbox {
         });
     }
 
-    /// 在这个环境里跑辅助程序（`kit::harness::helper()`）：环境只有设过的那几个；要多设的、喂的输入、时限接着点下去，
-    /// 再交给 [`ran`]
-    pub fn helper<S: AsRef<OsStr>>(&self, args: impl IntoIterator<Item = S>) -> Cmd {
-        let mut cmd = Cmd::new(harness::helper());
-        cmd.args(args);
+    /// 在这个环境里跑一个程序：环境只有设过的那几个；参数、要多设的、喂的输入、时限接着点下去，再交给 [`ran`]
+    pub fn cmd(&self, program: impl AsRef<OsStr>) -> Cmd {
+        let mut cmd = Cmd::new(program);
         for (key, value) in &self.env {
             cmd.env(key, value);
         }
+        cmd
+    }
+
+    /// 同 [`Sandbox::cmd`]，跑辅助程序（`kit::harness::helper()`）
+    pub fn helper<S: AsRef<OsStr>>(&self, args: impl IntoIterator<Item = S>) -> Cmd {
+        let mut cmd = self.cmd(harness::helper());
+        cmd.args(args);
         cmd
     }
 }

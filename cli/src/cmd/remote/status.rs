@@ -1351,7 +1351,7 @@ impl Switches {
 
 /// 这台电脑的几样（手机上那台电脑的一栏）：cca 的版本（`cca`）、有新版本时是哪个（`update`，update_of）、Android 上的 App 最近一次改动的
 /// 那一版（`android`，android_of：App 比它旧时提示有新版本）、「远程会话」的开关（`remote`：之后启动的会话放不放进会话宿主，manage.rs 的
-/// `remote_on`；`inline`、`lan`：`Switches`）、能开多账号协作（`swarm`：1）、并行评审在启动会话时打开（`review_launch`：1）、能操作的手机能续接会话（`resume_launch`：1）、Mac App 页顶的
+/// `remote_on`；`inline`、`lan`：`Switches`）、能开多账号协作（`swarm`：1）、并行评审在启动会话时打开（`review_launch`：1）、能操作的手机能续接会话（`resume_launch`：1）、有定时任务（`schedule`：1）、Mac App 页顶的
 /// 那几条提示（`problems`：账号表校验不过、共享设置里有会盖掉账号代理 / 接口 / 凭证的项、文件读不了，加上 extra：后台查用量要同意、没查成，
 /// 内置代理停了）。提示只给原因码、哪个工具和共享设置里的项（来源和配置键，不带值），不给说明：说明里有路径、账号表的键、端口
 fn host_of(snap: &Dict, sw: Switches, extra: &[(String, String)], update: Option<&str>, android: Option<&str>) -> Dict {
@@ -1374,6 +1374,9 @@ fn host_of(snap: &Dict, sw: Switches, extra: &[(String, String)], update: Option
     // 能操作这台机器的手机能续接以前的会话（launch.rs，同 hello 的 resume）：旧版的 cca 不给，手机上什么都不说；给了、doc_for 却没写 `resume` 的
     // 是只让这台手机看的（4.2.6、4.2.7 是另外有个开关、没打开），手机照这个说
     d.set("resume_launch", 1);
+    // 定时任务（docs/dev/schedule.md）：手机经远程管理看、加、改、现在就跑（MANAGE 的 `schedule_…`；同 hello 的 schedule）。旧版的 cca 不给：手机上
+    // 不放「定时任务」
+    d.set("schedule", 1);
     // 「状态栏里显示本次金额」的开关（meter.rs；PROTOCOL 2.2 的 config.cost_line）：手机上远程管理能开关它
     if let Some(on) = snap.dict("config").and_then(|c| c.get("cost_line")).and_then(|v| v.as_bool()) {
         d.set("cost_line", on);
@@ -3095,6 +3098,24 @@ fn slow_note(id: &str, a: &Acct, atag: &str, aid: Option<String>, machine: &str,
         "title" => "触发了 SafeGuard", "subtitle" => format!("{} · {}", a.name, a.label),
         "body" => format!("{}建议停到 {} 再用", nth_today(today), until_text((until * 1000.0) as i64, now)),
     }
+}
+
+/// 和哪个会话、哪个账号都无关的一条通知（定时任务没开始：schedule/run.rs）推给能看这台机器的手机。写成触发 SafeGuard 的那样（没有 `kind`、没有会话）：
+/// 哪一版的 App 都照 title、subtitle、body 显示，服务器不用更新；手机上归「额度、SafeGuard 通知」那个开关。what 是哪一件事（同一件事的编号一样，
+/// 手机上只留一条）；note：给这个配对的怎么写（会话走哪台服务器、配对的密钥：看不到的账号不说是哪个，schedule/phone.rs）。没推成的不再推
+pub fn note_phones(what: &str, note: impl Fn(HubKind, &[u8]) -> local::Note) -> R<()> {
+    let (machine, now) = (peers::machine_name(), time());
+    for peer in peers::load().iter().filter(|p| p.web && p.incoming != Incoming::None) {
+        let (Some(p), Ok(srv)) = (peers::secret(&peer.pid), relay::server_of(peer.hub)?) else { continue };
+        let (id, n) = (tag(&p, &["schedule", what]), note(peer.hub, &p));
+        let doc = dict! {
+            "v" => 1, "id" => id.as_str(), "sid" => NO_SESSION, "at" => now.floor() as i64, "machine" => machine.as_str(),
+            "title" => n.title.as_str(), "subtitle" => n.subtitle.as_str(), "body" => n.body.as_str(),
+        };
+        let sealed = crypto::note_seal(&p, &peer.pid, &doc)?;
+        let _ = srv.post("push_note", &dict! { "pid" => peer.pid.as_str(), "id" => id, "note" => sealed }, TIMEOUT)?;
+    }
+    Ok(())
 }
 
 /// 新用完的一个额度窗口（这一轮要推的）
@@ -5714,7 +5735,7 @@ mod tests {
         assert_eq!(
             json_of(&h),
             concat!(
-                r#"{"cca":"3.8.0-beta.2","remote":true,"inline":true,"lan":false,"swarm":1,"review_launch":1,"resume_launch":1,"update":"3.8.1","android":"3.7.9","problems":[{"code":"table_invalid","tool":"claude"},"#,
+                r#"{"cca":"3.8.0-beta.2","remote":true,"inline":true,"lan":false,"swarm":1,"review_launch":1,"resume_launch":1,"schedule":1,"update":"3.8.1","android":"3.7.9","problems":[{"code":"table_invalid","tool":"claude"},"#,
                 r#"{"code":"settings_problems","tool":"claude","items":["settings.json:ANTHROPIC_BASE_URL","settings.local.json:env.HTTPS_PROXY"]},"#,
                 r#"{"code":"account_unreadable","tool":"codex"},{"code":"config_unreadable"},{"code":"usage_consent","tool":"codex"},"#,
                 r#"{"code":"core_down"}]}"#
@@ -5722,7 +5743,7 @@ mod tests {
         );
         assert_eq!(
             json_of(&host_of(&Dict::new(), Switches::of(None), &[], None, None)),
-            r#"{"remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"resume_launch":1}"#,
+            r#"{"remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"resume_launch":1,"schedule":1}"#,
             "没有版本、提示时只有开关"
         );
         // 私有版的令牌 GitHub 不认了：私有版上才说（换回公开版以后留着的记录不算）
@@ -5732,23 +5753,23 @@ mod tests {
         };
         assert_eq!(
             json_of(&host_of(&tok("3.8.13.1"), Switches::of(None), &[], None, None)),
-            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"resume_launch":1,"problems":[{"code":"update_token"}]}"#
+            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"resume_launch":1,"schedule":1,"problems":[{"code":"update_token"}]}"#
         );
         assert_eq!(
             json_of(&host_of(&tok("3.8.13"), Switches::of(None), &[], None, None)),
-            r#"{"cca":"3.8.13","remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"resume_launch":1}"#
+            r#"{"cca":"3.8.13","remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"resume_launch":1,"schedule":1}"#
         );
         let gone = dict! { "saved" => false, "bad" => false };
         let gone = dict! { "cca_version" => "3.8.13.1", "config" => V::Dict(dict! { "private_token" => V::Dict(gone) }) };
         assert_eq!(
             json_of(&host_of(&gone, Switches::of(None), &[], None, None)),
-            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"resume_launch":1,"problems":[{"code":"update_token"}]}"#,
+            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"resume_launch":1,"schedule":1,"problems":[{"code":"update_token"}]}"#,
             "令牌没了"
         );
         let old = dict! { "cca_version" => "3.8.13.1", "config" => V::Dict(Dict::new()) };
         assert_eq!(
             json_of(&host_of(&old, Switches::of(None), &[], None, None)),
-            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"resume_launch":1}"#,
+            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"resume_launch":1,"schedule":1}"#,
             "旧版 cca 没有这一项"
         );
         // 设置里手机上远程管理能改的（PROTOCOL 2.2 的 config）：状态栏里的本次金额、模型检测的阈值、会话限制，原样给
@@ -5761,7 +5782,7 @@ mod tests {
         };
         assert_eq!(
             json_of(&host_of(&cfg, Switches::of(None), &[], None, None)),
-            r#"{"remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"resume_launch":1,"cost_line":false,"fp_threshold":{"default":60,"tools":{"claude":70}},"session_limits":{"max":{"value":5,"default":10}}}"#
+            r#"{"remote":false,"inline":false,"lan":true,"swarm":1,"review_launch":1,"resume_launch":1,"schedule":1,"cost_line":false,"fp_threshold":{"default":60,"tools":{"claude":70}},"session_limits":{"max":{"value":5,"default":10}}}"#
         );
         let c = Ctx {
             salt: None,

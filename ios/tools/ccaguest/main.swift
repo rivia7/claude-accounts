@@ -38,6 +38,12 @@
 //                           done {text, shares: [共享]（会话已经不在了是 null）, link: {id, url, until}（只有 link 有，别的是 null）}
 //                           （共享：id, outside, name, control, waiting, until, watching, member）、pending、
 //                           consent 标题<TAB>问题<TAB>说明（退出码 2）、refused 原因码 原因、fail 原因（退出码 1）
+//   schedule 配对编号 list [--have 摘要] | log 运行 | pick 模板 | on|off|rm|run 任务 | merge 运行 | drop 运行 [--granted] |
+//     add 选项… | edit 任务 选项…   那台机器上的定时任务（Schedule.swift，RemoteClient.schedule）：经那台机器的启动器。选项：--template 模板、--preset 现成的任务、
+//                           --name 名字、--prompt 话、--dir 文件夹、--at 03:10,12:00 [--days 1,3] [--weeks 2]、--account 账号的编号|auto、--branch on|off。
+//                           stdout 一行：same、done {text, started, schedule: {digest, can_add, more, tasks, runs, presets}（没给是 null）}、
+//                           run {一次运行}、picked {none, accounts: [账号]}、pending、consent 标题<TAB>问题<TAB>说明（退出码 2）、refused 原因码 原因、
+//                           fail 原因（退出码 1）
 //   unpair 配对编号          取消配对，或者不再要别人共享来的那个会话；stdout：unpaired（服务器没问到也删本地的：told-no）
 //   paths                   这台手机到配对的机器所在的每台服务器现在怎么走（RemoteClient.paths），一台一行 JSON：{"server": 服务器的地址,
 //                           "entries": [入口 主机:端口…], "api": 请求经哪个入口发（直接连服务器的是 null）, "relay": 远程会话的连接经哪个入口}
@@ -166,7 +172,7 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
             "reviewers": reviewersJSON(s.reviewers), "review_launch": s.reviewPerSession, "resume_launch": s.resumeLaunch, "resume": s.canResume,
             "reviews": s.reviews.map(reviewedJSON), "reviews_left_out": s.reviewsLeftOut, "browser_macs": macsJSON(s.macs), "browser_all": s.browserAll,
             "browser_now": s.browserNow, "browser_now_one": s.browserNowOne,
-            "relay": s.relays.map(relayJSON), "swarm": s.swarm,
+            "relay": s.relays.map(relayJSON), "swarm": s.swarm, "schedule": s.hasSchedule,
             "risk_settings": riskSettingsJSON(s.riskSettings), "risk": hostRiskJSON(s.risk),
             "cemetery": hostCemeteryJSON(s.cemetery), "safeguard": hostSafeguardJSON(s.safeguard), "act": actualJSON(s.actualModels)]
 }
@@ -434,6 +440,36 @@ func boardEntryJSON(_ e: BoardEntry) -> [String: Any] {
 func shareJSON(_ s: SessionShare) -> [String: Any] {
     ["id": s.id, "outside": s.outside, "name": s.name, "control": s.control, "waiting": s.waiting, "until": s.until ?? NSNull(),
      "watching": s.watching, "member": s.member ?? NSNull()]
+}
+
+/// 一个定时任务、一次运行、一个现成的任务、挑账号时的一个（Schedule.swift）读成模型以后的样子
+func scheduleTaskJSON(_ t: ScheduleTask) -> [String: Any] {
+    let pick: Any = t.pick.map { ["account": $0.account ?? NSNull(), "name": $0.name ?? NSNull(), "plan": $0.plan ?? NSNull(), "why": $0.why ?? NSNull(),
+                                  "none": $0.none ?? NSNull(), "hidden": $0.hidden] as [String: Any] } ?? NSNull()
+    let retry: Any = t.retry.map { ["at": $0.atEpoch ?? NSNull(), "code": $0.code ?? NSNull(), "text": $0.text ?? NSNull()] as [String: Any] } ?? NSNull()
+    let what: [String: Any] = ["id": t.id, "name": t.name, "preset": t.preset ?? NSNull(), "prompt": t.prompt, "template": t.template, "template_name": t.templateName ?? NSNull(),
+                               "tool": t.tool ?? NSNull(), "dir": t.dir ?? NSNull()]
+    let how: [String: Any] = ["days": t.when.days, "times": t.when.times, "weeks": t.when.weeks, "when": t.whenText, "fixed": t.fixed, "account": t.account ?? NSNull(),
+                              "account_name": t.accountName ?? NSNull(), "pick": pick, "branch": t.branch]
+    return what.merging(how) { $1 }.merging(["on": t.on, "by": t.by ?? NSNull(), "next": t.nextEpoch ?? NSNull(), "retry": retry, "problem": t.problem ?? NSNull(),
+                                             "problem_text": t.problemText ?? NSNull()]) { $1 }
+}
+
+func scheduleRunJSON(_ r: ScheduleRun) -> [String: Any] {
+    let what: [String: Any] = ["id": r.id, "task": r.task, "name": r.name, "state": r.state.rawValue, "live": r.live, "manual": r.manual, "due": r.dueEpoch ?? NSNull(),
+                               "at": r.atEpoch ?? NSNull(), "began": r.beganEpoch ?? NSNull(), "over": r.overEpoch ?? NSNull(), "code": r.code ?? NSNull(), "text": r.text ?? NSNull()]
+    let who: [String: Any] = ["result": r.result, "tool": r.tool ?? NSNull(), "hidden": r.hidden, "account": r.account ?? NSNull(), "account_name": r.accountName ?? NSNull(),
+                              "plan": r.plan ?? NSNull(), "why": r.why ?? NSNull(), "dir": r.dir ?? NSNull()]
+    return what.merging(who) { $1 }.merging(["branch": r.branch ?? NSNull(), "onto": r.onto ?? NSNull(), "files": r.files, "fate": r.fate?.rawValue ?? NSNull(), "decide": r.decide,
+                                             "said": r.said, "more": r.more, "sid": r.sid ?? NSNull(), "resume": resumeJSON(r.resume), "prompt": r.prompt ?? NSNull()]) { $1 }
+}
+
+func scheduleJSON(_ s: HostSchedule) -> [String: Any] {
+    let presets = s.presets.map { p -> [String: Any] in
+        ["id": p.id, "name": p.name, "about": p.about, "edits": p.edits, "days": p.when.days, "times": p.when.times, "weeks": p.when.weeks, "when": p.whenText,
+         "prompts": p.prompts, "needs": p.needs ?? NSNull()]
+    }
+    return ["digest": s.digest, "can_add": s.canAdd, "more": s.more, "tasks": s.tasks.map(scheduleTaskJSON), "runs": s.runs.map(scheduleRunJSON), "presets": presets]
 }
 
 func turnJSON(_ t: SwarmTurn?) -> Any {
@@ -937,6 +973,74 @@ case "share":
         case .done(let text, let shares, let link):
             line("done", ["text": text, "shares": shares.map { $0.map(shareJSON) } ?? NSNull(),
                           "link": link.map { ["id": $0.id, "url": $0.url, "until": $0.until ?? NSNull()] as [String: Any] } ?? NSNull()])
+            finish(0)
+        case .pending:
+            print("pending")
+            finish(0)
+        case .consent(let title, let question, let detail):
+            print("consent \(title)\t\(question)\t\(detail)")
+            finish(2)
+        case .refused(let code, let text):
+            print("refused \(code) \(text)")
+            finish(1)
+        case .failed(let f):
+            print("fail \(f.code)")
+            finish(1)
+        }
+    }
+case "schedule":
+    guard args.count >= 3, let peer = client.peers().first(where: { $0.pid == args[1] }) else {
+        print("fail no_peer")
+        finish(1)
+    }
+    let rest = Array(args[3...])
+    let opt = { (k: String) -> String? in rest.firstIndex(of: k).flatMap { $0 + 1 < rest.count ? rest[$0 + 1] : nil } }
+    let when = opt("--at").map { at in
+        ScheduleWhen(days: opt("--days")?.split(separator: ",").compactMap { Int($0) } ?? ScheduleWhen.everyDay, times: at.split(separator: ",").map(String.init),
+                     weeks: opt("--weeks").flatMap { Int($0) } ?? 1)
+    }
+    let change = ScheduleChange(template: opt("--template"), preset: opt("--preset"), name: opt("--name"), prompt: opt("--prompt"), dir: opt("--dir"), when: when,
+                                account: opt("--account").map { $0 == "auto" ? "" : $0 }, branch: opt("--branch").map { $0 == "on" })
+    var ask: ScheduleAsk?
+    switch args[2] {
+    case "list": ask = .list(have: opt("--have"))
+    case "log": ask = rest.first.map { .log(run: $0) }
+    case "pick": ask = rest.first.map { .pick(template: $0) }
+    case "add": ask = .add(change)
+    case "edit": ask = rest.first.map { .edit(task: $0, change) }
+    case "on", "off": ask = rest.first.map { .turn(task: $0, on: args[2] == "on") }
+    case "rm": ask = rest.first.map { .remove(task: $0) }
+    case "run": ask = rest.first.map { .run(task: $0) }
+    case "merge": ask = rest.first.map { .merge(run: $0) }
+    case "drop": ask = rest.first.map { .drop(run: $0, granted: rest.contains("--granted")) }
+    default: ask = nil
+    }
+    guard let ask else {
+        say("用法：ccaguest schedule 配对编号 list [--have 摘要] | log 运行 | pick 模板 | add … | edit 任务 … | on|off|rm|run 任务 | merge 运行 | drop 运行 [--granted]")
+        exit(64)
+    }
+    Task {
+        guard let l = await client.list().first(where: { $0.peer.pid == peer.pid })?.launcher else {
+            print("fail no_launcher")
+            finish(1)
+        }
+        let line = { (head: String, j: [String: Any]) in
+            print(head + " " + String(decoding: try! JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]), as: UTF8.self))
+        }
+        switch await client.schedule(peer, launcher: l.sid, ask) {
+        case .same:
+            print("same")
+            finish(0)
+        case .done(let text, let schedule, let started):
+            line("done", ["text": text, "started": started ?? NSNull(), "schedule": schedule.map { scheduleJSON($0) as Any } ?? NSNull()])
+            finish(0)
+        case .run(let r):
+            line("run", scheduleRunJSON(r))
+            finish(0)
+        case .picked(let p):
+            line("picked", ["none": p.none ?? NSNull(),
+                            "accounts": p.accounts.map { ["id": $0.id, "name": $0.name, "plan": $0.plan ?? NSNull(), "usable": $0.usable, "code": $0.code ?? NSNull(), "why": $0.why,
+                                                          "hidden": $0.hidden] as [String: Any] }])
             finish(0)
         case .pending:
             print("pending")

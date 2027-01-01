@@ -27,6 +27,9 @@ import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteClient
 import com.cca.remote.kit.RemoteSession
+import com.cca.remote.kit.ScheduleAsk
+import com.cca.remote.kit.ScheduleFate
+import com.cca.remote.kit.ScheduleTask
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.Shortcuts
 import com.cca.remote.kit.jsonObject
@@ -37,6 +40,7 @@ import com.cca.remote.model.AccountLayout
 import com.cca.remote.model.AccountRef
 import com.cca.remote.model.AccountShelf
 import com.cca.remote.model.AppModel
+import com.cca.remote.model.AppState
 import com.cca.remote.model.AppTab
 import com.cca.remote.model.BrowserPickTarget
 import com.cca.remote.model.CostScope
@@ -52,8 +56,11 @@ import com.cca.remote.model.LaunchTarget
 import com.cca.remote.model.NoteShown
 import com.cca.remote.model.PairPhase
 import com.cca.remote.model.PastSession
+import com.cca.remote.model.RemoteMode
 import com.cca.remote.model.ReorderTarget
 import com.cca.remote.model.RiskMode
+import com.cca.remote.model.ScheduleDraft
+import com.cca.remote.model.ScheduleRunPage
 import com.cca.remote.model.SessionsMode
 import com.cca.remote.model.TerminalSession
 import com.cca.remote.model.Tip
@@ -155,6 +162,8 @@ import kotlin.math.roundToLong
  * - 会话共享（演示模式，照 iPhone 的 -screen）→ screen ready：--es screen share：「共享会话」那一页，挑了 Team 里的一台；share-control：再请电脑让它操作，
  *   停在电脑上的 cca 问的那一句；share-link：给 Team 外面的人开好了链接（问的那一句答了同意）；shared-only：没配对过电脑，只有别人共享来的会话；
  *   shared-ask：点了别人给的链接，先问一句
+ * - 定时任务（演示模式，照 iPhone 的 -screen）→ screen ready：--es screen schedule：「远程会话」切换到「定时任务」；schedule-task：点开第一个任务；schedule-new：照第一个
+ *   推荐的任务加一个；schedule-run：点开第一次改动还没定的运行。别的 --es screen 都先切回「会话」
  * - --es launch 模板编号（可以再给 --es line 开场白、--es launch-account 账号的名字）：配好以后（或者本来就配过）等启动器列出这个模板，照「新建会话」
  *   那样启动 → launch size 列 行（新会话照多大起）、launch ok 新会话的编号 / launch fail 原因码 App 说的那句话；起来了接着像 --ez attach true 那样
  *   （state open …，后面几项照样）。那台电脑的 cca 让挑账号时挑 launch-account 给的那个，没给的话能挑的只有一个时挑它，挑不出来是 launch fail no_pick。
@@ -163,6 +172,10 @@ import kotlin.math.roundToLong
  * - --es resume 会话的编号（HostResume.id；可以再给 --es launch-account 账号的名字；照 iPhone 的 -test-resume）：同上，等「会话与评审」里有这个以前的会话，
  *   照「续接」那样请电脑接着它（给了名字的照「换个账号续接」）→ resume ok 新会话的编号 / resume fail 原因码 App 说的那句话（列表里没有它是 no_past，
  *   没有叫这个名字、能换成的账号是 no_pick）；起来了接着像 --ez attach true 那样
+ * - --es schedule 模板编号（--es line 让它做什么、--es then 改成什么，里面的 \n 是换行；照 iPhone 的 -test-schedule）：配好以后（或者本来就配过）换到「定时任务」，
+ *   等 App 自己要到那台电脑的 → schedule list 几个任务 几个推荐的；照按钮做的那几样走，每做成一样说一句：照这个模板加一个 → schedule added 名字 会用哪个账号，
+ *   现在就跑、收场以后点开详情 → schedule ran 结果 改了几个文件 它说的（停 4 秒，让测试截一张），合并 → schedule merged，改成 then 的那一句 → schedule edited，
+ *   再跑一次（又是 ran），不要了 → 电脑上的 cca 先问的 schedule asks 那一句，同意了 → schedule dropped，删掉 → schedule removed；哪一步没成是 schedule fail 哪一步 App 说的那句话
  * - --ez push true（上面的都做完以后）：直推每一步说一句（Pusher、Notifier 的 spy，进程在就一直说）——push 主机 ok[ only| all][ usage| no-usage]、
  *   push 主机 原因码，listen 主机 open 信箱里几条、listen 主机 closed|error 原因、listen 主机 note 编号 shown|seen|sealed，noted 标题 | 副标题 | 正文；
  *   忘掉记着的登记，重新登记、重新连。之后开着的终端（点了通知接上的）连接的状态变一次说一次 → terminal 会话编号 connecting|open|…
@@ -181,7 +194,7 @@ object TestDriver {
     private const val TAG = "cca-test"
     private val keys = setOf(
         "run", "demo", "screen", "name", "update", "pair", "list", "unpair", "selftest", "order", "phase", "attach", "type", "paste", "keys", "wheel", "swipe", "sizes", "leave",
-        "tool", "plan", "team", "layout", "days", "scope", "account", "launch", "line", "launch-account", "dir", "resume", "push", "sample-note", "watch",
+        "tool", "plan", "team", "layout", "days", "scope", "account", "launch", "line", "launch-account", "dir", "resume", "schedule", "then", "push", "sample-note", "watch",
         "glance", "widget", "where", "step", "tips", "restore", "opened", "states", "axis", "group", "scroll",
     )
     private var activity: WeakReference<ComponentActivity>? = null
@@ -239,7 +252,8 @@ object TestDriver {
             "terminal", "terminal-full", "terminal-view", "terminal-keys", "terminal-review" -> demoTerminal(model, e.getString("screen") ?: "")
             "deck", "deck-full", "deck-keys" -> demoDeck(model, screen)
             "launch", "launch-project", "launch-projects", "reorder", "browser-pick", "browsers", "risk", "safeguard", "cemetery", "list-manage", "toast", "swarm-board", "swarm-route",
-            "share", "share-control", "share-link", "shared-only", "shared-ask" -> remotePage(model, e, screen)
+            "share", "share-control", "share-link", "shared-only", "shared-ask",
+            "schedule", "schedule-task", "schedule-new", "schedule-run" -> remotePage(model, e, screen)
             "widgets", "widgets-more" -> widgets(model, screen)
             "tutorial", "whatsnew" -> guidePage(model, e, screen)
         }
@@ -273,6 +287,7 @@ object TestDriver {
         if (e.getBoolean("order")) order(model)
         if (e.getBoolean("phase")) say("phase " + phase(model.state.value.pairing))
         if (e.getBoolean("opened")) opened(model)
+        e.getString("schedule")?.let { return schedule(model, e, it) }
         val launchId = e.getString("launch")
         val pastId = e.getString("resume")
         if (launchId != null) {
@@ -352,7 +367,7 @@ object TestDriver {
     }
 
     /**
-     * 截图用：总览看哪个工具、只看哪种套餐、按 Team 筛、紧凑的样子，折合金额按周还是按天、看哪台设备（没写的照默认：上次截图记下的不算；
+     * 截图用：总览看哪个工具、只看哪种套餐、按 Team 筛、紧凑的样子，折合金额按周还是按天、看哪台设备，「远程会话」页看会话（没写的照默认：上次截图记下的不算；
      * 只在调试版里，记在这台模拟器的设置里）
      */
     private fun pages(model: AppModel, e: Bundle) {
@@ -362,6 +377,7 @@ object TestDriver {
         model.setAccountLayout(AccountLayout.of(e.getString("layout")))
         model.setCostDays(e.getBoolean("days"))
         model.setCostScope(CostScope.of(e.getString("scope")) ?: CostScope.All)
+        model.setRemoteMode(RemoteMode.Sessions)
     }
 
     /** 截图用：换到底下的那一页（账号的几页），推进去一个账号或者「会话与评审」 */
@@ -518,7 +534,7 @@ object TestDriver {
 
     /**
      * 截图用（演示模式）：新建会话、调整顺序、给账号的浏览器选机型和系统、所有账号的浏览器、账号风控（风险检测、Claude 墓碑）、关掉远程会话以后的会话列表、结束会话没成的那一句、多账号协作的看板（展开另存了全文的那一条）、
-     * 判别器的偏好表（在改「只读代码」那一类）、会话共享的几张（见最上面）→ screen ready
+     * 判别器的偏好表（在改「只读代码」那一类）、会话共享的几张、定时任务的几张（见最上面）→ screen ready
      */
     private suspend fun remotePage(model: AppModel, e: Bundle, screen: String) {
         if (!waitFor { model.state.value.fetchedAt != null }) return say("screen fail no_list")
@@ -645,6 +661,21 @@ object TestDriver {
                 val p = s.shares.firstOrNull() ?: return say("screen fail no_share")
                 model.open(DemoShares.url(p))
             }
+            "schedule", "schedule-task", "schedule-new", "schedule-run" -> {
+                // 定时任务：要到了再截（演示里工作室的 Mac mini 有）；改、加一个等能选哪些项目问到，schedule-run 等全文（再进一次启动器：隔 3.2 秒）
+                model.setTab(AppTab.Sessions)
+                model.setSorting(false)
+                model.setRemoteMode(RemoteMode.Schedule)
+                if (!waitFor(10_000) { model.state.value.scheduleShelves.any { it.loaded } }) return say("screen fail no_schedule")
+                val shelf = model.state.value.scheduleShelves.first { it.loaded }
+                when (screen) {
+                    "schedule-task" -> shelf.tasks.firstOrNull()?.let { model.editScheduleTask(it.item, it.peer) } ?: return say("screen fail no_task")
+                    "schedule-new" -> shelf.presets.firstOrNull()?.let { model.newScheduleTask(it, shelf.peer) } ?: return say("screen fail no_preset")
+                    "schedule-run" -> shelf.runs.firstOrNull { it.item.decide }?.let { model.openScheduleRun(it.item, it.peer) } ?: return say("screen fail no_run")
+                }
+                val done = { s: AppState -> if (screen == "schedule-run") s.scheduleRunFor?.run?.prompt != null else s.projectsAsking.isEmpty() }
+                if (!waitFor(10_000) { done(model.state.value) }) return say("screen fail busy")
+            }
             "toast" -> {
                 // 结束会话没成的那一句（Mac App 的提示条）
                 model.setTab(AppTab.Sessions)
@@ -754,6 +785,84 @@ object TestDriver {
         }
         say("resume ok " + t.session.sid)
         return t
+    }
+
+    /** --es schedule（见最上面）：列表、任务、运行记录都等 App 自己去要（不替它刷新），改的都经按钮做的那几样（AppModel 的 saveScheduleTask、schedule……） */
+    private suspend fun schedule(model: AppModel, e: Bundle, template: String) {
+        val now = { model.state.value }
+        fun fail(step: String, why: String? = null) = say("schedule fail " + step + " " + (why ?: now().toast?.text ?: ""))
+        fun words(k: String) = (e.getString(k) ?: "").replace("\\n", "\n")
+        fun shelf() = now().scheduleShelves.firstOrNull { it.canAdd }
+        fun listed() = shelf()?.let { now().launcher(it.peer) }?.info?.templates?.firstOrNull { it.id == template }
+
+        /** 填好开着的那一页、存：存好了它自己关掉，给出列表里新的那一份 */
+        suspend fun save(change: (ScheduleDraft) -> ScheduleDraft): ScheduleTask? {
+            val key = now().scheduleDraft?.key
+            if (key == null) {
+                fail("page")
+                return null
+            }
+            model.updateScheduleDraft(key, change)
+            val said = now().scheduleDraft?.prompt
+            model.saveScheduleTask(key)
+            val over = waitFor(60_000) { now().scheduleDraft.let { it == null || it.error != null } }
+            val task = shelf()?.tasks?.firstOrNull { it.item.prompt == said }?.item
+            val left = now().scheduleDraft
+            if (!over || left != null || task == null) {
+                fail("save", left?.error ?: left?.lacks)
+                return null
+            }
+            return task
+        }
+
+        /** 现在就跑，等它收场，点开详情（全文要到了才有交给它的话） */
+        suspend fun run(task: ScheduleTask, p: Peer): ScheduleRunPage? {
+            val before = shelf()?.runs?.map { it.item.id }?.toSet() ?: emptySet()
+            fun over() = shelf()?.runs?.firstOrNull { it.item.id !in before && !it.item.live }?.item
+            model.schedule(ScheduleAsk.Run(task.id), p)
+            if (!waitFor(90_000) { over() != null }) {
+                fail("run")
+                return null
+            }
+            over()?.let { model.openScheduleRun(it, p) }
+            if (!waitFor(30_000) { now().scheduleRunFor?.run?.prompt != null }) {
+                fail("log", now().scheduleRunFor?.error)
+                return null
+            }
+            val page = now().scheduleRunFor ?: return null
+            say("schedule ran " + page.run.state.raw + " " + page.run.files + " " + page.run.said)
+            return page
+        }
+        model.setTab(AppTab.Sessions)
+        model.setRemoteMode(RemoteMode.Schedule)
+        if (!waitFor(90_000) { listed() != null }) return fail("list")
+        val all = shelf() ?: return fail("list")
+        val t = listed() ?: return fail("list")
+        val p = all.peer
+        say("schedule list " + all.tasks.size + " " + all.presets.size)
+        model.newScheduleTask(null, p)
+        val task = save { it.choose(t).copy(name = "整理", prompt = words("line")) } ?: return
+        say("schedule added " + task.name + " " + (task.pick?.name ?: "-"))
+        val one = run(task, p) ?: return
+        delay(4_000)
+        model.schedule(ScheduleAsk.Merge(one.run.id), p, one.key)
+        if (!waitFor(60_000) { now().scheduleRunFor?.run?.fate == ScheduleFate.Merged }) return fail("merge")
+        say("schedule merged")
+        model.closeScheduleRun()
+        model.editScheduleTask(task, p)
+        val changed = save { it.copy(prompt = words("then")) } ?: return
+        say("schedule edited")
+        val two = run(changed, p) ?: return
+        model.schedule(ScheduleAsk.Drop(two.run.id, granted = false), p, two.key)
+        if (!waitFor(60_000) { now().scheduleRunFor?.ask != null }) return fail("ask")
+        say("schedule asks " + now().scheduleRunFor?.ask?.title)
+        model.answerScheduleDrop(two.key, true)
+        if (!waitFor(60_000) { now().scheduleRunFor?.run?.fate == ScheduleFate.Dropped }) return fail("drop")
+        say("schedule dropped")
+        model.closeScheduleRun()
+        model.schedule(ScheduleAsk.Remove(task.id), p)
+        if (!waitFor(60_000) { shelf()?.tasks?.isEmpty() == true }) return fail("remove")
+        say("schedule removed")
     }
 
     /**

@@ -1,0 +1,10 @@
+{
+  "version": 1, "kind": "schedule_pick",
+  "accounts": [
+    {"account": "carol@example.com", "key": "carol@example.com", "id": "carol-example-com-4d5e6f", "plan": "Max", "usable": true, "code": "", "why": "本周的额度 9 小时 20 分后重置，还剩 64%", "five_hour_left": 88, "weekly_left": 64, "weekly_resets_epoch": 1794075600, "subscription_ends_epoch": null, "age_seconds": 240, "sessions": 0},
+    {"account": "工作", "key": "工作(bob@example.com)", "id": "bob-example-com-1a2b3c", "plan": "Ultra", "usable": true, "code": "", "why": "本周还剩 58%", "five_hour_left": null, "weekly_left": 58, "weekly_resets_epoch": 1794301200, "subscription_ends_epoch": null, "age_seconds": 240, "sessions": 1},
+    {"account": "测试", "key": "测试(dave@example.com)", "id": "dave-example-com-7a8b9c", "plan": "", "usable": false, "code": "login", "why": "要重新登录", "five_hour_left": null, "weekly_left": null, "weekly_resets_epoch": null, "subscription_ends_epoch": null, "age_seconds": null, "sessions": 0},
+    {"account": "grace@example.com", "key": "grace@example.com", "id": "grace-example-com-0d1e2f", "plan": "Pro", "usable": false, "code": "basic", "why": "基础套餐", "five_hour_left": null, "weekly_left": 91, "weekly_resets_epoch": 1794214800, "subscription_ends_epoch": null, "age_seconds": 240, "sessions": 0}
+  ],
+  "none": null
+}

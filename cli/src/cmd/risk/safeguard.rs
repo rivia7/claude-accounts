@@ -289,9 +289,11 @@ impl Guards {
     }
 }
 
-/// 启动前说的那一句（risk-preflight）。没人看着的会话（多账号协作的队员、并行评审、iPhone 登录辅助）不说
+/// 启动前说的那一句（risk-preflight）。没人看着的会话（多账号协作的队员、定时任务、并行评审、iPhone 登录辅助）不说
 pub fn at_start(tool: &Tool, k: &str, v: &V) -> Option<String> {
-    let alone = ["CCA_SWARM_WORKER", "CCA_REVIEWER", "CCA_IOS_HELPER"].iter().any(|n| getenv(n).is_some_and(|x| !x.is_empty()));
+    let alone = ["CCA_SWARM_WORKER", "CCA_SCHEDULED", "CCA_REVIEWER", "CCA_IOS_HELPER"]
+        .iter()
+        .any(|n| getenv(n).is_some_and(|x| !x.is_empty()));
     if alone || tool.kind != Kind::Claude {
         return None;
     }

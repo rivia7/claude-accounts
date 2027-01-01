@@ -71,10 +71,11 @@ pub fn hooks() -> Dict {
     d
 }
 
-/// 协作的队员另加 StopFailure：API 出错（额度用完了也是）时 Claude Code 不发 Stop、不重试，发的是它。2.1.100 起才有，不认识的事件
-/// 会弹一个挡住启动的提示（2.1.339 实测），所以只给认得它的版本加：swarm/mcp.rs 起队员前看过版本，`CCA_SWARM_WORKER` 最后一段是 `sf`
+/// 协作的队员、定时任务另加 StopFailure：API 出错（额度用完了也是）时 Claude Code 不发 Stop、不重试，发的是它。2.1.100 起才有，不认识的事件
+/// 会弹一个挡住启动的提示（2.1.339 实测），所以只给认得它的版本加：swarm/mcp.rs、schedule/run.rs 起会话前看过版本，`CCA_SWARM_WORKER`、
+/// `CCA_SCHEDULED` 最后一段是 `sf`
 fn stop_failure_on() -> bool {
-    getenv("CCA_SWARM_WORKER").is_some_and(|w| w.rsplit(':').next() == Some("sf"))
+    ["CCA_SWARM_WORKER", super::schedule::SCHEDULED].iter().any(|k| getenv(k).is_some_and(|w| w.rsplit(':').next() == Some("sf")))
 }
 
 /// StopFailure 的正文：额度用完了（`error` 是 rate_limit）直说，别的照最后那条（出错的说明）的第一行
@@ -113,6 +114,11 @@ fn clip(s: &str) -> String {
     } else {
         s.to_string()
     }
+}
+
+/// 一段回复里给人看的那一句：头一行有字的，去掉 Markdown 的记号，截短（定时任务的通知、提交说明：host/job.rs）
+pub fn gist(s: &str) -> String {
+    clip(&line(&V::str(s)))
 }
 
 /// 路径的最后一截（`${x##*/}`）
@@ -636,10 +642,9 @@ pub fn cmd_remote_hook(args: &[String]) -> R<()> {
         return Ok(());
     }
     if let Some(note) = note_for(&d) {
-        if let Some(sid) = &host {
-            let _ = notify_host(sid, &note);
-        }
-        if pop {
+        // 宿主咽下了的（定时任务：什么时候说、怎么说都归它，host/job.rs）这里也不弹
+        let taken = host.as_ref().is_some_and(|sid| notify_host(sid, &note) == Ok(true));
+        if pop && !taken {
             popup::show_wait(&note, POP_WAIT);
         }
     }

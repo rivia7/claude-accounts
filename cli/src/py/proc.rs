@@ -105,8 +105,10 @@ pub struct Cmd {
     pub stdin: In,
     pub stdout: Out,
     pub stderr: Out,
-    /// 秒；到时间杀掉（SIGKILL）
+    /// 秒（电脑睡着的时候不算）；到时间杀掉（SIGKILL）
     pub timeout: Option<f64>,
+    /// 杀掉以前先请它自己收场（SIGTERM），最多再等几秒；0 是不等
+    pub grace: f64,
     /// `start_new_session=True`
     pub new_session: bool,
 }
@@ -197,6 +199,12 @@ impl Cmd {
         self
     }
 
+    /// 到时间了先发 SIGTERM，secs 秒以后还在才杀掉：git 直接杀掉会留下 `index.lock`，以后谁也写不了那个仓库
+    pub fn gently(mut self, secs: f64) -> Cmd {
+        self.grace = secs;
+        self
+    }
+
     pub fn env(mut self, env: Vec<(String, String)>) -> Cmd {
         self.env = Some(env);
         self
@@ -239,12 +247,15 @@ impl Cmd {
         c.stdout(io_of(self.stdout));
         c.stderr(io_of(self.stderr));
         cloexec_inherited();
-        let (merge, session) = (self.stderr == Out::ToStdout, self.new_session);
-        if merge || session {
-            // stderr 并进 stdout、新的会话只能在子进程里做：只有这两种让标准库 fork（见 cloexec_inherited）
-            // SAFETY: fork 之后、exec 之前只调 dup2 和 setsid，都是可以在这里调的系统调用
+        let (merge, session, held) = (self.stderr == Out::ToStdout, self.new_session, super::signal::holding());
+        if merge || session || held {
+            // stderr 并进 stdout、新的会话、放开收着的信号只能在子进程里做：只有这几种让标准库 fork（见 cloexec_inherited）
+            // SAFETY: fork 之后、exec 之前只调 dup2、setsid 和 pthread_sigmask，都是可以在这里调的系统调用
             unsafe {
                 c.pre_exec(move || {
+                    if held {
+                        super::signal::release();
+                    }
                     if merge && libc::dup2(1, 2) < 0 {
                         return Err(io::Error::last_os_error());
                     }
@@ -268,7 +279,7 @@ impl Cmd {
     /// `subprocess.run(…)`：等它跑完（或超时杀掉）
     pub fn run(&self) -> Result<Done, ProcError> {
         let mut child = self.spawn()?;
-        let deadline = self.timeout.map(|t| super::time::monotonic() + t);
+        let deadline = self.timeout.map(|t| super::time::awake() + t);
         let input = match &self.stdin {
             In::Bytes(b) => b.clone(),
             _ => Vec::new(),
@@ -278,6 +289,11 @@ impl Cmd {
             end = wait_until(&mut child, deadline);
         }
         if end != End::Done {
+            if self.grace > 0.0 {
+                // SAFETY: 它还没有被等过（wait），进程号还是它的
+                unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+                wait_until(&mut child, Some(super::time::awake() + self.grace));
+            }
             let _ = child.kill();
             let _ = child.wait();
             return Err(if end == End::Signal { ProcError::Interrupted } else { ProcError::Timeout { stdout, stderr } });
@@ -335,7 +351,7 @@ fn pump(child: &mut Child, input: &[u8], deadline: Option<f64>) -> (Vec<u8>, Vec
         let wait_ms = match deadline {
             None => -1,
             Some(d) => {
-                let left = d - super::time::monotonic();
+                let left = d - super::time::awake();
                 if left <= 0.0 {
                     return (got_out, got_err, End::Deadline);
                 }
@@ -405,7 +421,7 @@ fn wait_until(child: &mut Child, deadline: Option<f64>) -> End {
         if super::signal::pending() {
             return End::Signal;
         }
-        let left = deadline - super::time::monotonic();
+        let left = deadline - super::time::awake();
         if left <= 0.0 {
             return End::Deadline;
         }
@@ -512,6 +528,24 @@ mod tests {
         if let ProcError::Timeout { stdout, .. } = e {
             assert_eq!(stdout, b"partial");
         }
+    }
+
+    /// 先请它自己收场，不听的到时候照样杀掉
+    #[test]
+    fn asks_before_it_kills() {
+        let bye = |trap: &str, grace: f64| {
+            let t0 = crate::py::time::monotonic();
+            let script = format!("trap '{trap}' TERM; printf up; while :; do sleep 0.05; done");
+            let e = Cmd::new(["/bin/sh", "-c", &script]).capture().timeout(0.5).gently(grace).run().unwrap_err();
+            (e.is_timeout(), crate::py::time::monotonic() - t0)
+        };
+        let dir = crate::py::shutil::TemporaryDirectory::new("cca-proc.", &crate::py::fs::gettempdir()).unwrap();
+        let lock = format!("{}/lock", dir.name);
+        std::fs::write(&lock, "").unwrap();
+        let (timeout, took) = bye(&format!("rm {lock}; exit 1"), 5.0);
+        assert!(timeout && took < 4.0 && !std::path::Path::new(&lock).exists(), "{took}");
+        let (timeout, took) = bye("", 0.3);
+        assert!(timeout && (0.7..4.0).contains(&took), "{took}");
     }
 
     #[test]

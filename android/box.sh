@@ -567,6 +567,14 @@ tap_on() { # tap_on 属性 开头：点 ui_find 找到的那一个的中间；�
 	emu shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2))
 }
 
+task_swipe() { # task_swipe 设备：定时任务的头一行（「简化新代码」）往左滑，停在露出来的「删除」那里（右边 88dp 宽）
+	local b y1 y2
+	b=$(ui_find text "简化新代码") || die "${1}：定时任务的列表里找不到「简化新代码」"
+	read -r _ y1 _ y2 <<<"$b"
+	emu shell input swipe 800 $(((y1 + y2) / 2)) 300 $(((y1 + y2) / 2)) 400
+	sleep 1
+}
+
 tap_stone() { # tap_stone 设备：Claude 墓碑的夜景上点花得最多的那块碑（用了 25 天的）。夜景读屏时是一整句，照它在卡片里几成的地方点：手机多宽都在碑上
 	local b x1 y1 x2 y2
 	b=$(ui_find content-desc "2 个在用 · 6 个已封号") || die "${1}：Claude 墓碑上找不到那张夜景"
@@ -680,6 +688,12 @@ drag_check() { # drag_check 设备：演示的会话拖动调整先后，App 说
 	[ -n "$w2" ] && [ -z "$more" ] || die "${d}：演示的第一台电脑应该是四个会话、后面一次协作的三行（${o}）"
 	sw="$w0,$w1,$w2"
 	dpi=$(emu shell wm density | tr -d '\r' | awk '{ v = $NF } END { print v }')
+	# 列表最上面有「会话」「定时任务」的切换：api26 的屏幕矮，第三行有一半在底下的标签栏下面。先把页面慢慢往上推一点（它没有 input motionevent；推完
+	# 各行在哪照 uiautomator 看到的，推得准不准没关系）
+	if [ "$d" = api26 ]; then
+		emu shell input swipe 540 1500 540 1150 2000
+		sleep 1
+	fi
 	# 排序时拖把手，连着三次（审查时找到过：列表重组以后，手势还读写组里旧的那一份状态）：第一个往下一格，第三个往上一格，再把第三个往上一格
 	drag_rows "$d" "$dpi" handle 0 1
 	expect_order "$d" "$s1,$s0,$s2,$s3,$sw"
@@ -886,6 +900,33 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 			page "$d" "$s" --es tips off
 			shot "$d-$s"
 		done
+		# 定时任务（照 iPhone 的 ios/test.sh；演示里工作室的 Mac mini 有）：任务那几行、左滑头一个露出的「删除」、往下一屏的运行和推荐的任务；点开头一个任务
+		# 改它、往下一屏的「什么时候」「账号」、点钟点弹出来的表盘（横过来的是输入框）；照头一个推荐的加一个；改动还没定的那一次运行的详情
+		page "$d" schedule --es tips off
+		shot "$d-schedule"
+		drag_up
+		shot "$d-schedule-runs"
+		page "$d" schedule --es tips off
+		task_swipe "$d"
+		shot "$d-schedule-swipe"
+		page "$d" schedule-task --es tips off
+		shot "$d-schedule-task"
+		drag_up
+		shot "$d-schedule-when"
+		tap_on text "03:10" || die "${d}：改定时任务那一页上找不到「几点」"
+		sleep 1
+		shot "$d-schedule-clock"
+		# 手机横过来（App 自己换，框还开着）：放不下表盘，是两个输入框
+		emu shell settings put system accelerometer_rotation 0
+		emu shell settings put system user_rotation 1
+		sleep 2
+		shot "$d-schedule-clock-wide"
+		emu shell settings put system user_rotation 0
+		sleep 2
+		for s in schedule-new schedule-run; do
+			page "$d" "$s" --es tips off
+			shot "$d-$s"
+		done
 		# 总览上点那台电脑名字下面的「账号风控」：推进去；那一页标题下面点「Claude 墓碑」：切换过去（切换那一排还在原处）
 		page "$d" accounts --es tips off
 		tap_on text "账号风控" || die "${d}：总览上找不到「账号风控」那一行"
@@ -1040,6 +1081,15 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		# 会话列表：每个会话的名字、目录、内容简介都写得下
 		app --ez demo true --es screen sessions
 		shot "$d-bigtext-sessions"
+		# 定时任务：开关、「接入」到了字的下面，运行的结果写全了；七天排成两行
+		page "$d" schedule --es tips off
+		drag_up
+		shot "$d-bigtext-schedule"
+		page "$d" schedule-run --es tips off
+		shot "$d-bigtext-schedule-run"
+		page "$d" schedule-task --es tips off
+		drag_up
+		shot "$d-bigtext-schedule-task"
 		# 账号页往下一屏：额度一块占一行
 		page "$d" account --es tips off
 		emu shell input swipe 540 1700 540 700 600
@@ -1063,7 +1113,7 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 	emu_down
 }
 
-tablet_shots() { # 平板（tablet）：横着（这台的屏幕本来是横的）的分栏：会话列表、两格终端、全屏，总览、账号页、Claude 墓碑，按快捷键（keys_check），进出全屏的动画（motion_check）；
+tablet_shots() { # 平板（tablet）：横着（这台的屏幕本来是横的）的分栏：会话列表、两格终端、全屏，总览、账号页、Claude 墓碑、定时任务，按快捷键（keys_check），进出全屏的动画（motion_check）；
 	# 竖着的分栏（两格上下摆）、总览
 	local d=tablet s
 	emu shell settings put system accelerometer_rotation 0
@@ -1077,7 +1127,7 @@ tablet_shots() { # 平板（tablet）：横着（这台的屏幕本来是横的�
 		said 'terminal ready' 30 >/dev/null || die "${d}：${s} 没摆好"
 		shot "$d-$s"
 	done
-	for s in accounts account cemetery; do
+	for s in accounts account cemetery schedule schedule-task; do
 		page "$d" "$s"
 		shot "$d-$s"
 	done

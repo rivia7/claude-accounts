@@ -32,6 +32,8 @@ protocol Backend: AnyObject {
     func swarm(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> SwarmReply
     /// 会话共享（CcaRemoteKit 的 Share.swift，RemoteClient.sharing）：请那台电脑共享、停止共享，问它共享给了谁
     func sharing(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ShareReply
+    /// 定时任务（CcaRemoteKit 的 Schedule.swift，RemoteClient.schedule）：问那台电脑有哪些、最近怎么样，请它加、改、开关、现在就跑、合并或者不要改动
+    func schedule(peer: Peer, launcher: HostLauncher, ask: ScheduleAsk) async -> ScheduleReply
     /// 给会话起别名（CcaRemoteKit 的 RemoteClient.rename：进这个会话，头一帧是 RENAME，等宿主回话）；空的是去掉。只给 SessionInfo.canRename 的会话用
     func rename(peer: Peer, session: RemoteSession, alias: String) async -> RenameResult
     /// 这台手机在这台服务器上的指纹（电脑那头 `cca remote peers` 看得到同一个）
@@ -134,6 +136,10 @@ final class LiveBackend: Backend {
 
     func sharing(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ShareReply {
         await client.sharing(peer, launcher: launcher.sid, op: op)
+    }
+
+    func schedule(peer: Peer, launcher: HostLauncher, ask: ScheduleAsk) async -> ScheduleReply {
+        await client.schedule(peer, launcher: launcher.sid, ask)
     }
 
     func rename(peer: Peer, session: RemoteSession, alias: String) async -> RenameResult {

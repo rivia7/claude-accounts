@@ -3,7 +3,7 @@
 // （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、开关普通屏幕和局域网直连、开关状态栏里的本次金额、换 Codex 自动审查的等效模型、改别名、恢复默认别名
 // （一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值、改会话限制、换并行评审的账号、
 // 备份和恢复账号浏览器的资料（一个账号的、所有账号一次）、和云端自动同步、换账号浏览器的配置、给它指定机型和系统、跟不跟着自动更新内核、代理中转（换、测速、填优选 IP、测延迟：Relay.swift）；
-// 多账号协作的看板、判别器的偏好表启动器自己答（Board.swift）；把会话共享给 Team 里的设备、给 Team 外面的人一个只能看的链接（Share.swift）。
+// 多账号协作的看板、判别器的偏好表启动器自己答（Board.swift）；把会话共享给 Team 里的设备、给 Team 外面的人一个只能看的链接（Share.swift）；定时任务（Schedule.swift）。
 // 格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 import Foundation
 
@@ -135,6 +135,8 @@ public enum ManageOp: Equatable, Sendable {
     case shareLink(session: String, life: ShareLife, granted: Bool)
     /// 停止一个共享（cca remote unshare 编号）：id 是 SessionShare.id
     case unshare(id: String)
+    /// 定时任务的哪一样（Schedule.swift），回话经 RemoteClient.schedule 读
+    case schedule(ScheduleAsk)
 
     /// 别名最多几个字（按 Unicode 码位数，和辅助程序的 chars().count() 一样）
     public static let aliasMax = 64
@@ -142,8 +144,8 @@ public enum ManageOp: Equatable, Sendable {
     public static let orderMax = 64
     /// 一次最多共享给几台（辅助程序 share.rs 的 PER_SESSION：一个会话最多共享给这么多）
     public static let shareMax = 8
-    /// MANAGE 的内容最长多少个字节
-    static let payloadMax = 4096
+    /// MANAGE 的内容最长多少个字节（4.2.7 及以前的 cca 是 4096：只有定时任务的会超过，它们不认那几样）
+    static let payloadMax = 16384
     /// 模型检测的阈值能设多少（百分之几：辅助程序 fingerprint/threshold.rs 的 MIN～MAX）
     public static let thresholdRange = 1...99
     /// 会话限制的一项能设多少（辅助程序 session/limit.rs 的 KNOBS 里最大的那个 max）
@@ -387,6 +389,9 @@ public enum ManageOp: Equatable, Sendable {
         case .unshare(let id):
             guard lowerHex(id, 32) else { return nil }
             s += "\"unshare\",\"id\":\"\(id)\""
+        case .schedule(let ask):
+            guard let f = ask.fields else { return nil }
+            s += f
         }
         let b = Bytes(utf8: s + "}")
         return b.count <= Self.payloadMax ? b : nil
@@ -443,10 +448,11 @@ extension ManageResult: LauncherReply {}
 
 enum ManageWait {
     /// 从要票据算起，最多等这么久（秒）：比那台电脑等命令的 15 秒（ops.rs 的 WAIT）长，它先回的 pending 等得到。代理中转的测速、测延迟，一键备份、
-    /// 和云端同步浏览器、共享会话（要问 Team 的服务器）那台电脑等 75 秒（WAIT_TEST：没做成的原因、测出来的延迟、开好的链接只在回话里）
+    /// 和云端同步浏览器、共享会话（要问 Team 的服务器）、定时任务里慢的那几样那台电脑等 75 秒（WAIT_TEST：没做成的原因、测出来的延迟、开好的链接只在回话里）
     static func timeout(_ op: ManageOp) -> Double {
         switch op {
         case .relaySpeed, .relayTest, .browserBackupAll, .browserSyncNow, .share, .shareLink: return 90.0
+        case .schedule(let ask) where ask.slow: return 90.0
         default: return 30.0
         }
     }

@@ -756,8 +756,9 @@ if let st = v["status"] as? [String: Any] {
     check(s?.inlineOn == true && s?.lanOn == false && s?.reviewPerSession == true,
           "那台电脑的普通屏幕、局域网直连开关，并行评审启动时才打开：\(String(describing: s?.inlineOn)) \(String(describing: s?.lanOn)) \(String(describing: s?.reviewPerSession))")
     let old = HostStatus(json: ["v": 1], age: 0, received: now)
-    check(s?.resumeLaunch == true && s?.canResume == true && old?.resumeLaunch == false && old?.canResume == false,
-          "那台电脑能让手机续接会话、让这台手机续接；旧版的宿主不给")
+    check(s?.resumeLaunch == true && s?.canResume == true && s?.hasSchedule == true
+          && old?.resumeLaunch == false && old?.canResume == false && old?.hasSchedule == false,
+          "那台电脑能让手机续接会话、让这台手机续接，有定时任务；旧版的宿主不给")
     check(s?.ccaVersion == wm["cca"] as? String && s?.update == wm["update"] as? String && s?.remoteOn == true && s?.allow == "view"
           && probs.map(\.code) == ["table_invalid", "settings_problems", "usage_consent", "core_down", "update_token"]
           && probs.map(\.tool) == ["claude", "codex", "codex", nil, nil] && probs.first?.items == [] && probs.dropFirst().first?.items == wm["items"] as? [String],
@@ -3151,6 +3152,106 @@ do {
     }
     _ = done.wait(timeout: .now() + 10)
     check(att.readOnly && why.value == "no_session", "别人共享来的：总是只看，只接得了那一个会话（别的不去问服务器）")
+}
+
+// ---- 定时任务（Schedule.swift）：MANAGE 的 schedule_…（和辅助程序 schedule/phone.rs 的 Ask::parse 认的一样）、MANAGED 的回话 ----
+schedule: do {
+    let task = "0a1b2c3d", run = "0123456789abcdef", tpl = "00000001"
+    let ask = { (a: ScheduleAsk) in mp(.schedule(a)) }
+    check(ask(.list(have: nil)) == #"{"v":1,"op":"schedule_list"}"# && ask(.list(have: run)) == #"{"v":1,"op":"schedule_list","h":"\#(run)"}"#
+          && ask(.log(run: run)) == #"{"v":1,"op":"schedule_log","id":"\#(run)"}"# && ask(.pick(template: tpl)) == #"{"v":1,"op":"schedule_pick","t":"\#(tpl)"}"#,
+          "MANAGE：看有哪些定时任务、一次运行的全部、会用哪个账号")
+    check(ask(.turn(task: task, on: true)) == #"{"v":1,"op":"schedule_on","id":"\#(task)"}"#
+          && ask(.turn(task: task, on: false)) == #"{"v":1,"op":"schedule_off","id":"\#(task)"}"#
+          && ask(.remove(task: task)) == #"{"v":1,"op":"schedule_rm","id":"\#(task)"}"# && ask(.run(task: task)) == #"{"v":1,"op":"schedule_run","id":"\#(task)"}"#,
+          "MANAGE：打开、关掉、删掉、现在就跑")
+    check(ask(.merge(run: run)) == #"{"v":1,"op":"schedule_merge","id":"\#(run)"}"#
+          && ask(.drop(run: run, granted: false)) == #"{"v":1,"op":"schedule_drop","id":"\#(run)"}"#
+          && ask(.drop(run: run, granted: true)) == #"{"v":1,"op":"schedule_drop","id":"\#(run)","g":"schedule_drop"}"#,
+          "MANAGE：合并、不要那些改动（同意了带 g）")
+    check(ask(.add(ScheduleChange(template: tpl, preset: "prompt-audit"))) == #"{"v":1,"op":"schedule_add","t":"\#(tpl)","p":"prompt-audit"}"#,
+          "MANAGE：照现成的任务加一个")
+    let whole = ScheduleChange(template: tpl, name: " 整理 ", prompt: " /simplify\n说\"清楚\"\t\\ ", dir: "~/w",
+                               when: ScheduleWhen(days: [1, 3], times: ["03:10", "12:00"], weeks: 2), account: "", branch: false)
+    check(ask(.add(whole))
+            == #"{"v":1,"op":"schedule_add","t":"\#(tpl)","n":"整理","l":"/simplify\n说\"清楚\"\t\\","d":"~/w","days":[1,3],"at":["03:10","12:00"],"w":2,"a":"auto","br":false}"#,
+          "MANAGE：自己写的加一个（首尾的空白去掉，换行、tab 写成两个字符的）")
+    check(ask(.edit(task: task, ScheduleChange(account: macc, branch: true)))
+            == #"{"v":1,"op":"schedule_edit","id":"\#(task)","a":"\#(macc)","br":true}"#, "MANAGE：改一个，只写改了的")
+    let late = { (w: ScheduleWhen) in ScheduleAsk.edit(task: task, ScheduleChange(when: w)) }
+    let bad: [ScheduleAsk] = [
+        .list(have: "x"), .log(run: task), .pick(template: "claude"), .turn(task: run, on: true), .remove(task: ""), .merge(run: task),
+        .add(ScheduleChange(preset: "simplify")), .add(ScheduleChange(template: tpl)), .add(ScheduleChange(template: tpl, prompt: "x")),
+        .add(ScheduleChange(template: tpl, preset: "Simplify!")), .edit(task: task, ScheduleChange()),
+        .edit(task: task, ScheduleChange(preset: "simplify")), .edit(task: task, ScheduleChange(name: " ")),
+        .edit(task: task, ScheduleChange(name: String(repeating: "长", count: 41))), .edit(task: task, ScheduleChange(prompt: "a\u{1b}b")),
+        .edit(task: task, ScheduleChange(dir: "")), .edit(task: task, ScheduleChange(account: "甲")),
+        late(ScheduleWhen(days: [], times: ["03:00"])), late(ScheduleWhen(days: [8], times: ["03:00"])), late(ScheduleWhen(days: [1, 1], times: ["03:00"])),
+        late(ScheduleWhen(days: [1], times: [])), late(ScheduleWhen(days: [1], times: ["3:00"])), late(ScheduleWhen(days: [1], times: ["24:00"])),
+        late(ScheduleWhen(days: [1], times: ["03:60"])), late(ScheduleWhen(days: [1], times: ["03:00"], weeks: 5)),
+    ]
+    check(bad.allSatisfy { ManageOp.schedule($0).payload == nil }, "MANAGE：编号、时间、名字、话样子不对的，没说照哪个模板、做什么的，什么都没改的都不发")
+    // 最长的一句话（4000 个字、12000 个字节）加上最长的路径也发得出去；再长一点的不发
+    let wide = String(repeating: "😀", count: 2666) + String(repeating: "\n", count: 1333) + "x"
+    let far = "/" + String(repeating: "a", count: 1023)
+    check(ScheduleChange.promptOK(wide) && (ask(.add(ScheduleChange(template: tpl, name: String(repeating: "长", count: 40), prompt: wide, dir: far))) ?? "").utf8.count > 14000
+          && !ScheduleChange.promptOK(String(repeating: "字", count: 4001)) && !ScheduleChange.promptOK(String(repeating: "😀", count: 3001)) && !ScheduleChange.promptOK(" \n"),
+          "MANAGE：最长的一句话也放得下")
+    check(ManageWait.timeout(.schedule(.pick(template: tpl))) == 90 && ManageWait.timeout(.schedule(.merge(run: run))) == 90
+          && ManageWait.timeout(.schedule(.drop(run: run, granted: true))) == 90 && ManageWait.timeout(.schedule(.run(task: task))) == 30
+          && ManageWait.timeout(.schedule(.list(have: nil))) == 30, "定时任务里慢的那几样多等一会儿")
+
+    let read = { (j: [String: Any]) in ScheduleReply.parse(Bytes(try! JSONSerialization.data(withJSONObject: j.merging(["v": 1]) { $1 }))) }
+    let said = { (j: [String: Any]) in read(j.merging(["ok": true]) { $1 }) }
+    let t1: [String: Any] = ["id": task, "name": "简化新代码\u{7}", "preset": "simplify", "prompt": "/simplify {新提交}\n说清楚", "template": tpl,
+                             "template_name": "日常", "tool": "claude", "dir": "~/w", "days": [1, 2, 9], "times": ["03:10", "25:00"], "weeks": 1, "when": "周一、周二 03:10",
+                             "pick": ["account": macc, "account_name": "工作", "plan": "Max 20x", "why": "本周还剩 80%"], "branch": true, "on": true, "by": "我的 iPhone",
+                             "next_epoch": 1794000000, "retry": ["at_epoch": 1793990000, "code": "quota", "text": "额度都不够了"]]
+    let t2: [String: Any] = ["id": "0a1b2c3e", "name": "查依赖", "prompt": "x", "template": "x", "fixed": true, "days": [7], "times": ["09:00"], "weeks": 9, "when": "周日 09:00",
+                             "branch": false, "on": false, "problem": "no_template", "problem_text": "模板没有了"]
+    let r1: [String: Any] = ["id": run, "task": task, "name": "简化新代码", "state": "done", "live": false, "manual": true, "at_epoch": 1793900000, "began_epoch": 1793900010,
+                             "over_epoch": 1793900600.5, "tool": "claude", "account": macc, "account_name": "工作", "plan": "Max 20x", "why": "本周还剩 80%", "dir": "~/w",
+                             "branch": "cca-schedule/x", "onto": "main", "files": 3, "decide": true, "result": "做完了，改了 3 个文件（还没合并）", "said": "理顺了\n\n三处", "more": true,
+                             "resume": [macc2, macc]]
+    let r2: [String: Any] = ["id": "1123456789abcdef", "task": task, "name": "简化新代码", "state": "working", "live": true, "manual": false, "due_epoch": 1793990000, "at_epoch": 1793990001,
+                             "hidden": true, "tool": "agy", "result": "正在做", "decide": false]
+    let p1: [String: Any] = ["id": "simplify", "name": "简化新代码", "about": "把新代码理顺", "edits": true, "days": [1, 2, 3, 4, 5], "times": ["03:10"], "weeks": 1, "when": "工作日 03:10",
+                             "prompts": ["claude": "/simplify {新提交}", "gemini": "x", "codex": " "]]
+    let whole1: [String: Any] = ["h": run, "add": true, "tasks": [t1, t2, ["id": "x"]], "runs": [r2, r1, ["id": 5]], "more": 4, "presets": [p1, ["id": "A"]]]
+    guard case .done(let text, let doc?, let started)? = said(["schedule": whole1, "text": "加好了：「简化新代码」", "started": run]) else {
+        check(false, "MANAGED：定时任务的那一份读得出来")
+        break schedule
+    }
+    check(text == "加好了：「简化新代码」" && started == run && doc.digest == run && doc.canAdd && doc.more == 4 && doc.tasks.map(\.id) == [task, "0a1b2c3e"]
+          && doc.runs.map(\.id) == ["1123456789abcdef", run] && doc.presets.map(\.id) == ["simplify"], "MANAGED：定时任务的那一份（编号不对的不要）、做完说的那句、是哪一次")
+    let a = doc.tasks[0], b = doc.tasks[1]
+    check(a.name == "简化新代码" && a.prompt == "/simplify {新提交}\n说清楚" && a.when == ScheduleWhen(days: [1, 2], times: ["03:10"]) && a.whenText == "周一、周二 03:10"
+          && !a.fixed && a.pick?.name == "工作" && a.pick?.account == macc && a.pick?.hidden == false && a.by == "我的 iPhone" && a.retry?.text == "额度都不够了" && a.nextEpoch == 1794000000,
+          "定时任务：名字、话（留着换行）、什么时候、会用哪个账号、等着再试的")
+    check(b.fixed && b.account == nil && b.accountName == nil && b.pick == nil && b.template == "" && b.tool == nil && b.when.weeks == 4 && !b.on && b.nextEpoch == nil
+          && b.problemText == "模板没有了", "定时任务：指定了一个看不到的账号、模板没有了的")
+    let done = doc.runs[1], other = doc.runs[0]
+    check(done.state == .done && done.manual && done.resume == HostResume(id: macc2, account: macc) && done.sid == nil && done.files == 3 && done.decide && done.fate == nil
+          && done.said == "理顺了\n\n三处" && done.more && done.prompt == nil && done.overEpoch == 1793900600.5 && doc.runs(of: task).count == 2,
+          "一次运行：做得怎么样、改了几个文件、怎么续接")
+    check(other.hidden && other.account == nil && other.state == .working && other.live && other.said.isEmpty && !other.decide, "一次运行：用看不到的账号跑的只说有这一次")
+    check(doc.presets[0].prompts == ["claude": "/simplify {新提交}"] && doc.presets[0].prompt("codex") == nil && doc.presets[0].edits && doc.preset("simplify") != nil,
+          "现成的任务：认得的工具、有话的才算做得了")
+    let one = said(["run": r1.merging(["prompt": "/simplify a..b", "said": String(repeating: "长", count: 500), "more": false, "fate": "merged"]) { $1 }])
+    guard case .run(let full)? = one else { check(false, "MANAGED：一次运行的全部"); break schedule }
+    check(full.prompt == "/simplify a..b" && full.said.count == 500 && full.fate == .merged && said(["run": ["id": "x"] as [String: Any]]) == nil, "MANAGED：一次运行的全部")
+    guard case .picked(let picked)? = said(["pick": ["accounts": [["usable": true, "hidden": true], ["account": macc, "account_name": "工作", "plan": "Pro", "usable": false, "code": "basic",
+                                                                                                     "why": "基础套餐"], ["account": "x"]]] as [String: Any]]) else {
+        check(false, "MANAGED：会用哪个账号")
+        break schedule
+    }
+    check(picked.accounts.map(\.hidden) == [true, false] && picked.accounts.map(\.usable) == [true, false] && picked.accounts[1].code == "basic" && picked.none == nil,
+          "MANAGED：会用哪个账号（看不到的只说有一个）")
+    let ask1 = { (item: String) in read(["ok": false, "code": "consent", "item": item, "title": "不要这些改动", "question": "删掉吗？", "detail": "找不回来", "text": "要先同意"]) }
+    check(said(["same": true]) == .same && said(["pending": true]) == .pending && said(["text": "关掉了"]) == .done(text: "关掉了", schedule: nil, started: nil)
+          && ask1("schedule_drop") == .consent(title: "不要这些改动", question: "删掉吗？", detail: "找不回来") && ask1("reset_credit") == .refused(code: "host_consent", text: "")
+          && read(["ok": false, "code": "no_launch", "text": "还不能"]) == .refused(code: "no_launch", text: "还不能") && ScheduleReply.parse(Bytes(utf8: "好了")) == nil,
+          "MANAGED：没变、一时没做完、没带列表的、要先同意的、没做的")
 }
 
 print("通过 \(passed)，失败 \(failed)")

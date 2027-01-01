@@ -13,6 +13,7 @@ use kit::harness::{self, Ctx, Module};
 use kit::json::{self, Value};
 use kit::proc::{Child, Cmd, Session, Stdio};
 use kit::sandbox::{self, ident, Sandbox};
+use kit::term::Term;
 use kit::{case, crypto, list, obj};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
@@ -31,6 +32,10 @@ pub const MODULE: Module = Module {
         case!(limits_and_asks_stop_the_turn),
         case!(codex_and_agy_workers),
         case!(the_lead_leaving_ends_the_workers),
+        case!(a_worker_that_just_stops),
+        case!(a_worker_nobody_speaks_for),
+        case!(a_worker_on_another_branch),
+        case!(no_worker_after_the_end),
         case!(the_board_is_shared),
         case!(hooks_hand_each_member_the_new_lines),
         case!(the_judge_advises),
@@ -523,7 +528,9 @@ fn only_the_lead_gets_the_tools(t: &mut Ctx) {
 }
 
 fn workers_do_the_work(t: &mut Ctx) {
-    let fx = Fx::new(t);
+    let mut fx = Fx::new(t);
+    // 定时任务的会话里开的协作：队员也带着这个标记，一样安排不了以后的事（remote/schedule.rs 的 `INSIDE`）
+    fx.sb.set_env("CCA_IN_SCHEDULE", "0123456789abcdef");
     let mut lead = Lead::spawn(&fx);
     let (id, seal) = fx.open(lead.pid(), "2", &["claude:乙", "claude:丙", "codex:丁", "agy:戊"]);
     lead.begin(&id, &seal);
@@ -564,6 +571,7 @@ fn workers_do_the_work(t: &mut Ctx) {
     assert_eq!(env.get("CCA_SWARM_WORKER").map(Value::str), Some(format!("{id}:w1:sf").as_str()), "认 StopFailure 的版本");
     assert_eq!(env.get("CCA_REMOTE").map(Value::str), Some("1"));
     assert!(!env.contains_key("LEAD_ONLY") && env.contains_key("CCA_HOME"), "{}", a["env"].compact());
+    assert_eq!(env.get("CCA_IN_SCHEDULE").map(Value::str), Some("0123456789abcdef"));
     assert_eq!(fx.git(&["worktree", "list", "--porcelain"]).matches("worktree ").count(), 2);
     assert!(fsx::read_text(fx.repo.join(".git").join("info").join("exclude")).contains("/.cca-swarm/"));
     // 等：做完了，带着回复的开头；读全文；看改动
@@ -815,6 +823,166 @@ fn the_lead_leaving_ends_the_workers(t: &mut Ctx) {
     // 编号的开头对不上、不止一个
     let r = fx.run(&["swarm-stop", "zzzz"]);
     assert!(r.code != 0 && r.err.contains("没有编号以 zzzz 开头的协作"), "{}", r.err);
+    // 仓库的文件夹不在了（搬走了，或者在没插着的盘上）：说一句，记录删掉，队员留下的不去找
+    std::fs::rename(&fx.repo, fx.sb.home.join("搬走了")).unwrap();
+    let r = sandbox::ran(fx.sb.helper(["swarm-clean", &id8]).cwd(&fx.sb.home).timeout(secs(60)));
+    assert!(r.code == 0 && r.out.contains("仓库不在了（") && r.out.contains(&format!("协作 {id} 的记录也删了")), "{r:?}");
+    assert!(!fx.sb.cca.join("swarm").join(&id).exists());
+    assert!(fx.sb.home.join("搬走了/.cca-swarm").join(format!("{id8}-w2/b.txt")).exists());
+}
+
+/// 用户打断了的（做到一半按 Esc、在确认框上选了「不许」），钩子都不跑：照会话记录认，领队马上知道是用户不让它做的。停在确认上、有人接进它的会话
+/// 答了的又在干活了，做完再报一次
+fn a_worker_that_just_stops(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    let mut lead = Lead::spawn(&fx);
+    let (id, seal) = fx.open(lead.pid(), "", &["claude:乙", "codex:丁"]);
+    lead.begin(&id, &seal);
+    for (tool, who) in [("claude", "乙"), ("codex", "丁")] {
+        let task = "@write a.txt 一\n@esc";
+        lead.ok("swarm_start", obj! { "tool" => tool, "account" => who, "task" => task, "name" => tool });
+        let cut = |w: &Value| {
+            let hint = w.get("hint").map(Value::str).unwrap_or_default();
+            assert!(w["state"].str() == "done" && hint.starts_with("没做完：用户打断了它"), "{}", w.compact());
+        };
+        cut(&lead.wait_for(tool));
+        let line = fx.posted(&id, "看板上说是打断的", |e| e["by"].str() == tool && e["kind"].str() == "result");
+        let said = line["text"].str();
+        assert!(said.starts_with("没做完：用户打断了它") && said.ends_with("；改了 a.txt"), "{said}");
+        assert!(lead.ok("swarm_diff", obj! { "worker" => tool })["text"].str().contains("a.txt"));
+        lead.ok("swarm_send", obj! { "worker" => tool, "text" => "@ask" });
+        assert_eq!(lead.wait_for(tool)["state"].str(), "ask");
+        let rec = fx.record(&id);
+        let sid = rec["workers"].list().iter().find(|w| w["name"].str() == tool).unwrap()["sid"].str();
+        let mut v = Term::start(&mut fx.sb.helper(["remote-attach", sid]), 30, 100);
+        v.expect("<ask 2>");
+        v.send(format!("\x1b[200~@until {tool}\n@reply 答了\x1b[201~\r"));
+        v.expect("<turn 3>");
+        let state = |lead: &mut Lead| {
+            let all = lead.ok("swarm_status", obj! {});
+            all["workers"].list().iter().find(|w| w["name"].str() == tool).unwrap()["state"].str().to_string()
+        };
+        wait_for("又在干活了", secs(10), || state(&mut lead) == "working");
+        fsx::write(fx.sb.home.join(tool), "");
+        let got = lead.wait_for(tool);
+        assert_eq!((got["state"].str(), got["reply_head"].str()), ("done", "答了"), "{}", got.compact());
+        assert!(got.get("hint").is_none(), "{}", got.compact());
+        lead.ok("swarm_send", obj! { "worker" => tool, "text" => "@ask" });
+        assert_eq!(lead.wait_for(tool)["state"].str(), "ask");
+        v.expect("<ask 4>");
+        v.send("@no\r");
+        v.expect("<no 4>");
+        cut(&lead.wait_for(tool));
+        // 接着派给它：记录里最后还是上一次的打断，不算这一轮的
+        lead.ok("swarm_send", obj! { "worker" => tool, "text" => "@sleep 4\n@reply 换个做法" });
+        let got = lead.wait_for(tool);
+        assert_eq!((got["state"].str(), got["reply_head"].str()), ("done", "换个做法"), "{}", got.compact());
+    }
+    finish(&fx, &id);
+}
+
+/// 停住了、没有钩子来说的：启动时问的哪一样上、用户关了钩子的确认框上，都算在等用户，推一条；一个字都没回就按了 Esc 的，记录里看不出来，停够了当它
+/// 停下来，领队不会一直等
+fn a_worker_nobody_speaks_for(t: &mut Ctx) {
+    let mut fx = Fx::new(t);
+    fx.sb.set_env("CCA_SWARM_STUCK", "2").set_env("CCA_SWARM_QUIET", "4");
+    let mut lead = Lead::spawn(&fx);
+    let (id, seal) = fx.open(lead.pid(), "", &["claude:乙"]);
+    lead.begin(&id, &seal);
+    let task = "@dialog 要不要用这个 MCP 服务\n@reply 好了";
+    lead.ok("swarm_start", obj! { "tool" => "claude", "account" => "乙", "task" => task, "name" => "w" });
+    let stuck = |w: &Value, head: &str, last: &str| {
+        let note = w["note"].str();
+        assert!(w["state"].str() == "ask" && note.starts_with(head) && note.contains(last), "{}", w.compact());
+        assert!(w["hint"].str().starts_with("在等用户确认"), "{}", w.compact());
+    };
+    stuck(&lead.wait_for("w"), "打开了，但一直没开始做，停在：", "要不要用这个 MCP 服务");
+    let rec = fx.record(&id);
+    let mut v = Term::start(&mut fx.sb.helper(["remote-attach", rec["workers"].list()[0]["sid"].str()]), 30, 100);
+    v.expect("要不要用这个 MCP 服务");
+    v.send("\r");
+    let got = lead.wait_for("w");
+    assert_eq!((got["state"].str(), got["reply_head"].str()), ("done", "好了"), "{}", got.compact());
+    lead.ok("swarm_send", obj! { "worker" => "w", "text" => "@ask quiet" });
+    stuck(&lead.wait_for("w"), "停在确认上：", "<ask 2");
+    v.expect("<ask 2>");
+    v.send("@no\r");
+    assert!(lead.wait_for("w")["hint"].str().starts_with("没做完：用户打断了它"));
+    lead.ok("swarm_send", obj! { "worker" => "w", "text" => "@esc early" });
+    v.expect("<esc 3>");
+    let all = lead.ok("swarm_status", obj! {});
+    assert_eq!(all["workers"].list()[0]["state"].str(), "working", "停着，还不知道它是不是完了：{}", all.compact());
+    assert_eq!(lead.wait_for("w")["state"].str(), "done");
+    if cfg!(target_os = "macos") {
+        let told = fsx::read_text(fx.sb.home.join("osascript.log"));
+        let count = |what: &str| told.lines().filter(|l| l.contains("Claude Code 在等你") && l.contains(what)).count();
+        assert_eq!((count("一直没开始做"), count("停在确认上")), (1, 1), "{told}");
+    }
+    finish(&fx, &id);
+}
+
+/// 队员自己换过分支的：停在你的分支上的不往那里提交，说清楚先让它切回来；自己新开的，那里的提交带回它的分支。文件夹没有了的照实说
+fn a_worker_on_another_branch(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    let git = |dir: &Path, day: &str, args: &[&str]| {
+        let mut cmd = fx.sb.cmd("/usr/bin/git");
+        cmd.args(args).cwd(dir).env("GIT_COMMITTER_DATE", day).env("GIT_CONFIG_NOSYSTEM", "1").timeout(secs(30));
+        let r = sandbox::ran(&mut cmd);
+        assert_eq!(r.code, 0, "git {args:?}：{}", r.err);
+        r.out.trim().to_string()
+    };
+    for args in [&["switch", "-q", "-c", "mine"][..], &["commit", "-q", "--allow-empty", "-m", "你的"], &["switch", "-q", "main"]]
+    {
+        git(&fx.repo, "2020-01-01T00:00:00Z", args);
+    }
+    let yours = fx.git(&["rev-parse", "mine", "main"]);
+    let mut lead = Lead::spawn(&fx);
+    let (id, seal) = fx.open(lead.pid(), "", &["claude:乙"]);
+    lead.begin(&id, &seal);
+    let task = "@write a.txt 一\n@reply 好了";
+    let w = lead.ok("swarm_start", obj! { "tool" => "claude", "account" => "乙", "task" => task, "name" => "w" });
+    lead.wait_for("w");
+    let (own, dir) = (w["branch"].str(), Path::new(w["dir"].str()));
+    let commit = obj! { "worker" => "w", "message" => "收下的" };
+    git(dir, "", &["switch", "-q", "mine"]);
+    let why = lead.refused("swarm_commit", commit.clone());
+    assert!(why.contains(&format!("没有提交：w 那里换到了分支 mine 上，先让它切回自己的分支 {own}（swarm_send）")), "{why}");
+    git(dir, "", &["switch", "-q", own]);
+    git(dir, "", &["switch", "-q", "-c", "fix/x"]);
+    git(dir, "", &["add", "a.txt"]);
+    git(dir, "", &["commit", "-q", "-m", "它自己提交的"]);
+    fsx::write(dir.join("b.txt"), "二\n");
+    assert_eq!(lead.ok("swarm_commit", commit.clone())["branch"].str(), own);
+    let log = fx.git(&["log", "--format=%s", "--name-only", &format!("main..{own}")]);
+    assert_eq!(log.lines().filter(|l| !l.is_empty()).collect::<Vec<_>>(), ["收下的", "b.txt", "它自己提交的", "a.txt"]);
+    assert_eq!((git(dir, "", &["branch", "--show-current"]).as_str(), fx.git(&["rev-parse", "mine", "main"])), (own, yours));
+    std::fs::remove_dir_all(dir).unwrap();
+    let why = lead.refused("swarm_commit", commit);
+    assert!(why.contains(&format!("没有提交：w 的 worktree 没有了（{}）", dir.display())), "{why}");
+    finish(&fx, &id);
+}
+
+/// 协作正在结束的时候又开队员（worktree 正在建）：不开，刚建的 worktree、分支也收掉
+fn no_worker_after_the_end(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    let mut lead = Lead::spawn(&fx);
+    let (id, seal) = fx.open(lead.pid(), "", &["claude:乙"]);
+    lead.begin(&id, &seal);
+    let (busy, go) = (fx.sb.home.join("在建"), fx.sb.home.join("建好"));
+    let hook = format!("#!/bin/sh\n: > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\n", text(&busy), text(&go));
+    std::fs::create_dir_all(fx.repo.join(".git/hooks")).unwrap();
+    fsx::write_script(fx.repo.join(".git/hooks/post-checkout"), &hook);
+    let start = obj! { "tool" => "claude", "account" => "乙", "task" => "x" };
+    let n = lead.ask("tools/call", obj! { "name" => "swarm_start", "arguments" => start.clone() });
+    wait_for("worktree 在建", secs(20), || busy.exists());
+    fx.ok(&["swarm-end", &id]);
+    fsx::write(&go, "");
+    let e = tool_out(&lead.answer(n, secs(30))["result"]).unwrap_err();
+    assert!(e.contains("协作刚结束了"), "{e}");
+    assert!(fx.agents().is_empty() && fx.hosts() == 0);
+    assert_eq!(fx.git(&["worktree", "list"]).lines().count(), 1);
+    assert_eq!(fx.git(&["branch", "--list", "swarm/*"]), "");
+    assert!(lead.refused("swarm_start", start).contains("已经结束了"));
 }
 
 fn the_board_is_shared(t: &mut Ctx) {

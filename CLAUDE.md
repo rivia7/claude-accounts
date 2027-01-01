@@ -86,9 +86,10 @@
   - `rename-paste.md`（别名、贴图片）、`screen-lan.md`（普通屏幕、局域网直连）、`end-session.md`（结束会话）、`resume.md`（续接：`cmd_resume`）、`share*.md`（会话共享：`remote_share`）— `cmd_remote` 的 `rename)`、`inline)`、`lan)`、`end)`，`ACC_INLINE`
   - `fingerprint.md` — 模型检测（查「降智」）：`cmd_fingerprint`、`fp_data`、`fp_one`
   - `overview.md` — 总览里上次模型检测的结论：`cmd_list`、`menu` 的 `py rows`
-  - `swarm.md` — 多账号协作（领队、队员、模板的协作）：`cmd_swarm`、`run_account` 的 `SWARM_ID`
+  - `swarm.md` — 多账号协作：`cmd_swarm`、`run_account` 的 `SWARM_ID`
   - `session-limits.md` — 会话限制：`cmd_session_limits`
-  - `risk.md`、`cemetery.md`、`safeguard.md` — 账号风控与封号防连坐：`cmd_risk`、`risk_preflight`、`_risk-sync`
+  - `schedule.md` — 定时任务：`cmd_schedule`
+  - `risk.md`、`cemetery.md`、`safeguard.md` — 账号风控：`cmd_risk`、`risk_preflight`、`_risk-sync`
   - `review*.md` — 并行评审、mod、三种工具互评：`cmd_reviewer`、`review_*`、`cca_args`
   - `browser.md`、`browser-{plans,account,sync}.md`（套餐；机型、内核；同步）、`exit-match.md`（`exit_match`）— 账号浏览器：`browser_*`、`kernel_hook`、`team_{activate,upgrade,buy,pay,browser}*`
   - `relay.md` — 代理中转、参考节点：`cmd_relay`、`relay_*`、`team_relay`、`fill_plan`、`VIRTUAL_IFACE_RE`
@@ -105,8 +106,9 @@
 - `secrets.md` — 钥匙串和密钥文件、第三方 API 的 key、备查的 key
 - `usage.md` — 查用量、额度和它的同步、周结算提醒、重置额度、登录失效、套餐档位、命令行会话登记
 - `cost.md` — 折合金额：统计和同步、状态栏的本次金额、会话用量、实际模型
-- `fingerprint.md` — 模型检测：lm-detector 的打分、交互会话里出题、结论
-- `risk.md` — 账号风控、SafeGuard、同工具关联图谱、启动前 6 级拦截与 30 天封号墓碑防连坐
+- `fingerprint.md` — 模型检测：打分、交互会话里出题、结论
+- `risk.md` — 账号风控、SafeGuard、关联图谱、启动前的拦截、Claude 墓碑
+- `schedule.md` — 定时任务（`cca schedule`）：挑账号、单独的分支、现成的任务
 - `presence.md` — 设备统计、共享记下的 API key
 - `team.md` — Team：命令、邀请、节点、服务器和部署、本机的状态、迁移、登录密码、阶段表
 - `ios-login.md` — 在 iPhone 上登录（Swipt）、实时画面
@@ -118,12 +120,12 @@
 - `clients.md` — 辅助安装 claude / codex / agy、客户端统一更新
 - `release.md` — release.sh 的步骤、先发后验、自动更新、`update_after`、检查更新、`cca gui`
 - `mail.md` — 邮箱助手（`cca mail`）
-- `remote.md` — 远程会话：宿主、配对、中转、加密、会话共享、App 的「远程会话」页、网页端、手机上的账号、Codex / agy 的通知、证书助手
+- `remote.md` — 远程会话：宿主、配对、中转、加密、会话共享、网页端、手机上的账号、Codex / agy 的通知、证书助手
 - `launch.md` — 远程启动（`cca remote launch` / `template`）、后台的启动器、无头的宿主、远程管理
-- `swarm.md` — 多账号协作（`cca swarm`）：定下来的、领队和队员、MCP 工具、实测
+- `swarm.md` — 多账号协作（`cca swarm`）：领队和队员、MCP 工具、实测
 - `review.md` — 并行评审（`cca reviewer`）：mod 和接收进程、评审的 Codex / agy
 - `ios.md` — iOS App：阶段表、和 Mac 的对照、二维码里的链接、`ccaguest`、TestFlight
-- `android.md` — Android App：阶段表、和 iPhone 的对照、测试机上的环境和版本（`android/box.sh`）、结构、版本号、测试
+- `android.md` — Android App：阶段表、和 iPhone 的对照、测试机上的环境和版本（`android/box.sh`）、结构、版本号
 - `push.md` — 推送（APNs）：宿主封给手机、Team 的服务器转、推送网关 `cca-core team-push`、部署
 - `desktop.md` — 程序坞整理、三个桌面 App 多开、启动器图标
 - `uninstall.md` — 卸载（`cca uninstall` / `cca restore`）：先后、要清掉的、不删的、测试的坑

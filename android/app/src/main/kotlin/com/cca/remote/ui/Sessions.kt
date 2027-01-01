@@ -82,6 +82,7 @@ import com.cca.remote.kit.nowEpoch
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
 import com.cca.remote.model.LaunchTarget
+import com.cca.remote.model.RemoteMode
 import com.cca.remote.model.TerminalSession
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -91,7 +92,7 @@ import kotlin.math.roundToInt
 /**
  * 会话列表（iPhone 的 SessionsView）：一台电脑一组（照配对的先后），组里是它上面这台手机能接入的会话；别人只共享给这台手机看的会话另一组，在最后
  * （ShareViews.kt 的 SharedRow）。看得见时 15 秒查一次，下拉也查。「排序」：拖动右边的把手调整会话的先后，不点它也能长按一行拖（读屏用这一行的「上移」「下移」）。那台电脑让这台手机远程启动、
- * 远程管理时，组里有「新建会话」「打开远程会话」，电脑的名字右边是「⋯」
+ * 远程管理时，组里有「新建会话」「打开远程会话」，电脑的名字右边是「⋯」。有电脑有定时任务时，顶上切换看会话还是定时任务（ScheduleViews.kt）
  */
 @Composable
 fun Sessions(model: AppModel, state: AppState, openSettings: () -> Unit) {
@@ -101,7 +102,7 @@ fun Sessions(model: AppModel, state: AppState, openSettings: () -> Unit) {
         model, state, "远程会话", openSettings,
         mark = { RemoteMark(22.dp) },
         extra = {
-            if (state.sorting || state.sortable) {
+            if (state.remoteModeShown == RemoteMode.Sessions && (state.sorting || state.sortable)) {
                 TextButton(
                     onClick = { model.setSorting(!state.sorting) },
                     // 读屏说双击做什么（iPhone 的提示是「拖动会话右边的把手调整先后」：TalkBack 只说双击以后做什么）
@@ -120,14 +121,14 @@ fun Sessions(model: AppModel, state: AppState, openSettings: () -> Unit) {
     ) {
         if (state.demo) pageItem("demo") { Box(Modifier.padding(bottom = 4.dp)) { DemoBanner(model, "会话") } }
         state.appUpdateBanner?.let { v -> pageItem("app-update") { Box(Modifier.padding(bottom = 4.dp)) { AppUpdateBanner(model, v) } } }
+        // 有电脑有定时任务：切换看会话还是定时任务（Mac App 的同一个切换）
+        if (state.scheduleOffered) pageItem("mode", top = 4.dp) { RemoteModePicker(model, state) }
+        if (state.remoteModeShown == RemoteMode.Schedule) {
+            scheduleSections(model, state, now)
+            return@TabPage
+        }
         for (p in state.peers) {
-            pageItem("h " + p.pid) {
-                // 那台电脑让这台手机远程管理时右边是「⋯」（刷新用量、统计折合金额、恢复默认别名、开关远程会话和状态栏里的本次金额）
-                Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 20.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    MachineTitle(p, state.teamTier(p.team, p), Modifier.weight(1f), viewOnly = state.listing(p)?.status?.allow == "view")
-                    if (state.manageable(p)) Box(Modifier.headerSlot()) { MachineMenu(model, state, p) }
-                }
-            }
+            pageItem("h " + p.pid) { MachineHead(model, state, p) }
             pageItem("g " + p.pid) { Machine(model, state, p, now) }
         }
         if (state.shares.isNotEmpty()) {
@@ -153,6 +154,18 @@ fun Sessions(model: AppModel, state: AppState, openSettings: () -> Unit) {
             }
         }
         pageItem("footer") { Footer(state, now) }
+    }
+}
+
+/**
+ * 一台电脑那一组上面的标题行（会话、定时任务两边都用）：那台电脑让这台手机远程管理时右边是「⋯」（刷新用量、统计折合金额、恢复默认别名、开关远程会话和状态栏
+ * 里的本次金额）
+ */
+@Composable
+internal fun MachineHead(model: AppModel, state: AppState, p: Peer) {
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 20.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        MachineTitle(p, state.teamTier(p.team, p), Modifier.weight(1f), viewOnly = state.listing(p)?.status?.allow == "view")
+        if (state.manageable(p)) Box(Modifier.headerSlot()) { MachineMenu(model, state, p) }
     }
 }
 

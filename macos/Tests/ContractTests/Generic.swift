@@ -2251,6 +2251,90 @@ func genericSwarms(_ name: String, _ d: Data) -> SwarmsDoc? {
     return doc
 }
 
+/// 定时任务的一次运行（PROTOCOL 9.8 的 `runs[]`，`schedule log <运行> --json` 也是它）：编号是 16 个十六进制字符；布尔、数字照文档；在单独的分支里做的才有仓库、分支；
+/// 改动等人定的都改了文件、还没处理；还开着的给 attach，没开始的不给
+private func genericScheduleRun(_ name: String, _ r: ScheduleRun, _ raw: [String: Any]) {
+    check("\(name) \(r.id) 编号是 16 个十六进制字符，live、manual、decide、more 是布尔，files、at_epoch 是数字",
+          ScheduleRun.idOK(r.id) && ["live", "manual", "decide", "more"].allSatisfy { isBool(raw[$0]) } && isNumber(raw["files"]) && isNumber(raw["at_epoch"]))
+    check("\(name) \(r.id) 做得怎么样有给人看的说法", !r.result.isEmpty)
+    check("\(name) \(r.id) 改动等人定的：改了文件、有分支、还没处理", !r.decide || (r.files > 0 && r.branch != nil && r.repo != nil && r.fate == nil))
+    check("\(name) \(r.id) 没做成、没开始的都说原因", ![.failed, .skipped].contains(r.state) || (r.code != nil && r.text != nil))
+    check("\(name) \(r.id) 还开着的能接入，没开始的打不开", (r.open == .attach) == (r.live && r.sid != nil) && (r.state != .skipped || r.open == nil))
+    check("\(name) \(r.id) 用了账号的说为什么是它", r.account == nil || (r.why != nil && r.accountKey != nil && r.tool != nil))
+}
+
+private func auditScheduleRun(_ a: EnumAudit, _ r: ScheduleRun) {
+    a.add("runs[\(r.id)].state", r.state)
+    a.add("runs[\(r.id)].tool", r.tool)
+    a.add("runs[\(r.id)].fate", r.fate)
+    a.add("runs[\(r.id)].open", r.open)
+}
+
+/// `cca schedule list --json`（PROTOCOL 9.8）：任务的编号是 8 个十六进制字符、不重复，几点是 HH:MM，关着的没有下一次，指定了账号的没有 `pick`；运行最近的在前；
+/// 现成的任务至少有一种工具做得了
+@discardableResult
+func genericSchedule(_ name: String, _ d: Data) -> ScheduleDoc? {
+    guard let doc = decodeOrFail(ScheduleDoc.self, name, d) else { return nil }
+    let raw = jsonObject(d) as? [String: Any] ?? [:]
+    let tasks = raw["tasks"] as? [[String: Any]] ?? [], runs = raw["runs"] as? [[String: Any]] ?? [], presets = raw["presets"] as? [[String: Any]] ?? []
+    check("\(name) version 1、kind schedule，running 是布尔", doc.version == 1 && doc.kind == "schedule" && isBool(raw["running"]))
+    check("\(name) 任务、运行、现成的任务都解码了", tasks.count == doc.tasks.count && runs.count == doc.runs.count && presets.count == doc.presets.count)
+    check("\(name) 任务的编号是 8 个十六进制字符、不重复", doc.tasks.allSatisfy { $0.id.count == 8 && $0.id.allSatisfy(\.isHexDigit) } && Set(doc.tasks.map(\.id)).count == tasks.count)
+    for (t, r) in zip(doc.tasks, tasks) {
+        check("\(name) \(t.name) on、branch 是布尔，有话、有模板，什么时候跑读得懂",
+              isBool(r["on"]) && isBool(r["branch"]) && !t.prompt.isEmpty && !t.template.isEmpty && whenOK(t.when) && !t.whenText.isEmpty, "\(t.when)")
+        check("\(name) \(t.name) 关着的没有下一次，指定了账号的没有 pick，跑不了的说原因",
+              (t.on || t.nextEpoch == nil) && (t.account == nil || t.pick == nil) && (t.problem == nil) == (t.problemText == nil))
+        if let p = t.pick { check("\(name) \(t.name) 自动挑：有账号就说为什么，没有就说为什么没有", (p.account != nil && p.why != nil) != (p.none != nil), "\(p)") }
+    }
+    let at = doc.runs.compactMap(\.atEpoch)
+    check("\(name) 运行：最近的在前，编号不重复", at == at.sorted(by: >) && Set(doc.runs.map(\.id)).count == runs.count)
+    for (r, x) in zip(doc.runs, runs) {
+        genericScheduleRun(name, r, x)
+        check("\(name) \(r.id) 列表里的话最多 400 个字", r.said.count <= 400)
+    }
+    for p in doc.presets {
+        check("\(name) 现成的「\(p.name)」：说得出做什么、什么时候跑，至少一种工具做得了",
+              !p.about.isEmpty && !p.whenText.isEmpty && whenOK(p.when) && ToolID.allKnown.contains { p.prompt($0) != nil })
+    }
+    let a = EnumAudit()
+    for t in doc.tasks { a.add("tasks[\(t.id)].tool", t.tool) }
+    for r in doc.runs { auditScheduleRun(a, r) }
+    knownEnums(name, a.unknown)
+    return doc
+}
+
+private func whenOK(_ w: ScheduleWhen) -> Bool {
+    !w.days.isEmpty && w.days == Array(Set(w.days)).sorted() && w.days.allSatisfy { (1...7).contains($0) } && (1...ScheduleWhen.weeksMax).contains(w.weeks)
+        && (1...ScheduleWhen.timesMax).contains(w.times.count) && w.times.allSatisfy { ScheduleTime($0)?.text == $0 }
+}
+
+@discardableResult
+func genericScheduleLog(_ name: String, _ d: Data) -> ScheduleRun? {
+    guard let doc = decodeOrFail(ScheduleLogDoc.self, name, d) else { return nil }
+    let raw = jsonObject(d) as? [String: Any] ?? [:], r = doc.run
+    check("\(name) version 1、kind schedule_log，全文没有截断", raw["version"] as? Int == 1 && raw["kind"] as? String == "schedule_log" && !r.more)
+    genericScheduleRun(name, r, raw)
+    let a = EnumAudit()
+    auditScheduleRun(a, r)
+    knownEnums(name, a.unknown)
+    return r
+}
+
+/// `cca schedule pick … --json`（PROTOCOL 9.8）：能用的在前面，都说为什么；用不了的有原因码，一个能用的都没有时说为什么
+@discardableResult
+func genericSchedulePick(_ name: String, _ d: Data) -> SchedulePickDoc? {
+    guard let doc = decodeOrFail(SchedulePickDoc.self, name, d) else { return nil }
+    let raw = jsonObject(d) as? [String: Any] ?? [:]
+    let rows = raw["accounts"] as? [[String: Any]] ?? []
+    check("\(name) version 1、kind schedule_pick，账号都解码了", doc.version == 1 && doc.kind == "schedule_pick" && rows.count == doc.accounts.count)
+    let usable = doc.accounts.map(\.usable)
+    check("\(name) 能用的在前面；一个能用的都没有时才说为什么没有", usable == usable.sorted { $0 && !$1 } && (doc.none != nil) == !usable.contains(true), "\(usable) \(doc.none ?? "nil")")
+    check("\(name) 每个都有键、名字、为什么，usable 是布尔，用不了的有原因码",
+          rows.allSatisfy { isBool($0["usable"]) } && doc.accounts.allSatisfy { !$0.key.isEmpty && !$0.account.isEmpty && !$0.why.isEmpty && ($0.code == nil) == $0.usable })
+    return doc
+}
+
 /// `cca swarm board <协作> --json`（PROTOCOL 9.6）：编号从 1 起、不重复、照先后，latest 不比最后一条小；谁贴的是 lead 或者队员的名字（队员的规矩），
 /// 给谁是空的、lead 或者队员的名字；一行最多 200 个字；at_epoch 是数字；叫法里没有 @（不带账号、邮箱）
 @discardableResult
@@ -2346,6 +2430,15 @@ func runGeneric() -> (hello: [String: HelloDoc], state: [String: StateDoc]) {
         case "swarms":
             genericSwarms(f, d)
             tolerance(SwarmsDoc.self, f, d) { [$0.swarms.count, $0.swarms.reduce(0) { $0 + $1.workers.count }] }
+        case "schedule":
+            genericSchedule(f, d)
+            tolerance(ScheduleDoc.self, f, d) { [$0.tasks.count, $0.runs.count, $0.presets.count] }
+        case "schedule_log":
+            genericScheduleLog(f, d)
+            tolerance(ScheduleLogDoc.self, f, d) { [$0.run.id.count] }
+        case "schedule_pick":
+            genericSchedulePick(f, d)
+            tolerance(SchedulePickDoc.self, f, d) { [$0.accounts.count] }
         case "swarm_board":
             genericSwarmBoard(f, d)
             tolerance(SwarmBoardDoc.self, f, d) { [$0.entries.count] }

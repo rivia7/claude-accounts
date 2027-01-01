@@ -39,6 +39,16 @@ pub struct Spec<'a> {
     pub opts: Vec<String>,
     /// 续接以前的会话（会话 id）：起的是 `cca resume 会话id @账号`，文件夹、给工具的参数由它定（args 不看）
     pub past: Option<String>,
+    /// 定时任务的会话（schedule/run.rs）
+    pub job: Option<Job>,
+}
+
+/// 定时任务的会话：宿主照它记这一次运行做得怎么样（host/job.rs）
+pub struct Job {
+    /// 运行的编号（schedule/record.rs）
+    pub run: String,
+    /// 会话一开始的别名（任务的名字）
+    pub name: String,
 }
 
 /// 新的会话编号
@@ -62,6 +72,9 @@ pub fn spawn_headless(s: Spec) -> Option<String> {
     let sid = s.sid;
     let mut argv: Vec<String> = vec![exe, "remote-host".into(), "--headless".into(), "--sid".into(), sid.clone()];
     argv.extend(["--size".into(), format!("{}x{}", s.size.cols, s.size.rows)]);
+    if let Some(j) = s.job {
+        argv.extend(["--job".into(), j.run, "--name".into(), j.name]);
+    }
     let detach = s.swarm.as_ref().is_some_and(|t| t.worker);
     if let Some(t) = &s.swarm {
         if detach {

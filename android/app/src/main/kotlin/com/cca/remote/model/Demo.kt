@@ -32,6 +32,8 @@ import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.Review
 import com.cca.remote.kit.ReviewDecision
 import com.cca.remote.kit.ReviewerKnob
+import com.cca.remote.kit.ScheduleAsk
+import com.cca.remote.kit.ScheduleReply
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
 import com.cca.remote.kit.SessionShare
@@ -92,6 +94,9 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
 
     /** 在终端里定过评审的意见交不交的会话：不再列它等着的意见 */
     private val reviewed = HashSet<String>()
+
+    /** 工作室的 Mac mini 上的定时任务 */
+    private val schedule = DemoSchedule(started)
 
     /** 别人只共享给这台手机看的会话（一个会话一项）；这台手机请电脑共享出去的（会话编号 → 现在给了谁） */
     private val incoming = ArrayList<Peer>()
@@ -205,8 +210,11 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     )
                     else -> emptyList()
                 }
-            val listed = synchronized(this) { (sessions + launched.filter { it.pid == p.pid }.map { it.session }).filter { it.sid !in ended }.map { dressed(it) } }
             val status = statusOf(p)
+            val listed = synchronized(this) {
+                takeScheduled(p, status)
+                (sessions + launched.filter { it.pid == p.pid }.map { it.session }).filter { it.sid !in ended }.map { dressed(it) }
+            }
             PeerListing(p, gone = false, sessions = listed, failure = null, status = status, statusServed = true, launcher = DemoLaunch.launcher(p, status?.let { DemoLaunch.reviews(it) }))
         } + shares().map { PeerListing(it, gone = false, sessions = DemoShares.sessions(it, t), failure = null) }
     }
@@ -266,6 +274,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
             l.ended = {
                 synchronized(this) {
                     ended += sid
+                    schedule.end(sid, nowEpoch())
                     // 结束领队就是结束整个协作：队员一起结束（和电脑上的 cca 一样）
                     if (lead) ended += DemoSwarm.workers
                 }
@@ -327,8 +336,10 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
         if (!launcher.usable) return LaunchResult.Failed(RemoteFailure("nohost"))
         val host = statusOf(peer) ?: return LaunchResult.Refused("no_record", "")
         if (session == DemoAccounts.past(9)) return LaunchResult.Refused("running", "这个会话还开着：先关掉那一边的，再续接")
-        val old = host.cost?.sessions?.firstOrNull { it.resume?.id == session } ?: return LaunchResult.Refused("no_record", "")
-        val id = account ?: old.resume?.account
+        // 「会话与评审」里列的，或者定时任务的一次运行
+        val old = host.cost?.sessions?.firstOrNull { it.resume?.id == session }?.let { DemoSchedule.Past(it.tool, it.resume?.account, it.dir, it.topic) }
+            ?: synchronized(this) { schedule.past(session) } ?: return LaunchResult.Refused("no_record", "")
+        val id = account ?: old.account
         val who = host.accounts.firstOrNull { it.id == id } ?: return LaunchResult.Refused("need_account", "")
         if (who.dropped != null) return LaunchResult.Refused("dropped", "")
         val dir = old.dir ?: return LaunchResult.Refused("no_dir", "没有记下这个会话原来在哪个文件夹：只能在电脑的终端里续接（cca resume）")
@@ -734,8 +745,8 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     if (op.value.isEmpty()) return ManageResult.Done("已清掉「$name」的" + (if (plan) "套餐" else "来源") + "标记")
                     return ManageResult.Done("已把「$name」标记为" + (if (plan) " " else "") + Texts.cemeteryMarkName(op.item, op.value))
                 }
-                // 看板、偏好表、会话共享回的是数据，经 swarm、sharing
-                is ManageOp.SwarmBoard, is ManageOp.SwarmRoute, is ManageOp.ShareList, is ManageOp.Share, is ManageOp.ShareLink, is ManageOp.Unshare ->
+                // 看板、偏好表、会话共享、定时任务回的是数据，经 swarm、sharing、schedule
+                is ManageOp.SwarmBoard, is ManageOp.SwarmRoute, is ManageOp.ShareList, is ManageOp.Share, is ManageOp.ShareLink, is ManageOp.Unshare, is ManageOp.Schedule ->
                     return ManageResult.Refused("bad", "")
             }
         }
@@ -879,6 +890,22 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                 else -> ShareReply.Failed(RemoteFailure("bad_ask"))
             }
         }
+    }
+
+    /** 定时任务（工作室的 Mac mini 让这台手机管理它）：DemoSchedule 照请求改、照真的 cca 说；刚点了「现在运行」的，它的会话过几秒也列在会话里 */
+    override fun schedule(peer: Peer, launcher: HostLauncher, ask: ScheduleAsk): ScheduleReply {
+        Thread.sleep(600)
+        if (!launcher.usable) return ScheduleReply.Failed(RemoteFailure("nohost"))
+        if (!launcher.info.canManage) return ScheduleReply.Refused("denied", "")
+        if (ManageOp.Schedule(ask).payload == null) return ScheduleReply.Failed(RemoteFailure("bad_ask"))
+        val host = statusOf(peer)
+        return synchronized(this) { schedule.answer(ask, host, launcher, nowEpoch()) }
+    }
+
+    /** 定时任务刚起来的会话也算「新建会话」起的。调用时已经锁着 */
+    private fun takeScheduled(p: Peer, host: HostStatus?) {
+        if (!p.pid.startsWith("a1")) return
+        for ((s, line) in schedule.sessions(p.name, host, nowEpoch())) if (launched.none { it.session.sid == s.sid }) launched += Launched(p.pid, s, line)
     }
 
     /** 一个会话现在共享给了谁：到点了的、没人打开的链接过了 10 分钟的不算。调用时已经锁着 */

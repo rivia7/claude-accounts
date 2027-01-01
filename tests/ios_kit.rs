@@ -5,7 +5,7 @@
 //! - pair_list_attach_type、wrong_pin_and_used_code、session_ends、a_phone_renames_and_pastes、a_phone_decides_review_findings、
 //!   lan_direct_from_the_phone、
 //!   a_phone_launches_a_session、a_phone_resumes_a_session、
-//!   a_phone_manages_the_host、a_phone_manages_team_things、pushes_reach_the_phone、accounts_reach_the_phone、a_phone_behind_an_entry、
+//!   a_phone_manages_the_host、a_phone_manages_team_things、a_phone_plans_tasks、pushes_reach_the_phone、accounts_reach_the_phone、a_phone_behind_an_entry、
 //!   a_phone_opens_a_shared_session、a_phone_shares_a_session：整条路，手机那一头是 ios/tools/ccaguest（和 App 用的是同一份 CcaRemoteKit）
 //! - in_the_simulator：模拟器里真的 App（要 Xcode；先跑 `bash ios/test.sh`，再带 CCA_IOS_SIM=1）：配对、接入、敲键（按键条、
 //!   「快捷键」菜单：传统的写法、kitty 键盘协议，收起键盘以后按键条上的回车）、通知、滚动，
@@ -18,6 +18,7 @@
 //! - a_shared_session_in_the_simulator：同样在模拟器里（CCA_IOS_SIM=1）：没配对过电脑的 App 打开别人共享会话的链接，接进去只能看，
 //!   那头停止共享就断开
 //! - a_launch_in_the_simulator：同样在模拟器里（CCA_IOS_SIM=1）：App 照没写文件夹的模板起一个会话，先从授权目录里选项目，新会话开在那里
+//! - a_schedule_in_the_simulator：同样在模拟器里（CCA_IOS_SIM=1）：App 照会话模板加一个定时任务、现在就跑、看它说了什么、合并，改了再跑一次、不要了（先问），删掉
 //! - login_script：和 App 无关，cca 经 swipt 操控 iPhone 登录账号的脚本（cli/src/cmd/login/ 的 ios_script.js、ios_flow.js、
 //!   ios_step.js）在 Node 里对着假手机跑（tests/ios_script.mjs）：从登录页走到拿回授权码，中间去「邮件」取验证码；App 开得慢、没打开，
 //!   屏幕一时读不到，照样登录得了；脚本没走完、换成模型一步一步来的也走得完，不许它做的都没做。只要 Node，没有时跳过
@@ -63,6 +64,7 @@ pub const MODULE: Module = Module {
         case!(a_phone_resumes_a_session).needs(SWIFT).timeout(600),
         case!(a_phone_manages_the_host).needs(SWIFT).timeout(600),
         case!(a_phone_manages_team_things).needs(SWIFT).timeout(600),
+        case!(a_phone_plans_tasks).needs(SWIFT).timeout(600),
         case!(pushes_reach_the_phone).needs(SWIFT).timeout(600),
         case!(accounts_reach_the_phone).needs(SWIFT).timeout(600),
         case!(a_phone_behind_an_entry).needs(SWIFT).timeout(600),
@@ -72,6 +74,7 @@ pub const MODULE: Module = Module {
         case!(back_from_the_background).needs(&[Need::MacOs]).timeout(600),
         case!(a_shared_session_in_the_simulator).needs(&[Need::MacOs]).timeout(600),
         case!(a_launch_in_the_simulator).needs(&[Need::MacOs]).timeout(600),
+        case!(a_schedule_in_the_simulator).needs(&[Need::MacOs]).timeout(600),
         case!(login_script).needs(&[Need::Bin("node")]),
     ],
 };
@@ -187,6 +190,10 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
 
 fn a_phone_manages_team_things(t: &mut Ctx) {
     phone::a_phone_manages_team_things(t, &guest());
+}
+
+fn a_phone_plans_tasks(t: &mut Ctx) {
+    phone::a_phone_plans_tasks(t, &guest());
 }
 
 fn pushes_reach_the_phone(t: &mut Ctx) {
@@ -1057,6 +1064,27 @@ fn a_launch_in_the_simulator(t: &mut Ctx) {
     assert_eq!(app_says.wait("state closed", 30), "state closed ended");
     let _ = child.stop();
     out.end(&pid);
+}
+
+/// 定时任务在真的 App 里走一遍（docs/dev/schedule.md「手机上」；box 那一头是 `phone::PlanOut`）：配对，box 让它远程管理、远程启动以后，App 自己要到那台
+/// 电脑的定时任务，照会话模板加一个、现在就跑、点开那一次看它说了什么、合并；改了要说的话再跑一次，这次的不要（电脑上的 cca 先问），删掉任务。
+/// 截图：ios/build/shots/e2e-schedule.png（改动还没定的那一次运行的详情）
+fn a_schedule_in_the_simulator(t: &mut Ctx) {
+    let udid = needs_sim(t);
+    let fx = Base::with(t, true, |_| Vec::new());
+    let mut a = fx.device("box");
+    fx.machines(&[&a]);
+    let mut out = phone::PlanOut::new(&mut a);
+    let (mut p, link) = show(&a);
+    let (first, then) = (phone::PlanOut::FIRST, phone::PlanOut::THEN);
+    let args = ["-test-pair", &link, "-test-schedule", &out.tid, "-test-line", first, "-test-then", then];
+    let (mut child, mut app_says) = fresh_app(t, &udid, &args);
+    let pid = app_says.wait("pair ok ", 90).trim_start_matches("pair ok ").to_string();
+    assert_eq!(p.wait(secs(60)), 0);
+    out.allow(&a, &pid);
+    out.walk(&a, &mut || app_says.wait("schedule ", 150), &|| sim_shot(&udid, "e2e-schedule.png"));
+    let _ = child.stop();
+    out.end(&a, &pid);
 }
 
 /// 重新装上 App（上一次的配对表、钥匙串都不留），带着这几个参数打开（ios/App/TestDriver.swift）：它说的那几行。这个用例完了停掉它

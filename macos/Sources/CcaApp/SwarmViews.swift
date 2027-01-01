@@ -33,7 +33,7 @@ struct SwarmTags: View {
 }
 
 /// 「协作」一节（PROTOCOL 9.6）：这台 Mac 上的多账号协作，新开的在前（进行中的、结束了还没清的），标题旁边是「开协作…」「判别器…」。每一次都给
-/// 「看板」；进行中的给「结束…」（领队和全部队员），结束了的给「清理…」（删掉没有改动的 worktree、没有新提交的分支；cca 都先问一句）。
+/// 「看板」；进行中的给「结束…」（领队和全部队员），结束了的给「清理…」（收掉队员的 worktree 和分支，会丢东西的留着；cca 都先问一句）。
 struct SwarmSection: View {
     @Environment(AppModel.self) private var model
     let now: Double
@@ -96,7 +96,7 @@ private struct SwarmLine: View {
                         .help("结束领队和全部队员：相当于关闭它们的终端（会先确认）；队员的 worktree、分支和对话都留着")
                 } else {
                     RowAction("清理…", systemImage: "trash") { model.cleanSwarm(s.id) }
-                        .help("删掉没有改动的 worktree 和没有新提交的分支（会先确认）；有没提交的改动、有新提交的留着")
+                        .help("删掉队员的 worktree 和分支（会先确认）；有没提交的改动、有还没合进去的提交的留着")
                 }
             }
             .disabled(model.remoteBusy)

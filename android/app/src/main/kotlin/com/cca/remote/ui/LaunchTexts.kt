@@ -210,6 +210,7 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.RiskBan -> "标记为已封号"
         is ManageOp.RiskUnbanAccount, is ManageOp.RiskUnbanTomb -> "撤销封号标记"
         is ManageOp.RiskMark -> if (op.item == HostCemetery.MarkItem.Team) "标记是哪个 Team 给的" else cemeteryMarkLabel(op.item)
+        is ManageOp.Schedule -> scheduleWhat(op.ask)
     }
 
 /**
@@ -313,6 +314,8 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
             else if (op.item == HostCemetery.MarkItem.Team) "已把" + who + "归到这个 Team" else "已把" + who + "标记为" + cemeteryMarkName(op.item, op.value)
             host + "：" + (nonEmpty(text) ?: said)
         }
+        // cca 说的那句（加好了、下一次什么时候，合并进哪个分支了）；没说的照这里
+        is ManageOp.Schedule -> host + "：" + (nonEmpty(text) ?: ("已" + scheduleWhat(op.ask)))
     }
 }
 
@@ -589,7 +592,7 @@ fun Texts.aliasTeamOption(t: AliasResetTeam): String = t.name + "（给了其中
 
 /** 设置里「已配对的电脑」下面那一句：怎么让手机管理电脑 */
 val Texts.manageHint: String
-    get() = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、删除或保留 Team 不再分配的账号、重置额度、开关远程会话和状态栏里的本次金额、改会话限制、换评审账号、换代理中转（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
+    get() = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、删除或保留 Team 不再分配的账号、重置额度、开关远程会话和状态栏里的本次金额、改会话限制、换评审账号、换代理中转、安排定时任务（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
 
 // ---- 代理中转（账号的状态里的 relay；说法照 iPhone 的 Texts，iPhone 照 Mac App 的分流页）
 

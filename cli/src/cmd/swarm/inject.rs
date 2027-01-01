@@ -39,6 +39,11 @@ pub fn member() -> Option<(String, String)> {
     (SwarmTag::id_ok(id) && SwarmTag::name_ok(name) && name != LEAD).then(|| (id.to_string(), name.to_string()))
 }
 
+/// 这次启动的会话是协作的队员：没有人看着
+pub fn is_worker() -> bool {
+    member().is_some_and(|(_, who)| who != LEAD)
+}
+
 /// 钩子的命令：辅助程序还在就直接起它（`swarm-hook 编号 成员 工具 事件`），不在了（换了版本、系统清了缓存目录）退回
 /// `<cca> _swarm-hook …`（bash 开头交给那时的辅助程序）。CCA_HOME 写在命令里（Codex 给钩子、MCP 服务的环境可能不全）
 pub fn hook_command(id: &str, member: &str, tool: &str, event: &str) -> String {

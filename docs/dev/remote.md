@@ -73,7 +73,7 @@
   结束（`end_far` 说 67），或者接进去让里面的程序自己退出
 - 多账号协作（2026-12-09，docs/dev/swarm.md）：领队的宿主带 `--swarm 编号:lead`（只是标上）；队员是无头的宿主带 `--swarm 编号:worker:名字`
   （`host.rs` 的 `Worker`）：不按没人接入结束，跟着领队走（每 `LEAD_CHECK` 秒看一眼领队的 cca 还在不在，`CCA_SWARM_CHECK`），程序退出就收场；
-  记着这一轮怎么样了（`turn`：`SAY` 或打进回车 → working，通知带的 `kind` → done / ask / failed，退出 → ended；会话记录认出额度用完时带 `limit`）。
+  记着这一轮怎么样了（`turn`：`SAY` → working，退出 → ended，别的照程序自己报的和通知带的 `kind` 定：`host/ear.rs`，swarm.md「怎么做的」；会话记录认出额度用完时带 `limit`）。
   只在这台机器上的帧：`SAY`（领队往队员里打一句：只在它闲着——不是 working、ask、ended——时打，不收 `/`、`!` 开头的，开着括号粘贴时整句包成一次粘贴、过一会儿再回车，回 `SAID`）、`PEEK`（屏幕最近的输出）、
   宿主 → 转接进程的 `TURN`（马上重封说明：`ALIAS_GAP`）；`bridge` 不转 `SAY`、`PEEK`。会话的说明、`remote list --json` 多 `swarm`、`turn`
   （server/README.md「会话的说明」、PROTOCOL 9.1）；结束领队就是结束整个协作，`cca remote end` 问的那一行说（`manage.rs` 的 `swarm_tail`）。
@@ -315,7 +315,7 @@
     ask_question 不是 138 那个 ASK_QUESTION）、status 9 WAITING（metadata 里还记着 1 PENDING → 2 RUNNING → 9 的先后），答了变成 3 DONE、后面接一步
     回复（15）；枚举的名字和号是从 agy 带的 protobuf 描述里对出来的。设了 `AGY_CLI_OSC7501=on` 时 agy 往终端里报 OSC 7501（`state=working|blocked|
     idle|done : app=antigravity [: kind=question] [: msg=base64]`：问你时 `blocked:kind=question`、msg 是问题，做完了 `done`、msg 是最后一条回复；
-    头一回起来的设置页也报 `blocked:kind=question`、msg 是 Finish setup）。cca 不用它：只有放进宿主的会话看得到，状态栏的命令放不放进宿主都在
+    头一回起来的设置页也报 `blocked:kind=question`、msg 是 Finish setup）。平常的会话不用它：只有放进宿主的会话看得到，状态栏的命令放不放进宿主都在；没有人看着的（定时任务的、协作的队员）才开着它（schedule.md「会话里」）
 
 ### 和直接运行不一样的地方
 
@@ -888,7 +888,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
 - 记着的在 `~/.cca/remote/status.json`（600）：`{"v":1,"pids":{配对编号:{"sum","put","old","noted"}}}`，`noted` 是推过的“用完了”
   （`{账号编号/窗口: 这一轮的时间}`）；没有邮箱、名字。配对表里没有了的配对下一轮忘掉
 
-**明文**（v1，紧凑的 JSON；手机不认的项不管，样子不对的账号丢掉）：`{"v":1,"machine","cca"?,"update"?,"remote"?,"allow"?,"manage"?,"resume"?,"cost_line"?,"cost_review"?,"fp_threshold"?,"session_limits"?,"reviewer"?,"reviewers"?,"review_launch"?,"resume_launch"?,"browser_macs"?,"browser_all"?,"browser_now"?,"browser_now_one"?,"problems"?,"accounts":[…],"more"?,"weeks"?,"cost"?,"team"?,"relay"?,"reviews"?,"off"?,"at"}`
+**明文**（v1，紧凑的 JSON；手机不认的项不管，样子不对的账号丢掉）：`{"v":1,"machine","cca"?,"update"?,"remote"?,"allow"?,"manage"?,"resume"?,"cost_line"?,"cost_review"?,"fp_threshold"?,"session_limits"?,"reviewer"?,"reviewers"?,"review_launch"?,"resume_launch"?,"schedule"?,"browser_macs"?,"browser_all"?,"browser_now"?,"browser_now_one"?,"problems"?,"accounts":[…],"more"?,"weeks"?,"cost"?,"team"?,"relay"?,"reviews"?,"off"?,"at"}`
 - `machine`：和会话的说明里的一样（短主机名，`peers::machine_name`）；`at`：放的时间；`off`：不让接入了（`accounts` 是空的）
 - 这台电脑的几样（`host_of`；少放账号时照样带着）：`cca`（cca 的版本）、`update`（有新版本：下面「电脑那头另查的」）、`android`（Android 上的 App 最近一次改动的那一版：cca 的 `ANDROID_APP`，只给不比这台的 cca 新的正式公开版，`android_of`；Android 的 App 比它旧时提示有新版本，docs/dev/android.md「新版本的提示」；iPhone 不看它）、`remote`（「远程会话」的开关：之后启动的会话放不放进
   会话宿主）、`allow`（这台手机在这台电脑上：`control` 能操作、`view` 只看）、`manage`（`true`：这台电脑让这台手机远程管理，launch.md「远程管理」；没让时不写）、`resume`（4.2.6 起，`true`：这台手机能续接这台电脑上以前的会话，launch.md「在手机上续接会话」：4.2.8 起能操作的都能，4.2.6、4.2.7 要在电脑上另外打开；不能时不写）、`cost_line`（「状态栏里显示本次金额」的开关，PROTOCOL 2.2 的
@@ -896,7 +896,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   `config.cost_review` 原样：`{model, as, default, choices}`；远程管理的「⋯」里换它，docs/dev/cost.md「自动审查的等效模型」；旧版的 cca 不给）、`fp_threshold`（3.9.20 起，模型检测的阈值，PROTOCOL 2.2 的 `config.fingerprint_threshold`：
   `{default, choices, tools}`；给所有手机：账号页「模型检测」照它说阈值，能远程管理的在「⋯」里改它，fingerprint.md「阈值」；旧版的 cca 不给）、`session_limits`（4.0.22 起，官方账号的会话限制，PROTOCOL 2.2 的
   `config.session_limits` 原样：每一项 `{value, default, max, choices, window?}`，Claude 的几项名字前面带 `claude_`；能远程管理的在「⋯」里改它，usage.md「命令行会话登记」；旧版的 cca 不给）、`reviewer`（新加的，并行评审请哪个账号，review.md：`{on: false}`，
-  或者 `{on: true, tool}` 加上 `id`（这个配对看得到的账号：「一个账号」里的编号）、`hidden: true`（别的 Team 的、看不到的账号：只说有）、`gone: true`（不在账号表里了），看得到的账号另有 `model`、`effort`、`fast`、`default`、`choices`（PROTOCOL 2.2 的同名几项原样；4.1.0 及以前的 cca 没有这几项：手机只给换账号）；能远程管理的在「⋯」里换它；旧版的 cca 不给）、`reviewers`（新加的，三种工具的会话各请谁：`{"claude": …, "codex": …, "agy": …}`，每一份的样子和 `reviewer` 一样（`reviewer` 还是 Claude Code 的会话的那一份，给旧版的手机）；能远程管理的在「⋯」里分开换，MANAGE 的 `reviewer` 带 `t`；旧版的 cca 不给：手机只换得了 Claude Code 的）、`review_launch`（4.1.28 起，`1`：选好的只管由谁评审，启动时打开了的会话才评审，review.md「起会话时打开并行评审」；旧版的 cca 不给：选了以后新启动的会话都评审，手机照那样说）、`resume_launch`（新加的，`1`：这台电脑的 cca 能让手机续接会话；没让这台手机的（没有 `resume`），手机说在电脑上怎么打开；旧版的 cca 不给，手机什么都不说）、`browser_macs`（4.1.0 起，账号的浏览器指定得了的机型和系统，browser.md「指定机型和系统」：
+  或者 `{on: true, tool}` 加上 `id`（这个配对看得到的账号：「一个账号」里的编号）、`hidden: true`（别的 Team 的、看不到的账号：只说有）、`gone: true`（不在账号表里了），看得到的账号另有 `model`、`effort`、`fast`、`default`、`choices`（PROTOCOL 2.2 的同名几项原样；4.1.0 及以前的 cca 没有这几项：手机只给换账号）；能远程管理的在「⋯」里换它；旧版的 cca 不给）、`reviewers`（新加的，三种工具的会话各请谁：`{"claude": …, "codex": …, "agy": …}`，每一份的样子和 `reviewer` 一样（`reviewer` 还是 Claude Code 的会话的那一份，给旧版的手机）；能远程管理的在「⋯」里分开换，MANAGE 的 `reviewer` 带 `t`；旧版的 cca 不给：手机只换得了 Claude Code 的）、`review_launch`（4.1.28 起，`1`：选好的只管由谁评审，启动时打开了的会话才评审，review.md「起会话时打开并行评审」；旧版的 cca 不给：选了以后新启动的会话都评审，手机照那样说）、`resume_launch`（新加的，`1`：这台电脑的 cca 能让手机续接会话；没让这台手机的（没有 `resume`），手机说在电脑上怎么打开；旧版的 cca 不给，手机什么都不说）、`schedule`（4.2.9 起，`1`：这台电脑的 cca 有定时任务，能管理它的手机在「远程会话」里给「定时任务」，schedule.md「手机上」；旧版的 cca 不给）、`browser_macs`（4.1.0 起，账号的浏览器指定得了的机型和系统，browser.md「指定机型和系统」：
   `{models: [{id, name, from}], systems: [旧的在前], host?}`，`from` 是这一款最早装得上 `systems` 里的第几个，`host`（4.1.6 起）是那台电脑的真实硬件那一行（`Apple M4 Pro · 14 核 · macOS 26.7.4`，读不出时没有，browser.md「真实硬件」）：有它的第一项是「真实硬件」，MANAGE 的 `m` 是 `host`、不带 `os`；只给能远程管理、又有账号带着 `browser.pick` 的手机：账号页的「机型和系统…」照它列；旧版的 cca 不给）、`browser_all`（4.1.1 起，只在是 `true` 时有：能一键备份、一起开关自动同步，browser.md「一键备份」；只给能远程管理、又有账号带着 `browser` 的手机：「所有账号的浏览器」那一页照它给）、`browser_now`（4.1.2 起，和 `browser_all` 一起有：备份、同步分开，那一页给「全部备份」「全部同步」两个按钮，MANAGE 的 `browser_sync_now`；没有的是一个「全部备份并同步」）、`browser_now_one`（4.1.12 起，和 `browser_now` 一起有：能只同步一个账号，账号的「更多」里给「立即同步」，`browser_sync_now` 带着 `a`；没有它的电脑不看 `a`、会把看得到的账号都同步一遍，手机不给）、`problems`（Mac App 页顶的那几条提示，`[{code, tool?, items?}]`，先后照 Mac 的 `TopBanners`：
   各工具的 `errors`（像 `table_invalid`）、`settings_problems`（`code` 是 `settings_problems`，`items` 是共享设置里的项：来源和配置键，不带值，最多 6 项）、`_gui state` 的
   `errors`，再是电脑那头另查的 `usage_consent`、`usage_failed`（带 `tool`）、`core_down`，私有版收不到更新的 `update_token`（3.8.13 起：私有版上 `config.private_token` 说 GitHub 不认存着的令牌、还没有令牌，release.md「私有版」）；同一个原因、同一个工具的只给一次，最多 8 条）。只给原因码，不给说明：说明里有

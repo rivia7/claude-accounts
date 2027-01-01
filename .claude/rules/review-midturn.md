@@ -15,7 +15,7 @@ paths:
 2026-12-28 加的：一轮还没做完就先评（刚动手时看它打算怎么做，中途隔一阵再看），评审有意见时给手机推一条。什么时候评、怎么评、怎么测见 docs/dev/review.md「一轮做到一半时」；别的在 `review.md`、`review-tools.md`、`review-record.md`。
 
 - 什么时候评：`watch.rs` 开头的几个常量（`GAP`、`GROW`、`GAP_MAX`、`LATE`、`PLAN`……）↔ docs/dev/review.md「一轮做到一半时」↔ 两份 README 说的隔多久 ↔ 三端 `reviewGuideSteps` 的第 3 句；测试里快多少倍的 `CCA_REVIEW_PACE` ↔ `tests/review.rs` 的 `PACE`
-- 从记录里认出来的（`transcript.rs` 的 `Batch::used`、`signs.rs`）：改文件、跑命令的工具和参数的名字，结果里说「放到后台去了」的几种写法（`still_running`），用户打断的那一行（`INTERRUPTED`、Codex 的 `turn_aborted`），计划模式的 `ExitPlanMode` ↔ 三种工具真的记录。换了大版本变了也不报错，只是评得晚：拿几份真的记录数一数
+- 从记录里认出来的（`transcript.rs` 的 `Batch::used`、`signs.rs`）：改文件、跑命令的工具和参数的名字，结果里说「放到后台去了」的几种写法（`still_running`），用户打断的那一行（`swarm/reply.rs` 的 `INTERRUPTED`，Codex 的 `turn_aborted`；没有人看着的会话也照它认），计划模式的 `ExitPlanMode` ↔ 三种工具真的记录。换了大版本变了也不报错，只是评得晚：拿几份真的记录数一数
 - 说还早：`agent.rs` 的 `MAY_WAIT` 里写的 `TOO_EARLY` ↔ `EARLY`、`findings` ↔ `tests/review.rs` 里叫假评审说的
 - 最后一句说这一次评什么：`agent.rs` 的 `NOW`、`NOW_MID`、`NOW_PLAN`、`NOW_REST`，「照规矩写……」那半句四处一样；`RULES`「你会收到」说了照这一句评
 - 一直等着的 `/next`：`serve.rs` 的 `doc` 里的 `watch`（`follows`）↔ register.tsx 的 `Next.watch`、`listen`、`poll`；没做完就停下的 `op: stopped` ↔ register.tsx 的 `turn.complete` 里 `reason` 不是 `answer` 的那一支 ↔ docs/dev/review.md「mod 和接收进程」

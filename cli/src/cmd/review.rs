@@ -25,7 +25,7 @@ mod transcript;
 mod watch;
 
 pub use agent::{agy_pick, agy_split};
-pub use log::{last, logs, map, sessions, Links, Logged};
+pub use log::{account_keys, last, logs, map, sessions, Links, Logged};
 
 use super::kid;
 use super::mods::Area;
@@ -1021,7 +1021,7 @@ pub fn is_reviewer() -> bool {
 
 /// 当评审的 Claude Code 在副本里干活，没人答「信任这个文件夹吗」：预先记上信任的（link/shared.rs 的 `trusted_dirs`）是副本自己。不能记上面
 /// 哪一层：副本里总有 `.git`，这时 Claude Code 只认它自己那一条（4.1.6、4.1.7 记的是上两层，每次都停在那一句上）。会话结束、副本删掉
-/// 以后这一条跟着去掉（`drop_desks`，接收进程收场时同步一次：serve.rs 的 `forget_desk`）
+/// 以后这一条跟着去掉（`drop_gone`，接收进程收场时同步一次：serve.rs 的 `forget_desk`）
 pub fn reviewer_trust_dir() -> Option<String> {
     if !is_reviewer() || t().kind != Kind::Claude {
         return None;

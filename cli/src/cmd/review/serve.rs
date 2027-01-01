@@ -1985,7 +1985,7 @@ pub fn cmd_review_serve(args: &[String]) -> R<()> {
     Ok(())
 }
 
-/// 副本删掉了：同步一次请过的那个 Claude 账号的 .claude.json，起它时给副本记的信任跟着去掉（link/shared.rs 的 `drop_desks`；主目录的那一份
+/// 副本删掉了：同步一次请过的那个 Claude 账号的 .claude.json，起它时给副本记的信任跟着去掉（link/shared.rs 的 `drop_gone`；主目录的那一份
 /// 也是，别的账号的下次同步时去掉）。另起一个进程：这里的 `t()` 是被评的那种工具。没做成的（别的命令一直占着锁、接收进程被强行结束了）
 /// 下次启动 Claude Code 时去掉
 fn forget_desk(key: &str) {

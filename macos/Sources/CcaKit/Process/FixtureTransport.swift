@@ -45,6 +45,10 @@ import Foundation
 /// | `swarm board <编号> --entry <N> --json` | swarm_board_entry.json（哪一条都用它） | — |
 /// | `swarm route --show --json` | swarm_route.json | — |
 /// | `swarm route --set` / `--reset` | 直接成功（没有真的改） | — |
+/// | `schedule list --json` | schedule_list.json | — |
+/// | `schedule log <运行> --json` | schedule_run.json（哪一次都用它） | — |
+/// | `schedule pick … --json` | schedule_pick.json | — |
+/// | `schedule` 的别的（add、edit、on、off、rm、run、merge、drop） | 直接成功（没有真的改） | — |
 ///
 /// 事件文件的退出码：有没授权的 consent → 3；有 fail / terminal → 1；否则 0。consent 都授权了就当作成功
 /// （去掉 consent 和 fail）。`update 版本号` 什么都不做（`gui update` 演示模式下 App 不会调用）。
@@ -296,6 +300,16 @@ struct FixtureTransport: Transport {
             return json("swarm_route.json")
         case ("swarm", "stop"), ("swarm", "clean"), ("swarm", "route"):
             let e = CcaEvent.result(ResultEvent(code: .swarmUpdated, route: nil, node: nil, port: nil, message: "演示数据：没有真的改", tool: nil, key: nil))
+            return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])
+        case ("schedule", "list"):
+            return json("schedule_list.json")
+        case ("schedule", "log"):
+            return json("schedule_run.json")
+        case ("schedule", "pick"):
+            await pause(2)
+            return json("schedule_pick.json")
+        case ("schedule", _):
+            let e = CcaEvent.result(ResultEvent(code: .scheduleUpdated, route: nil, node: nil, port: nil, message: "演示数据：没有真的改", tool: nil, key: nil))
             return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])
         case ("team", "devices"):
             await pause(1)

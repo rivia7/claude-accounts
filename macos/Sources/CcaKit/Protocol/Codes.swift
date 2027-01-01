@@ -452,6 +452,8 @@ struct ResultCode: KnownValues {
     static let edition = ResultCode(rawValue: "edition")
     /// `cca swarm stop|clean`：结束了协作（或者一个队员）、清好了它留下的 worktree（PROTOCOL 9.6；`message` 说清了什么、留着什么）
     static let swarmUpdated = ResultCode(rawValue: "swarm_updated")
+    /// `cca schedule add|edit|on|off|rm|run|merge|drop` 做完了（PROTOCOL 9.8；`message` 是给人看的那句话）
+    static let scheduleUpdated = ResultCode(rawValue: "schedule_updated")
     /// `cca [codex|agy] browser backup|restore|export|import`（cca 4.0.27 起，PROTOCOL 4.4b）：备份好了、换成了一份备份、导出好了、导入好了这个账号浏览器的资料
     static let browserBackup = ResultCode(rawValue: "browser_backup")
     static let browserRestore = ResultCode(rawValue: "browser_restore")
@@ -482,7 +484,7 @@ struct ResultCode: KnownValues {
                                          .teamExported, .teamImported, .teamMail, .teamPassword, .teamIOS, .teamEntryAdded, .teamEntryRemoved, .teamEntryUsed,
                                          .teamActivated, .teamBrowserProfile, .teamBrowserConfig,
                                          .aliasReset, .teamDropped, .costHook, .costLine,
-                                         .costReview, .fpThreshold, .sessionLimits, .reviewer, .relay, .edition, .exitTz, .swarmUpdated,
+                                         .costReview, .fpThreshold, .sessionLimits, .reviewer, .relay, .edition, .exitTz, .swarmUpdated, .scheduleUpdated,
                                          .browserBackup, .browserRestore, .browserExport, .browserImport, .browserPush, .browserPull, .browserKernel,
                                          .browserSetup, .browserConfig, .browserBackupAll, .browserSync, .browserSyncNow,
                                          .riskSettings, .riskUnmute, .riskBanned, .riskUnban, .riskMark]
@@ -725,6 +727,8 @@ struct ConsentItem: KnownValues {
     static let swarmStop = ConsentItem(rawValue: "swarm_stop")
     /// `cca swarm clean`：清掉结束了的协作留下的 worktree 和分支（有没提交的改动、有新提交的留着；范围是协作的编号，默认同意）。
     static let swarmClean = ConsentItem(rawValue: "swarm_clean")
+    /// `cca schedule drop`：不要定时任务这一次的改动，删掉它的分支，找不回来（范围是运行的编号，默认不同意）。
+    static let scheduleDrop = ConsentItem(rawValue: "schedule_drop")
     /// `cca [codex|agy] browser restore`（cca 4.0.27 起）：用一份备份换掉账号浏览器现在的资料，现在的先自动备份一份（范围是账号目录名和备份的编号，默认同意）。
     static let browserRestore = ConsentItem(rawValue: "browser_restore")
     /// `cca [codex|agy] browser pull`：用 Team 云端加密备份换掉账号浏览器现在的资料，现在的先自动备份一份（范围是账号目录名和云端版本，默认同意）。
@@ -736,7 +740,7 @@ struct ConsentItem: KnownValues {
     static let allKnown: [ConsentItem] = [.routerReload, .routerRestart, .lowPurity, .exitMismatch, .codexFallbackOff, .builtinCore,
                                           .resetCredit, .aliasReset, .keyForget, .installProxy, .settingsFix, .remotePair, .remoteEnd, .remoteLaunch,
                                           .remoteManage, .remoteShare, .teamLeave, .teamDelete, .teamRevoke, .teamEntryRm, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .iosImport, .teamIOSKey, .costHook,
-                                          .droppedDelete, .swarm, .swarmStop, .swarmClean, .browserRestore, .browserPull, .browserConfig, .riskConflict]
+                                          .droppedDelete, .swarm, .swarmStop, .swarmClean, .scheduleDrop, .browserRestore, .browserPull, .browserConfig, .riskConflict]
 }
 
 /// `api_key.source`：key 在哪——钥匙串里（`keychain`）、账号表的 key 字段里（`table`，明文），没存是空的。

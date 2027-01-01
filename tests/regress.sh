@@ -1243,7 +1243,7 @@ if sect 10c.set after 10c; then
 out=$(run CCA_TTY="$(ans)" ANTHROPIC_BASE_URL=http://evil.invalid cca @alice --version 2>&1); rc=$?
 ok "官方账号：shell 里继承的 ANTHROPIC_BASE_URL 不带进去（否则登录 token 会发到别的地址）；--settings 里只有记下会话的 hook（没有 env、apiKeyHelper）" '[ $rc -eq 3 ] && lastenv | grep -q "ANTHROPIC_BASE_URL=unset" && lastenv | grep -q "BROWSER=$H/.cca/bin/open-url" && [ "$(lastline SETTINGS)" = "SETTINGS: env=null" ] && [ "$(hookless "$(lastline ARGS)" "$(ls -d "$H"/.cca/accounts/alice-example-com-*)")" != BAD ] && printf "%s" "$out" | grep -q "屏蔽环境里继承的 ANTHROPIC_BASE_URL"'
 # Claude 默认只把这个账号自己的目录（~/.cca/accounts 下）加成工作目录，不是整个 ~/.cca；登录凭证和浏览器资料不管在不在工作目录里都挡住
-P1="--disallowedTools=Read(/$H/.cca/policy/id_ed25519),Edit(/$H/.cca/policy/id_ed25519),Read(/$H/.cca/policy/nodes.json),Edit(/$H/.cca/policy/nodes.json),Read(/$H/.cca/hub/hub.json),Edit(/$H/.cca/hub/hub.json),Read(/$H/.cca/hub/id_ed25519),Edit(/$H/.cca/hub/id_ed25519),Read(/$H/.cca/hub-hosted.json),Edit(/$H/.cca/hub-hosted.json),Read(/$H/.cca/teams/**),Edit(/$H/.cca/teams/**),Read(/$H/.cca/codex/accounts/*/codex/auth.json),Edit(/$H/.cca/codex/accounts/*/codex/auth.json),Read(/$H/.cca/accounts/*/chrome/**),Edit(/$H/.cca/accounts/*/chrome/**),Read(/$H/.cca/accounts/*/desktop/**),Edit(/$H/.cca/accounts/*/desktop/**),Read(/$H/.cca/codex/accounts/*/chrome/**),Edit(/$H/.cca/codex/accounts/*/chrome/**),Read(/$H/.cca/codex/accounts/*/desktop/**),Edit(/$H/.cca/codex/accounts/*/desktop/**),Read(/$H/.cca/core/nodes.json),Edit(/$H/.cca/core/nodes.json),Read(/$H/.cca/core/custom-nodes.json),Edit(/$H/.cca/core/custom-nodes.json),Read(/$H/.cca/core/config.yaml),Edit(/$H/.cca/core/config.yaml),Read(/$H/.cca/accounts/*/claude/.credentials.json),Edit(/$H/.cca/accounts/*/claude/.credentials.json),Read(/$H/.cca/secrets/**),Edit(/$H/.cca/secrets/**),Read(/$H/.cca/swarm/**),Edit(/$H/.cca/swarm/**),Read(/$H/.cca/risk/**),Edit(/$H/.cca/risk/**),Read(/$H/.cca/review/**),Edit(/$H/.cca/review/**),Read(/$H/.cca/ios/**),Edit(/$H/.cca/ios/**),Read(/$H/.cca/remote/share/**),Edit(/$H/.cca/remote/share/**),Read(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token),Edit(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token),Read(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token-unified),Edit(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token-unified),Read(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token),Edit(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token),Read(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token-unified),Edit(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token-unified),Read(/$H/.cca/agy/accounts/*/desktop/**),Edit(/$H/.cca/agy/accounts/*/desktop/**),Read(/$H/.cca/agy/accounts/*/app-home/**),Edit(/$H/.cca/agy/accounts/*/app-home/**),Read(/$H/.cca/agy/accounts/*/chrome/**),Edit(/$H/.cca/agy/accounts/*/chrome/**),Read(/$H/.cca/accounts/*/browser-backups/**),Edit(/$H/.cca/accounts/*/browser-backups/**),Read(/$H/.cca/codex/accounts/*/browser-backups/**),Edit(/$H/.cca/codex/accounts/*/browser-backups/**),Read(/$H/.cca/agy/accounts/*/browser-backups/**),Edit(/$H/.cca/agy/accounts/*/browser-backups/**)"
+P1="--disallowedTools=Read(/$H/.cca/policy/id_ed25519),Edit(/$H/.cca/policy/id_ed25519),Read(/$H/.cca/policy/nodes.json),Edit(/$H/.cca/policy/nodes.json),Read(/$H/.cca/hub/hub.json),Edit(/$H/.cca/hub/hub.json),Read(/$H/.cca/hub/id_ed25519),Edit(/$H/.cca/hub/id_ed25519),Read(/$H/.cca/hub-hosted.json),Edit(/$H/.cca/hub-hosted.json),Read(/$H/.cca/teams/**),Edit(/$H/.cca/teams/**),Read(/$H/.cca/codex/accounts/*/codex/auth.json),Edit(/$H/.cca/codex/accounts/*/codex/auth.json),Read(/$H/.cca/accounts/*/chrome/**),Edit(/$H/.cca/accounts/*/chrome/**),Read(/$H/.cca/accounts/*/desktop/**),Edit(/$H/.cca/accounts/*/desktop/**),Read(/$H/.cca/codex/accounts/*/chrome/**),Edit(/$H/.cca/codex/accounts/*/chrome/**),Read(/$H/.cca/codex/accounts/*/desktop/**),Edit(/$H/.cca/codex/accounts/*/desktop/**),Read(/$H/.cca/core/nodes.json),Edit(/$H/.cca/core/nodes.json),Read(/$H/.cca/core/custom-nodes.json),Edit(/$H/.cca/core/custom-nodes.json),Read(/$H/.cca/core/config.yaml),Edit(/$H/.cca/core/config.yaml),Read(/$H/.cca/accounts/*/claude/.credentials.json),Edit(/$H/.cca/accounts/*/claude/.credentials.json),Read(/$H/.cca/secrets/**),Edit(/$H/.cca/secrets/**),Read(/$H/.cca/swarm/**),Edit(/$H/.cca/swarm/**),Read(/$H/.cca/risk/**),Edit(/$H/.cca/risk/**),Read(/$H/.cca/review/**),Edit(/$H/.cca/review/**),Read(/$H/.cca/ios/**),Edit(/$H/.cca/ios/**),Read(/$H/.cca/remote/share/**),Edit(/$H/.cca/remote/share/**),Read(/$H/.cca/remote/schedule/**),Edit(/$H/.cca/remote/schedule/**),Read(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token),Edit(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token),Read(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token-unified),Edit(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token-unified),Read(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token),Edit(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token),Read(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token-unified),Edit(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token-unified),Read(/$H/.cca/agy/accounts/*/desktop/**),Edit(/$H/.cca/agy/accounts/*/desktop/**),Read(/$H/.cca/agy/accounts/*/app-home/**),Edit(/$H/.cca/agy/accounts/*/app-home/**),Read(/$H/.cca/agy/accounts/*/chrome/**),Edit(/$H/.cca/agy/accounts/*/chrome/**),Read(/$H/.cca/accounts/*/browser-backups/**),Edit(/$H/.cca/accounts/*/browser-backups/**),Read(/$H/.cca/codex/accounts/*/browser-backups/**),Edit(/$H/.cca/codex/accounts/*/browser-backups/**),Read(/$H/.cca/agy/accounts/*/browser-backups/**),Edit(/$H/.cca/agy/accounts/*/browser-backups/**)"
 AAD=$(ls -d "$H"/.cca/accounts/alice-example-com-*); KAD=$(ls -d "$H"/.cca/accounts/kimi-*)
 # 账号目录里链到 ~/.claude 的共享目录（这时主目录里有的：预建的九个，和假 claude 上次会话里写的 output-styles）也加上，写真实路径
 # （Claude Code 判断权限时先解析链接）；照 CLAUDE_SHARED 的顺序，ide 不加
@@ -2348,7 +2348,7 @@ rm -rf "$H/.cca/cost"; "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.js
 printf '{"v": 1, "tool": "claude", "topic": "修登录页", "cwd": "%s", "account": "%s", "name": "alice@example.com", "at": %s, "by": [{"tool": "codex", "id": "%s", "name": "dave@example.com", "count": 1, "found": 0, "rounds": [[%s, 40, "ok", 0, 0]]}]}\n' "$RSW/app" "$(basename "$AD")" "$(date +%s)" "$(basename "$DD")" "$(date +%s)" > "$H/.cca/review/log/$(rs_id a1).json"
 rst=$(gj state); printf '%s' "$rst" | jok "d[\"cost_sessions\"] is None and [r[\"resume\"] for r in d[\"reviews\"]] == [$(rs_own alice@example.com)]"; e1=$?
 rs_go "" cca resume a1a1; x1=$(lastline ARGS); rs_no cca resume a2a2; r2=$rc; evq 'e["ev"] == "fail" and e["code"] == "no_record" and "折合金额关着" in e["message"]'; e2=$?
-ok "折合金额关着：并行评审评过的会话照样能续接（_gui state 的 reviews[].resume），别的认不出来，说清楚为什么" '[ "$e1$e2" = 00 ] && [[ "$x1" == *" --resume $(rs_id a1)" ]] && printf "%s" "$out" | grep -qF "折合金额关着，只认得关掉以前统计过的和并行评审评过的" && [ $r2 -ne 0 ]'
+ok "折合金额关着：并行评审评过的会话照样能续接（_gui state 的 reviews[].resume），别的认不出来，说清楚为什么" '[ "$e1$e2" = 00 ] && [[ "$x1" == *" --resume $(rs_id a1)" ]] && printf "%s" "$out" | grep -qF "折合金额关着，只认得关掉以前统计过的、并行评审评过的和定时任务的" && [ $r2 -ne 0 ]'
 rm -rf "$H/.cca/cost" "$H/.cca/review" "$RSW" "$H/.claude/projects/"*-work-*; cp "$T/rs-config.bak" "$H/.cca/config.json"; cp -p "$T/rs-aj.json" "$AJ"; cp -p "$T/rs-dave.json" "$DD/codex/auth.json"
 ok "agy 的 token 从没出现在 cca 写的文件、日志和命令行里（续接）" ag_clean
 fi
@@ -3773,13 +3773,15 @@ swa=$(lastline ARGS)
 (cd "$SWW" && run CCA_REMOTE=1 CCA_SWARM_WORKER=0123456789abcdef:w1 CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1)
 swa2=$(lastline ARGS)
 # Antigravity 的队员像 MCP 服务起的那样（-- --mode accept-edits …）：干活的会话才带 --settings，--version 不算
+(cd "$SWW" && run CCA_TTY="$(ans)" cca agy @alice -- --mode accept-edits >/dev/null 2>&1); swge0=$(lastline ENV agy.log)
 (cd "$SWW" && run CCA_SWARM_WORKER=0123456789abcdef:w2 CCA_TTY="$(ans)" cca agy @alice -- --mode accept-edits >/dev/null 2>&1)
-swg=$(lastline ARGS agy.log)
+swg=$(lastline ARGS agy.log); swge=$(lastline ENV agy.log)
 swl1=$(cfgv 'c.get("last")')
 ok "队员不记上次用的（账号是领队点的，不是用户挑的）：Claude 上次用的还是用户自己起的 kimi，队员的 alice 不算" 'printf "%s" "$swl0" | grep -q kimi && [ "$swl1" = "$swl0" ]'
 ok "Claude Code 的队员：工作目录先记上信任过（平常起会话不记）；认 StopFailure 的版本（CCA_SWARM_WORKER 最后是 :sf）多带这个钩子（额度用完时 Claude Code 发它、不发 Stop），不认的不带（不认识的事件会挡住启动）" '[ -z "$sw0" ] && trust_ok "$AJ" "$SWWP" && printf "%s" "$swa" | grep -qF "\"StopFailure\": [{\"hooks\": " && printf "%s" "$swa2" | grep -qF "\"Stop\": [{\"hooks\": " && ! printf "%s" "$swa2" | grep -q "StopFailure"'
 ok "Antigravity 的队员：--settings 的 trustedWorkspaces 里加上工作目录（不然 agy 在 worktree 里先问信任不信任）；permissions.allow 里放行 worktree 里看板插件的 MCP 服务（accept-edits 下 MCP 工具也要确认）" 'printf "%s" "$swg" | grep -qF "\"trustedWorkspaces\": [\"$SWWP\"]" && printf "%s" "$swg" | grep -qF "\"mcp(cca-swarm_cca_swarm/*)\""'
 ok "Claude Code 的队员：--settings 带着看板的三个钩子（成员是它的名字），和 StopFailure 并在一起" 'swhooks "$swa" "0123456789abcdef w1 claude" && swhooks "$swa2" "0123456789abcdef w1 claude"'
+ok "队员在终端里说在不在干活（它的会话宿主照着认，接进去答了它接着干也看得出来）：Claude Code 的终端标题打开，用户自己关掉了的也是；Antigravity 带 AGY_CLI_OSC7501=on，平常起的不带" 'printf "%s" "$swa" | grep -qF "\"env\": {\"CLAUDE_CODE_DISABLE_TERMINAL_TITLE\": \"\"}" && printf "%s" "$swge0" | grep -q " AGY_CLI_OSC7501=unset " && printf "%s" "$swge" | grep -q " AGY_CLI_OSC7501=on "'
 # 收尾：删掉加的 Gemini 账号、agy.json 和协作的记录；Claude 上次用的换回 alice（这一节以前是它）
 run CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1
 run CCA_TTY="$(ans y)" cca agy rm alice >/dev/null 2>&1
@@ -3927,6 +3929,134 @@ rv "$rvs1"; rvok; a1=$?; run "$rvlim" cca @alice --version >/dev/null 2>&1; rvc 
 ok "评审的账号刚启动过会话：平常的会话说要等几秒，评审自己排队，等到能启动了再起，不算没评成" '[ $r1 -eq 1 ] && printf "%s" "$o1" | grep -qF "启动会话太快（同一账号两次至少隔 2 秒）" && [ $a1 -eq 0 ] && [ $a2 -eq 0 ]'
 
 fi
+if sect 10f6 after 10f.end; then
+# 10f6. 定时任务（docs/dev/schedule.md）：cca schedule 加、改、开关、删、现在就跑、看跑过的。任务和运行的记录、挑账号、到点起会话、盯着会话的
+# 那些在 tests/schedule.rs（unit 一节，那里的 cca 是假的）；这里查 bash 那一半：终端里一步一步问、界面里的事件、装上和卸掉后台进程、没人看着的
+# 会话启动时多出来的，最后经真的 cca 从头到尾跑一次（假的 Claude Code 干一轮：$T/claude_turn）。
+# 账号：Claude 的 alice（Max）、kimi（第三方 API），ChatGPT 的 dave，这一节加的 Gemini 的 alice（最后删掉）
+SCR="$T/scr"; SCW="$T/scr-w"; mkdir -p "$SCR" "$SCW"
+run git -C "$SCR" init -q -b main && run git -C "$SCR" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m 起头
+SCRP=$(cd "$SCR" && pwd -P); SCWP=$(cd "$SCW" && pwd -P)
+SCD="$H/.cca/remote/schedule"; SCLA="$H/Library/LaunchAgents/local.cca.remote-launcher.plist"
+SCAT=$(date -v+6H +%H:%M)   # 离现在六个小时：后台进程在跑，别在这一节里真的到点了
+sct() { "$TESTBIN" val -f "d=$SCD/tasks.json" -- "$1" 2>/dev/null; }   # 记着的任务（d 是 tasks.json 的内容）
+scup() { local i; for i in $(seq 1 100); do run cca remote launcher 2>/dev/null | grep -q "后台进程：在运行" && return 0; sleep 0.1; done; return 1; }
+sclog() { run cca schedule log "$1" --json 2>/dev/null; }
+scdone() { local i; for i in $(seq 1 200); do sclog "$1" | jok 'd["live"] is False' 2>/dev/null && return 0; sleep 0.1; done; return 1; }   # 等这一次收场
+AAD=$(ls -d "$H"/.cca/accounts/alice-example-com-*); AJ="$AAD/claude/.claude.json"; cp -p "$AJ" "$T/sc.aj.json"; cp -p "$H/.cca/config.json" "$T/sc.config.json"
+setoa "$AJ" organizationType=claude_max organizationRateLimitTier=default_claude_max_20x accountUuid=u-alice; canned alice@example.com 13 41
+run CCA_TTY="$(ans alice@example.com '' 1)" cca agy add >/dev/null 2>&1
+run CCA_TTY="$(ans good-ag1)" cca agy @alice --version >/dev/null 2>&1
+AG=$(ls -d "$H"/.cca/agy/accounts/alice-example-com-* 2>/dev/null)/gemini
+out=$(run cca help 2>&1); o1=$(run cca schedule 2>&1); r1=$?; o2=$(run cca schedule list --json 2>/dev/null)
+o3=$(run cca schedule presets 2>&1); o4=$(run cca schedule presets --json 2>/dev/null)
+ok "cca help 有「定时任务」一节；还没有任务时 cca schedule 说怎么加一个，--json 给界面的是空的、带着现成的任务；cca schedule presets 说得出每个做什么、会不会改文件、什么时候合适、哪种工具做不了" 'printf "%s" "$out" | grep -q "^定时任务（到点自动开一个会话去做）" && printf "%s" "$out" | grep -qF "cca schedule run|edit|on|off|rm <任务>" && [ $r1 -eq 0 ] && printf "%s" "$o1" | grep -q "还没有定时任务。加一个：cca schedule add" && printf "%s" "$o2" | jok "d[\"kind\"] == \"schedule\" and d[\"tasks\"] == [] and d[\"runs\"] == [] and d[\"running\"] is False and len(d[\"presets\"]) >= 10" && printf "%s" "$o3" | grep -q "^prompt-audit  检查提示词：.*（只报告；每两周的周日 03:30）$" && printf "%s" "$o3" | grep -q "^simplify  简化新代码：.*（会改文件；工作日 03:10）$" && printf "%s" "$o3" | grep -q "Codex、Antigravity 做不了" && printf "%s" "$o4" | jok "d[\"kind\"] == \"schedule_presets\" and d[\"presets\"][0][\"weeks\"] == 2 and d[\"presets\"][1][\"prompts\"][\"claude\"].startswith(\"/simplify {新提交} \")"'
+# 没有终端能问的（界面 App、脚本）：什么都没写不问，说怎么用；还没有会话模板的说清楚
+o1=$(runev cca schedule add 2>&1); r1=$?; e1=$(evq 'e["ev"] == "fail" and "cca schedule add [选项]" in e["message"]' && echo y)
+o2=$(runev cca schedule add --preset simplify --dir "$SCR" 2>&1); r2=$?; e2=$(evq 'e["ev"] == "fail" and "还没有会话模板" in e["message"]' && echo y)
+o3=$(run cca schedule rm 没有的 2>&1); r3=$?; o4=$(run cca schedule edit 没有的 2>&1); r4=$?
+ok "不加的：没有终端时什么都没写（fail 事件说怎么用）、还没有会话模板；没有这个任务的、改的时候没写改什么的说清楚；什么都没记下，也没装后台进程" '[ $r1 -eq 1 ] && [ "$e1" = y ] && [ $r2 -eq 1 ] && [ "$e2" = y ] && [ $r3 -eq 1 ] && printf "%s" "$o3" | grep -q "没有叫「没有的」的定时任务" && [ $r4 -eq 1 ] && printf "%s" "$o4" | grep -q "写明改哪个、改什么" && [ ! -e "$SCD/tasks.json" ] && [ ! -e "$SCLA" ]'
+# 终端里一步一步问：做什么（按编号）、哪个工具（还没有模板）、哪个文件夹、几点、哪几天，说清楚没人看着是怎样的，再问一次
+o0=$(cd "$SCR" && run COLUMNS=160 CCA_TTY="$(ans 2 1 '' "$SCAT" '' n)" cca schedule add 2>&1); r0=$?; t0=$(run cca remote template 2>&1)
+o1=$(cd "$SCW" && run COLUMNS=160 CCA_TTY="$(ans 2 1 '' "$SCAT" '' y)" cca schedule add 2>&1); r1=$?
+out=$(cd "$SCR" && run COLUMNS=160 CCA_TTY="$(ans 2 1 '' "$SCAT" '' y)" cca schedule add 2>&1); rc=$?
+ok "做新提交的事的任务选了不在 git 仓库里的文件夹：当场说，不等都问完" '[ $r1 -eq 1 ] && printf "%s" "$o1" | grep -qF "没有 {新提交} 可看" && ! printf "%s" "$o1" | grep -q "几点开始"'
+ok "在终端里加：现成的任务按编号挑（第二个是简化新代码，注明会改文件），一个会话模板都没有时问用哪个工具，文件夹默认是现在这个，几点和哪几天有合适的默认；说了不加的什么都没留下（模板也没建）" '[ $r0 -eq 1 ] && printf "%s" "$o0" | grep -qE "^ +2\. 简化新代码  .*，会改文件$" && printf "%s" "$o0" | grep -qE "^ +2\. Codex$" && printf "%s" "$o0" | grep -q "已取消" && printf "%s" "$t0" | grep -q "还没有" && [ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "回车是现在这个 " && printf "%s" "$out" | grep -q "回车是 03:10" && printf "%s" "$out" | grep -q "回车是 工作日"'
+ok "加好了：先说清楚没有人看着、要确认的操作会停下来等你，建一个照 Claude Code 自己的设置启动的模板；说在哪个文件夹（git 仓库的在单独的分支里做）、自动挑账号、下一次什么时候" 'printf "%s" "$out" | grep -q "没有人看着：不再问信不信任这个文件夹，要你确认的操作会停下来等你，并通知你" && printf "%s" "$out" | grep -qF "会话：照模板「定时任务 Claude Code」启动 Claude Code（刚建的" && printf "%s" "$out" | grep -qF "加好了：「简化新代码」，工作日 ${SCAT}" && printf "%s" "$out" | grep -q "文件夹：.*（在单独的分支里做，不动你正在改的）" && printf "%s" "$out" | grep -q "账号：自动挑" && printf "%s" "$out" | grep -q "下一次："'
+scup; scr=$?; l1=$(run cca remote launcher 2>&1)
+ok "任务记在 ~/.cca/remote/schedule/tasks.json（目录 700、文件 600）；有开着的任务就装上用户的 LaunchAgent（和远程启动的是同一个后台进程），后台进程在运行，cca remote launcher 说得出" '[ "$(stat -f %Lp "$SCD")" = 700 ] && [ "$(stat -f %Lp "$SCD/tasks.json")" = 600 ] && [ "$(sct "len(d[\"tasks\"])")" = 1 ] && jok "(lambda t: t[\"preset\"] == \"simplify\" and t[\"prompt\"].startswith(\"/simplify \") and t[\"dir\"] == \"$SCRP\" and t[\"branch\"] is True and t[\"on\"] is True and t[\"account\"] == \"\")(d[\"tasks\"][0])" < "$SCD/tasks.json" && [ -f "$SCLA" ] && [ $scr -eq 0 ] && printf "%s" "$l1" | grep -q "定时任务：开着 1 个"'
+# 自己写一句；一个模板（刚建的）时不问用哪个；看不懂的时间说清楚
+o1=$(cd "$SCR" && run COLUMNS=160 CCA_TTY="$(ans 18 看一眼 看看 '' 25:00 每天)" cca schedule add 2>&1); r1=$?
+o2=$(cd "$SCR" && run COLUMNS=160 CCA_TTY="$(ans 18 看一眼 看看 '' "$SCAT" 一三五 y)" cca schedule add 2>&1); r2=$?
+ok "自己写一句也行（最后一项）：要说的话、名字、照唯一的模板启动（不问是哪个）、什么时候；看不懂的时间说清楚，不加" '[ $r1 -eq 1 ] && printf "%s" "$o1" | grep -qE "^ +18\. 自己写一句$" && printf "%s" "$o1" | grep -q "照会话模板「定时任务 Claude Code」启动" && printf "%s" "$o1" | grep -q "看不懂这个时间：25:00" && [ $r2 -eq 0 ] && printf "%s" "$o2" | grep -q "加好了：「看看」" && printf "%s" "$o2" | grep -q "一三五" && [ "$(sct "[t[\"name\"] for t in d[\"tasks\"]]")" = "['"'"'简化新代码'"'"', '"'"'看看'"'"']" ]'
+# 界面里：改了的都是 result 事件 schedule_updated；--json 的一行给 App 认出是哪一个
+o1=$(runev cca schedule add --preset prompt-audit --dir "$SCR" --at "$SCAT" --json 2>&1); r1=$?; e1=$(evq 'e["ev"] == "result" and e["code"] == "schedule_updated"' && echo y)
+o2=$(runev cca schedule edit 看看 --at "$SCAT" --days 周末 --prompt "看看有什么要改的" 2>&1); r2=$?; e2=$(evq 'e["ev"] == "result" and e["code"] == "schedule_updated" and "改好了：「看看」" in e["message"]' && echo y)
+o3=$(runev cca schedule edit 看看 --at 25:00 2>&1); r3=$?; e3=$(evq 'e["ev"] == "fail" and "看不懂这个时间：25:00" in e["message"]' && echo y)
+sl=$(run cca schedule 2>&1)
+ok "界面里加、改：result 事件 schedule_updated，加的带 --json 时说是哪一个（kind schedule_saved）；没改成的是 fail 事件，原来的不动；cca schedule 列出每个任务、模板、怎么挑账号、下一次" '[ $r1 -eq 0 ] && [ "$e1" = y ] && printf "%s" "$o1" | jok "d[\"kind\"] == \"schedule_saved\" and d[\"name\"] == \"检查提示词\"" && [ $r2 -eq 0 ] && [ "$e2" = y ] && [ $r3 -eq 1 ] && [ "$e3" = y ] && jok "(lambda t: t[\"prompt\"] == \"看看有什么要改的\" and t[\"when\"][\"days\"] == [6, 7])(d[\"tasks\"][1])" < "$SCD/tasks.json" && printf "%s" "$sl" | grep -qE "^[0-9a-f]{8}  看看  周末 ${SCAT}  模板「定时任务 Claude Code」（Claude Code），自动挑账号$" && [ "$(printf "%s" "$sl" | grep -c "下一次：")" = 3 ]'
+# 现在会用哪个账号：Max 的 alice；第三方 API 的 kimi 不用
+o1=$(run cca schedule pick "定时任务 Claude Code" 2>&1); o2=$(run cca schedule pick "定时任务 Claude Code" --json 2>/dev/null)
+setoa "$AJ" organizationType=claude_pro organizationRateLimitTier=default_claude_ai; o3=$(run cca schedule pick "定时任务 Claude Code" 2>&1)
+setoa "$AJ" organizationType=claude_max organizationRateLimitTier=default_claude_max_20x
+printf '%s' "$o2" > "$GF/schedule_pick.json"   # App 的契约测试（10h.app）解码它（PROTOCOL 9.8）
+ok "cca schedule pick 模板：现在会用哪个账号、为什么，别的为什么不用；基础套餐（Pro）的不用，一个能用的都没有时直说" 'printf "%s" "$o1" | grep -q "^现在会用：alice.*本周还剩 59%" && printf "%s" "$o1" | grep -q "^不用：    kimi" && printf "%s" "$o2" | jok "d[\"kind\"] == \"schedule_pick\" and d[\"none\"] is None and d[\"accounts\"][0][\"usable\"] is True and d[\"accounts\"][0][\"weekly_left\"] == 59 and [a[\"code\"] for a in d[\"accounts\"][1:]] == [\"api\"]" && printf "%s" "$o3" | grep -q "^现在没有能用的：" && printf "%s" "$o3" | grep -q "^不用：    alice"'
+# 都关掉：后台进程卸掉；再打开一个又装上
+for x in 简化新代码 看看 检查提示词; do run cca schedule off "$x" >/dev/null 2>&1; done
+l1=$([ -e "$SCLA" ] && echo y); s1=$(run cca schedule 2>&1); g1=$(pgrep -f "$H/.*remote.launcher serve" | wc -l | tr -d ' ')
+o2=$(run cca schedule on 看看 2>&1); r2=$?; l2=$([ -e "$SCLA" ] && echo y); run cca schedule off 看看 >/dev/null 2>&1; l3=$([ -e "$SCLA" ] && echo y)
+ok "都关掉了：到点不再开始，后台进程停掉、LaunchAgent 卸掉（没有别的要它）；打开一个又装上，说下一次什么时候" '[ -z "$l1" ] && [ "$(printf "%s" "$s1" | grep -c "（关着）")" = 3 ] && [ "$g1" = 0 ] && [ $r2 -eq 0 ] && printf "%s" "$o2" | grep -q "打开了：「看看」，下一次" && [ "$l2" = y ] && [ -z "$l3" ]'
+# 没人看着的会话启动时多出来的（辅助程序起的 cca [codex|agy] @账号 -- …，带着 CCA_SCHEDULED=运行的编号[:sf]）
+"$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c["popup"] = False; c["remote"] = False'
+: > claude.log; : > agy.log; sc0=$(trust_ok "$AJ" "$SCWP" && echo y)
+(cd "$SCW" && run CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1); sca0=$(lastline ARGS); sce0=$(lastenv)
+run CCA_TTY="$(ans)" cca @kimi --version >/dev/null 2>&1; scl0=$(cfgv 'c.get("last")')   # 用户自己上次起的是 kimi
+(cd "$SCW" && run CCA_SCHEDULED=0123456789abcdef:sf CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1); sca=$(lastline ARGS); sce=$(lastenv)
+(cd "$SCW" && run CCA_SCHEDULED=0123456789abcdef CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1); sca2=$(lastline ARGS)
+(cd "$SCW" && run CCA_SCHEDULED=0123456789abcdef CCA_TTY="$(ans)" cca agy @alice -- -i 你好 >/dev/null 2>&1); scg=$(lastline ARGS agy.log); scge=$(lastline ENV agy.log)
+(cd "$SCW" && run CCA_SCHEDULED=0123456789abcdef CCA_TTY="$(ans)" cca codex @dave --version >/dev/null 2>&1); scxe=$(lastline ENV codex.log)
+o1=$(run CCA_IN_SCHEDULE=0123456789abcdef cca schedule on 看看 2>&1); r1=$?
+scl1=$(cfgv 'c.get("last")'); cp -p "$T/sc.config.json" "$H/.cca/config.json"
+ok "定时任务的 Claude Code：这个文件夹先记上信任过；关着远程会话、不在这台 Mac 上弹通知时也带着做完了、在等你的钩子（会话宿主照它们记做得怎么样；平常起的不带），认 StopFailure 的版本多带它；用户自己关掉了终端标题的，这一次也打开（宿主照标题前面的记号认它在不在干活），它自己的定时（/loop）关掉；平常起的都不管" '[ -z "$sc0" ] && trust_ok "$AJ" "$SCWP" && ! printf "%s" "$sca0" | grep -qF "\"Stop\": [" && ! printf "%s" "$sca0" | grep -qE "TERMINAL_TITLE|DISABLE_CRON" && printf "%s" "$sca" | grep -qF "\"env\": {\"CLAUDE_CODE_DISABLE_TERMINAL_TITLE\": \"\", \"CLAUDE_CODE_DISABLE_CRON\": \"1\"}" && printf "%s" "$sca" | grep -qF "\"Stop\": [{\"hooks\": " && printf "%s" "$sca" | grep -qF "\"StopFailure\": [{\"hooks\": " && printf "%s" "$sca2" | grep -qF "\"Stop\": [{\"hooks\": " && ! printf "%s" "$sca2" | grep -q "StopFailure"'
+ok "定时任务的 Antigravity：--settings 里信任这个文件夹（不然先问信任不信任，没人答），在终端里说在不在干活（AGY_CLI_OSC7501=on）；定时任务自动挑的账号不记成上次用的" 'printf "%s" "$scg" | grep -qF "\"trustedWorkspaces\": [\"$SCWP\"]" && printf "%s" "$scge" | grep -q " AGY_CLI_OSC7501=on " && printf "%s" "$scl0" | grep -q kimi && [ "$scl1" = "$scl0" ]'
+ok "定时任务的会话里运行的程序都带着 CCA_IN_SCHEDULE（三种工具都带，平常起的没有）：带着它的 cca 改不了任务" 'printf "%s" "$sce0" | grep -q " CCA_IN_SCHEDULE=unset " && for x in "$sce" "$scxe" "$scge"; do printf "%s" "$x" | grep -q " CCA_IN_SCHEDULE=0123456789abcdef " || exit 1; done; [ $r1 -eq 1 ] && printf "%s" "$o1" | grep -q "定时任务的会话里不能" && [ "$(sct "d[\"tasks\"][1][\"on\"]")" = False ]'
+# 从头到尾跑一次：真的 cca 起假的 Claude Code，它干一轮（改一个文件、写会话记录、终端标题从在干活变成停下来、运行 Stop 的钩子），然后开着等人。
+# 起的会话只带白名单里的环境（launch.rs 的 KEEP_ENV），沙箱的（CCA_T、假的路由器这些）带不过去：用一份开头先把它们设好的 cca；会话宿主自己
+# 弹的通知找得到假的 osascript（PATH 带得过去）
+SCX="$T/scbin/cca"; mkdir -p "${SCX%/*}" "$T/scosa"; : > "${SCX%/*}/.git"
+printf '#!/bin/sh\nCCA_T="%s" exec "%s/bin/osascript" "$@"\n' "$T" "$T" > "$T/scosa/osascript"; chmod 755 "$T/scosa/osascript"
+{ echo '#!/bin/bash'; run env | sed -n 's/^\(CCA_[A-Z_]*\)=\(.*\)$/export \1="\2"/p'; cat "$(readlink "$H/.local/bin/cca")"; } > "$SCX"; chmod 755 "$SCX"
+cat > "$T/claude_turn" <<'TURN'
+sid=""; p=""; said=""; for a in "$@"; do [ "$p" = --session-id ] && sid=$a; p=$a; said=$a; done
+[ -n "$sid" ] || return 0
+printf '\033]0;◐ 整理\007'
+echo 整理过 > tidy.txt
+d="${CLAUDE_CONFIG_DIR:-}/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')"; mkdir -p "$d"
+printf '%s\n' "{\"type\":\"user\",\"sessionId\":\"$sid\",\"message\":{\"role\":\"user\",\"content\":\"$said\"}}" \
+	'{"type":"assistant","message":{"content":[{"type":"text","text":"整理好了：**多了一个 tidy.txt**\n\n别的没动。"}],"stop_reason":"end_turn"}}' '{"type":"system","subtype":"turn_duration"}' > "$d/$sid.jsonl"
+stop=$(printf '%s' "${settings:-}" | "$CCA_T/cca-test" val -f d=- -- 'd["hooks"]["Stop"][0]["hooks"][0]["command"]')
+printf '{"hook_event_name": "Stop", "session_id": "%s", "last_assistant_message": "整理好了"}' "$sid" | CLAUDE_CODE_ENTRYPOINT=cli /bin/sh -c "$stop"
+printf '\033]0;✳ 整理\007'
+while :; do sleep 0.1; done
+TURN
+: > claude.log; : > osascript.log
+o1=$(runev CCA_JOB_AFTER=1 PATH="$T/scosa:$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$SCX" schedule run 看看 2>&1); r1=$?; e1=$(evq 'e["ev"] == "result" and e["code"] == "schedule_updated" and "开始了：「看看」" in e["message"]' && echo y)
+SCI=$(printf "%s" "$o1" | sed -n 's/.*cca schedule log \([0-9a-f]*\).*/\1/p'); scdone "$SCI"; r2=$?
+scj=$(sclog "$SCI"); rm -f "$T/claude_turn"; printf '%s' "$scj" > "$GF/schedule_run.json"; run cca schedule list --json > "$GF/schedule_list.json" 2>/dev/null
+sca=$(lastline ARGS); scs=$(printf "%s" "$scj" | "$TESTBIN" val -f d=- -- 'd["session"]'); scb=$(printf "%s" "$scj" | "$TESTBIN" val -f d=- -- 'd["branch"]')
+ok "cca schedule run：现在就跑一次（关着的任务也行）。真的 cca 起的 Claude Code 交互着跑（没有 -p），带着会话的编号、没有人看着的规矩和要说的话；它停下来以后收好结果，没人来就自己结束会话" '[ $r1 -eq 0 ] && [ "$e1" = y ] && [ $r2 -eq 0 ] && printf "%s" "$scj" | jok "d[\"state\"] == \"done\" and d[\"account\"].startswith(\"alice\") and d[\"manual\"] is True and d[\"files\"] == 1 and d[\"said\"].startswith(\"整理好了\") and d[\"open\"] == \"resume\" and d[\"code\"] is None" && printf "%s" "$sca" | grep -q -- " --session-id $scs --append-system-prompt .*没有人看着.*在分支 $scb 上.* -- 看看有什么要改的$" && ! printf "%s" "$sca" | grep -q -- " -p "'
+ok "改动提交到了单独的分支里（提交说明里是任务的名字和它说的头一句），你正在用的工作区和分支没动，没有推送" '[ "$(run git -C "$SCR" show --stat --format=%s "$scb" | head -n 1)" = "定时任务 看看：整理好了：多了一个 tidy.txt" ] && run git -C "$SCR" show --stat "$scb" | grep -q "tidy.txt" && [ "$(run git -C "$SCR" branch --show-current)" = main ] && [ ! -e "$SCR/tidy.txt" ] && [ -z "$(run git -C "$SCR" status --porcelain)" ]'
+ok "做完了在这台 Mac 上弹一条：哪个工具做完了、哪个任务和账号、它说的头一句和改了几个文件；钩子自己不再弹" '[ "$(grep -c "做完了" osascript.log)" = 1 ] && grep -qF "[Claude Code 做完了] [定时任务 看看 · alice] [整理好了：多了一个 tidy.txt（改了 1 个文件）]" osascript.log'
+# 看跑过的、接着那一次的会话说；在里面又改了的，退出时收进它的分支
+o1=$(run cca schedule log 看看 2>&1); o2=$(run cca schedule log "$SCI" 2>&1); : > claude.log
+echo 'case "$PWD" in */.cca-schedule/*) echo 又改了 > more.txt ;; esac' > "$T/claude_turn"
+out=$(run CCA_TTY="$(ans)" cca schedule open "$SCI" 2>&1); rc=$?; rm -f "$T/claude_turn"
+ok "cca schedule log：一次一行（做完了，改了几个文件）；写编号是那一次的全部（账号、分支、怎么看改动和合并、它说的）。cca schedule open 编号：会话已经结束的，在它的分支里续接" 'printf "%s" "$o1" | grep -qE "^${SCI}  .*看看  alice.*  做完了，改了 1 个文件（还没合并）$" && printf "%s" "$o2" | grep -q "^分支：${scb}（在 " && printf "%s" "$o2" | grep -q "^看改动：git -C " && printf "%s" "$o2" | grep -qF "要的话：cca schedule merge ${SCI}；不要：cca schedule drop ${SCI}" && printf "%s" "$o2" | grep -q "别的没动。" && [ $rc -eq 3 ] && lastline ARGS | grep -q -- " --resume $scs"'
+ok "续接的会话里又改了文件：退出时提交到它的分支里，说怎么合并；那一次的记录跟着变（现在一共改了几个文件）" 'printf "%s" "$out" | grep -qF "改动  收进了分支 ${scb}，要的话合并：cca schedule merge ${SCI}" && sclog "$SCI" | jok "d[\"files\"] == 2 and d[\"decide\"] is True and d[\"text\"] is None" && [ "$(run git -C "$SCR" diff --name-only "main...$scb" | tr "\n" " ")" = "more.txt tidy.txt " ]'
+# 它的改动：不要了的要先同意（界面里是 consent 事件，终端里问一句，默认不删）；合并进现在的分支，只在本机
+o1=$(runev cca schedule drop "$SCI" 2>&1); r1=$?; cp "$T/ev.jsonl" "$GF/events_schedule_drop.jsonl"; e1=$(evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"schedule_drop\" and e[\"scope\"].startswith(\"$SCI\") and \"「看看」\" in e[\"detail\"] and e[\"default\"] == \"no\"" && echo y)
+o2=$(run CCA_TTY="$(ans '')" cca schedule drop "$SCI" 2>&1); r2=$?; b2=$(run git -C "$SCR" rev-parse -q --verify "refs/heads/$scb" >/dev/null && echo y)
+o3=$(runev cca schedule merge "$SCI" 2>&1); r3=$?; e3=$(evq 'e["ev"] == "result" and e["code"] == "schedule_updated" and "合并进 main 了：「看看」" in e["message"]' && echo y)
+o4=$(runev CCA_GRANT="schedule_drop:$(printf "%s" "$scj" | "$TESTBIN" val -f d=- -- 'd["id"]')" cca schedule drop "$SCI" 2>&1); r4=$?; e4=$(evq 'e["ev"] == "fail" and "已经合并了" in e["message"]' && echo y)
+ok "它的改动要不要由你定：cca schedule drop 先问（界面里没同意过的、终端里直接回车的都不删）；cca schedule merge 合进你现在的分支，它的分支和 worktree 收掉；合并过的不能再删" '[ $r1 -eq 1 ] && [ "$e1" = y ] && [ $r2 -eq 1 ] && printf "%s" "$o2" | grep -q "没有删" && [ "$b2" = y ] && [ $r3 -eq 0 ] && [ "$e3" = y ] && [ "$(cat "$SCR/tidy.txt" "$SCR/more.txt" | tr "\n" " ")" = "整理过 又改了 " ] && ! run git -C "$SCR" rev-parse -q --verify "refs/heads/$scb" >/dev/null && [ "$(run git -C "$SCR" worktree list | wc -l | tr -d " ")" = 1 ] && [ $r4 -eq 1 ] && [ "$e4" = y ]'
+# 合并过了又续接（它的文件夹在原来的地方再开一次），又改了的重新等你处理；这时删掉任务，分支留着，界面里也说在哪
+echo 'case "$PWD" in */.cca-schedule/*) echo 合并以后 > third.txt ;; esac' > "$T/claude_turn"
+out=$(run CCA_TTY="$(ans)" cca schedule open "$SCI" 2>&1); rm -f "$T/claude_turn"; sc3=$(sclog "$SCI")
+# Claude Code 每次运行给它的 worktree 记一条信任过（账号的、主目录的 .claude.json）：worktree 收掉了、记录还在的留着（续接时不再问），记录也没了的下一次启动时去掉。
+# 都删了以后没有后台进程
+(cd "$SCW" && run CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1); sck=$(grep -l "/[.]cca-schedule/${SCI}[0-9a-f]*\"" "$AJ" "$H/.claude.json" 2>/dev/null | wc -l | tr -d ' ')
+o1=$(runev cca schedule rm 看看 2>&1); r1=$?; e1=$(evq 'e["ev"] == "result" and e["code"] == "schedule_updated" and e["message"].startswith("删掉了：「看看」。它改好、还没合并的分支还在：cca-schedule/")' && echo y)
+o2=$(for x in 简化新代码 检查提示词; do run cca schedule rm "$x" 2>&1; done)
+ok "合并以后续接着又改了的：收进同一个分支，重新等你处理；删掉任务时分支留着，终端里、界面里都说在哪" 'printf "%s" "$out" | grep -qF "收进了分支 ${scb}，" && printf "%s" "$sc3" | jok "d[\"fate\"] is None and d[\"decide\"] is True and d[\"files\"] == 1" && [ $r1 -eq 0 ] && [ "$e1" = y ] && printf "%s" "$o1" | grep -qF "还没合并的分支还在：${scb}（在 " && [ "$(run git -C "$SCR" diff --name-only "main...$scb")" = third.txt ] && [ "$(run git -C "$SCR" worktree list | wc -l | tr -d " ")" = 1 ]'
+ok "cca schedule rm：删掉任务和它的记录；一个都没有了，后台进程也没有" '[ "$(printf "%s\n" "$o2" | grep -c "删掉了：")" = 2 ] && ! printf "%s" "$o2" | grep -q "还没合并的分支" && [ "$(sct "d[\"tasks\"]")" = "[]" ] && [ -z "$(ls "$SCD/runs"/*.json 2>/dev/null)" ] && [ ! -e "$SCLA" ]'
+(cd "$SCW" && run CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1)
+ok "跑过的那几次给 worktree 记的「信任过」不会越积越多：那一次的记录还在时留着，任务删了以后起会话时一起去掉" '[ "$sck" = 2 ] && [ -s "$AJ" ] && ! grep -q "/[.]cca-schedule/" "$AJ" "$H/.claude.json"'
+# 收尾：删掉加的 Gemini 账号、agy.json、模板和任务；Claude 的 alice 和 config.json 换回来
+run CCA_TTY="$(ans y)" cca agy rm alice >/dev/null 2>&1
+cp -p "$T/sc.aj.json" "$AJ"; cp -p "$T/sc.config.json" "$H/.cca/config.json"
+rm -rf "$AGJ" "$H/.cca/agy" "$SCD" "$H/.cca/remote/templates.json" "$SCR" "$SCW" "$T/usage/alice@example.com.json"
+
+fi
 if sect 10g after 10f.end; then
 # 10g. 图形界面（cca App）的接口（macos/PROTOCOL.md）：只读的 cca _gui hello / state / live（JSON；不写文件、不经过自动更新），
 #      事件文件和带范围的同意（CCA_EVENTS / CCA_GRANT），出口检测结果（health.json、check --json），usage --json 的新字段。
@@ -3941,7 +4071,7 @@ ok "_gui state：alice 登录着、套餐 Max、有上次的用量（缓存）�
 ok "_gui hello 没有 hub 了（3.5.3 去掉了自己的同步服务器），说有 Team（team 是 1）、所有账号的浏览器能一起备份和同步（browser_sync 是 1）、备份和同步分开（browser_sync_now 是 1）、额度在 Team 的设备之间同步（usage_sync 是 1）；_gui state：共享关着、不在 Team 里时 config.hubs 是空的，账号都不经服务器同步（hub 是 null，没有「设备」）" 'jok "\"hub\" not in d and d[\"team\"] == 1 and d[\"team_config\"] == 1 and d[\"team_upgrade\"] == 1 and d[\"browser_sync\"] == 1 and d[\"browser_sync_now\"] == 1 and d[\"usage_sync\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"hubs\"] == [] and all(a[\"hub\"] is None and not a[\"can\"][\"devices\"] for t in d[\"tools\"] for a in t[\"accounts\"])" < "$GF/state.json"'
 ok "_gui hello 有账号风控（risk 是 1）、触发 SafeGuard 的次数（safeguard 是 1）；_gui state 的 config.risk：哪种工具的账号查，默认只有 Claude，启动前默认不查，触发 SafeGuard 后默认提醒（value 是现在的，default 是默认的）" 'jok "d[\"risk\"] == 1 and d[\"safeguard\"] == 1" < "$GF/hello.json" && jok "has(d[\"config\"][\"risk\"], {\"claude\": {\"value\": True, \"default\": True}, \"codex\": {\"value\": False, \"default\": False}, \"agy\": {\"value\": False, \"default\": False}, \"intercept\": {\"value\": False, \"default\": False}, \"safeguard\": {\"value\": True, \"default\": True}})" < "$GF/state.json"'
 ok "_gui hello：公开版（edition 是 public），能在 App 里换成私有版（edition_switch 是 1）；_gui state：还没有私有仓库的 GitHub 令牌（config.private_token 只有记下的，不带令牌）" 'jok "d[\"edition\"] == \"public\" and d[\"edition_switch\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"private_token\"] == {\"saved\": False, \"hint\": None, \"saved_epoch\": None, \"bad\": False}" < "$GF/state.json"'
-ok "_gui hello：远程会话里能定评审的意见交不交（remote_review 是 1）、三种工具的会话各选评审（reviewers 是 1）、启动时打开了的会话才评审（review_launch 是 1）、能续接以前的会话（resume 是 1）；_gui state：config.reviewers 三种工具各一项，config.reviewer 和其中 Claude Code 的那一项一样（旧版的 App 只认它）" 'jok "d[\"remote_review\"] == 1 and d[\"reviewers\"] == 1 and d[\"review_launch\"] == 1 and d[\"resume\"] == 1" < "$GF/hello.json" && jok "sorted(d[\"config\"][\"reviewers\"]) == [\"agy\", \"claude\", \"codex\"] and d[\"config\"][\"reviewer\"] == d[\"config\"][\"reviewers\"][\"claude\"]" < "$GF/state.json"'
+ok "_gui hello：远程会话里能定评审的意见交不交（remote_review 是 1）、三种工具的会话各选评审（reviewers 是 1）、启动时打开了的会话才评审（review_launch 是 1）、能续接以前的会话（resume 是 1）、有定时任务（schedule 是 1）；_gui state：config.reviewers 三种工具各一项，config.reviewer 和其中 Claude Code 的那一项一样（旧版的 App 只认它）" 'jok "d[\"remote_review\"] == 1 and d[\"reviewers\"] == 1 and d[\"review_launch\"] == 1 and d[\"resume\"] == 1 and d[\"schedule\"] == 1" < "$GF/hello.json" && jok "sorted(d[\"config\"][\"reviewers\"]) == [\"agy\", \"claude\", \"codex\"] and d[\"config\"][\"reviewer\"] == d[\"config\"][\"reviewers\"][\"claude\"]" < "$GF/state.json"'
 ok "_gui state：不联网、不写文件（~/.cca 里一个文件都没变），也不经过自动更新" '[ "$(snap)" = "$s0" ] && ! grep -q "GH " gh.log 2>/dev/null'
 fi
 if sect 10g.helper after 10g; then
@@ -5231,7 +5361,7 @@ bs_quit "$P2"; rm -f "$T/app_real"
 cp "$T/tbl.bak" "$H/.cca/accounts.json"; cp "$T/cfg.bak" "$H/.cca/config.json"; rm -rf "$H/.cca/teams"; run CCA_YES=1 cca router sync -y >/dev/null 2>&1 </dev/null
 rm -rf "$H/.cca/kernels" "$H/.cca/teams" "$CS" "$SF"
 fi
-if sect 10h.app after 3 with swift 3e 10f.use 10f2.app 10f2.resume 10f2.note 10f3 10f3.lim 10f3.skip 10f3.codex 10f4 10g 10g.state 10g.ev 10g.team 10g.sess 10g.cost 10h 10h.form 10h.web; then
+if sect 10h.app after 3 with swift 3e 10f.use 10f2.app 10f2.resume 10f2.note 10f3 10f3.lim 10f3.skip 10f3.codex 10f4 10f6 10g 10g.state 10g.ev 10g.team 10g.sess 10g.cost 10h 10h.form 10h.web; then
 # 10h.app. 上面各节存在 $GF 里的 cca 的真实输出交给 App 的契约测试解码；App 真正的答案管道、伪终端对真的 cca 各走一遍
 if picked all; then   # 全量时各节该存的都要在：少一份（改了名、没走到那一步），契约测试就少查一份，不会说
 	gfm=$(grep -oE '\$GF/[a-z0-9_]+\.jsonl?' "$D/regress.sh" | sed 's/.*\///' | sort -u | while IFS= read -r f; do [ -s "$GF/$f" ] || printf ' %s' "$f"; done)
@@ -8048,7 +8178,7 @@ ok "restore：以前的自己的同步服务器留下的加入信息、私钥、
 ok "restore：Codex 账号也一起还原：第三方 API 的 key、ChatGPT 启动器删掉，~/.codex 原来的登录和共享的内容不动" '[ -z "$(ls "$T/keychain" | grep "^cca-codex-api-")" ] && grep -q master "$X/auth.json" && [ -d "$X/skills/from-alice" ] && [ ! -e "$H/Applications/ChatGPT dave.app" ]'
 ok "restore：Antigravity 账号也一起还原：退出登录；备份里有 agy.json、没有登录 token（unified 的、没写完的临时文件、拷给 Antigravity App 的也没有；账号表里没有的账号目录里的也不带）；~/.gemini 原来的登录和共享的会话不动" 'printf "%s" "$out" | grep -q "已退出账号 gina@example.com" && tar -tzf "$BK" | grep -qx "\./agy\.json" && tar -tzf "$BK" | grep -q "agy/accounts/orphan-example-com/gemini" && ! tar -tzf "$BK" | grep -q antigravity-oauth-token && ! tar -tzf "$BK" | grep -q jetski-standalone-oauth-token && grep -q master "$H/.gemini/antigravity-cli/antigravity-oauth-token" && [ -f "$H/.gemini/antigravity-cli/conversations/from-alice.pb" ]'
 ok "restore：邮箱助手的应用专用密码也从钥匙串删掉（确认清单里说了）" '[ ! -e "$T/keychain/cca-mail" ] && printf "%s" "$out" | grep -q "邮箱助手：删掉钥匙串里 inbox@example.com 的应用专用密码"'
-ok "restore：远程会话的配对也取消，配对的密钥从钥匙串删掉（确认清单里说了）；3.6.0 以前在维护者的服务器上配的（配对表里没有 hub）留下的密钥也删掉；远程启动的 LaunchAgent 卸掉（bootout、删掉配置；确认清单里也说了）" '[ ! -e "$T/keychain/cca-remote-$RSP" ] && [ ! -e "$T/keychain/cca-remote-$RSO" ] && printf "%s" "$out" | grep -q "远程会话：取消和别的机器的配对" && printf "%s" "$out" | grep -q "远程启动：停掉等配对的设备来起会话的后台进程，卸掉 LaunchAgent（local.cca.remote-launcher）" && [ ! -e "$H/Library/LaunchAgents/local.cca.remote-launcher.plist" ] && tail -n +$((la_n + 1)) "$T/launchctl.log" | grep -qx "LAUNCHCTL bootout gui/$(id -u)/local.cca.remote-launcher"'
+ok "restore：远程会话的配对也取消，配对的密钥从钥匙串删掉（确认清单里说了）；3.6.0 以前在维护者的服务器上配的（配对表里没有 hub）留下的密钥也删掉；远程启动的 LaunchAgent 卸掉（bootout、删掉配置；确认清单里也说了）" '[ ! -e "$T/keychain/cca-remote-$RSP" ] && [ ! -e "$T/keychain/cca-remote-$RSO" ] && printf "%s" "$out" | grep -q "远程会话：取消和别的机器的配对" && printf "%s" "$out" | grep -q "远程启动、定时任务：停掉等配对的设备来起会话、到点开始定时任务的后台进程，卸掉 LaunchAgent（local.cca.remote-launcher）" && [ ! -e "$H/Library/LaunchAgents/local.cca.remote-launcher.plist" ] && tail -n +$((la_n + 1)) "$T/launchctl.log" | grep -qx "LAUNCHCTL bootout gui/$(id -u)/local.cca.remote-launcher"'
 ok "所有重载前都用 OpenClash 的 SAFE_PATHS 做了 -t 校验" 'grep -q "CORE SAFE_PATHS=/usr/share/openclash:/etc/ssl -t" router.log'
 # --no-backup：不打包、直接删。上面已经卸载干净了：放一份只有空配置和空账号表的 ~/.cca，用仓库里的 cca 再卸载一次；
 # ~/.local/bin 这回是空的（前面各节装进去的假命令、keepme 都拿走），启动文件里那两行跟着去掉
@@ -8115,6 +8245,7 @@ mod ios_helper "在 iPhone 上登录、脚本没走完时请 Gemini 接着做：
 mod ios_kit "iOS App 的协议核心（ios/CcaRemoteKit，命令行工具的 swiftc 编成 macOS 上的程序；没有 swiftc 时跳过）：和 tests/kit/spec.rs 对着核对配对码、配对、会话的说明、握手、记录、开场白、证书的公钥指纹、二维码的链接、签名；手机那一头（ios/tools/ccaguest）扫 cca remote pair --web 给的链接配对、钉住服务器的证书、列会话、经数据端口接入、敲键、只看、会话结束、取消配对；远程启动（启动器的说明、LAUNCH / LAUNCHED 的格式；照模板起一个会话、马上接进去）"
 mod ios_view "在 iPhone 上登录时手机画面的本机网页（ios_viewer.html）：解码器坏了、画布空了（显卡进程重启）、重新连接以后画面自己回得来，浏览器解不了时照实说（网页的脚本在 Node 里对着假的浏览器跑，没有 Node 时跳过）；网页不从别处载入东西"
 mod android_kit "Android 版（android/）在这台 Mac 上查得了的那一半：编译环境和依赖的版本钉死、依赖的校验和都在仓库里、没有签名的钥匙和真实的地址、App 的清单（不备份、换机不迁移、不走明文、权限和对外开放的界面照表）、启动器的图标和网页端是同一个字形；编、单元测试、模拟器里截图、和 iPhone 共用的端到端（kit::phone）在测试机上（android/box.sh test、e2e）"
+mod schedule "定时任务：cca 是假的，会话宿主、启动器、三种工具的会话是真的——任务和记录怎么存、不收的是哪些、按到期和余量挑账号（基础套餐、没登录的、额度不够的不用）、到点起会话和错过了补一次、现在就跑、单独的分支里做和收尾、做完了在等你没做完各怎么说、停太久和干太久的结束、做到一半额度用完就是没做完（不换账号接着跑）、没起来的换下一个账号、钩子没来说的停法（你打断的、停在启动框上的）、合并写到一半按 Ctrl-C 和关终端，会话里不能再安排任务"
 mod risk "账号风控与多账号关联检测：三层风险评分、Noisy-OR 关联边与高危簇、跨工具域隔离与 API 豁免、CCA_RO=1 只读与低中风险静默；默认只查 Claude，ChatGPT、Gemini 打开了才查，启动前默认不查、不问，风险照样评分；30 天脱敏封号墓碑、删死号后烧毁出口硬阻断与一阶污染传染、死号仓库隔离期剥离续接参数；同仓切号冷却与仓库豁免、三工具跨号会话污染自动脱敏续接、结构化封禁识别零误报；Team 双通道端到端加密同步（256B beacon 与 /v1/ledger 轨迹和墓碑槽）及手机远程启动确认与管理；Claude 墓碑：已封号、在用、已移出或删除分三类，命令行、App、手机上的一样"
 # suite 里平时跑的模块上面都得有一行：新加了模块（tests/suite.rs）却没在这里加一条的话，它跑了、没过也没人知道
 ! picked all || ok "suite 的每个模块上面都有一行（tests/suite.rs 里加了模块，这一节也要加一行 mod）" '[ -s "$UNITD/results.tsv" ] && [ "$(cut -f1 "$UNITD/results.tsv" | sort | tr "\n" " ")" = "$(printf "%s\n" $SUITE_SEEN | sort | tr "\n" " ")" ]'

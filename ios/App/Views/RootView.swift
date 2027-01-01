@@ -115,6 +115,13 @@ struct RootView: View {
         .sheet(item: $model.shareFor) { page in
             ShareSheet(page: page)
         }
+        // 定时任务：加一个、改一个，一次运行的详情（ScheduleViews.swift）
+        .sheet(item: $model.scheduleDraft) { draft in
+            ScheduleTaskSheet(draft: draft)
+        }
+        .sheet(item: $model.scheduleRunFor) { page in
+            ScheduleRunSheet(page: page)
+        }
         // 远程管理时电脑上的 cca 要先问的（重置额度、一起恢复默认别名要改的那张单子）：照它问的那几句问，点了同意才做
         .alert(model.manageAsk?.title ?? "", isPresented: Binding(get: { model.manageAsk != nil }, set: { if !$0 { model.manageAsk = nil } }),
                presenting: model.manageAsk) { ask in
@@ -200,7 +207,7 @@ struct RootView: View {
     private var guideReady: Bool {
         !model.peers.isEmpty && model.pairing == nil && !model.showSettings && model.launchFor == nil && model.reorderFor == nil
             && model.browserPickFor == nil && model.aliasResetAsk == nil && model.launchRiskAsk == nil && model.boardFor == nil && model.routeFor == nil
-            && model.shareFor == nil && !model.viewingTerminal
+            && model.shareFor == nil && model.scheduleDraft == nil && model.scheduleRunFor == nil && !model.viewingTerminal
     }
 }
 

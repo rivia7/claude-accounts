@@ -155,6 +155,14 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
         return h
     }
 
+    /// 接着看定时任务的一次运行（`cca schedule open <运行>`，PROTOCOL 9.8）：会话还开着的接上它，结束了的续接它的会话。用哪个账号、哪个文件夹是 cca 定的
+    static func scheduleOpen(_ run: String, title: String) -> Handoff {
+        var h = Handoff(arguments: ["schedule", "open", run], title: title)
+        h.staysOpen = true
+        h.systemTerminal = false
+        return h
+    }
+
     /// 开一次多账号协作（PROTOCOL 9.6）：在 directory 里运行 `cca [codex] swarm @领队 --allow 工具:账号的编号,… --max N [--review]`（review：领队的
     /// 会话打开并行评审）。cca 在终端里说明这次协作
     /// （能用的账号、队员在哪改）、问同意，同意了领队在这个终端里开始；领队退出后留在 shell 里（接着看队员的分支、合并）。和别的 App 发起的命令一样

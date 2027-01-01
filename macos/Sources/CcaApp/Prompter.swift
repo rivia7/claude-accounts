@@ -62,6 +62,8 @@ struct SheetView: View {
         case .swarmBoard(let b): SwarmBoardSheet(board: b)
         case .swarmRoute(let d): SwarmRouteSheet(draft: d)
         case .remoteShare(let d): RemoteShareSheet(draft: d)
+        case .scheduleTask(let d): ScheduleTaskSheet(draft: d)
+        case .scheduleRun(let m): ScheduleRunSheet(shown: m)
         }
     }
 }

@@ -26,15 +26,18 @@ use super::local::{self, Decoder};
 use super::peers::{self, Peer};
 use super::pty::{self, Size};
 use super::relay::{self, ctl_frame, Tunnel};
-use super::spawn::{keep_env, new_sid, spawn_headless, Spec};
+use super::schedule::clock::{self, Ticker};
+use super::spawn::{keep_env, new_sid, spawn_headless, Job, Spec};
 use super::status::session_tag;
 use super::template::{self, LaunchDoc, Pick, Template, TplSwarm};
-use super::{crypto, dirs, ops, sig};
+use super::{crypto, dirs, ops, schedule, sig};
 use crate::cmd::arity;
 use crate::cmd::fingerprint;
 use crate::cmd::hub::{HubKind, TeamTag};
 use crate::cmd::past::{self, Miss};
 use crate::cmd::presence::{flock, records_kick};
+use crate::cmd::risk::preflight::{evaluate_preflight, PreflightDecision, PreflightInput};
+use crate::cmd::risk::settings::RiskSettings;
 use crate::cmd::session::proc_starts;
 use crate::cmd::settings::home_tilde;
 use crate::core::base::{CFG, SELF_PATH};
@@ -182,8 +185,15 @@ pub fn cmd_remote_launcher(args: &[String]) -> R<()> {
             crate::out!("{}", plist_text(cca)?);
             Ok(())
         }
-        // 有没有启动器要接着的配对：bash 的 remote_launcher_sync 照它装上 / 卸掉后台进程；launch、manage：只看这一样（给人看的说明）
-        [a] if a == "wanted" => wanted(&served_peers(None)),
+        // 有没有启动器要接着的配对、开着的定时任务：bash 的 remote_launcher_sync 照它装上 / 卸掉后台进程；launch、manage：只看这一样
+        // （给人看的说明）
+        [a] if a == "wanted" => {
+            if clock::wanted() {
+                Ok(())
+            } else {
+                wanted(&served_peers(None))
+            }
+        }
         [a, w] if a == "wanted" && w == "launch" => wanted(&launch_peers(None)),
         [a, w] if a == "wanted" && w == "manage" => wanted(&manage_peers(None)),
         [a] if a == "log" => print_log(),
@@ -257,8 +267,8 @@ fn save_state(pid: i64, started: i64, sids: &Dict) {
     let _ = fs::save_json(&file("launcher.json"), &V::Dict(doc), Some(0o600), true);
 }
 
-/// `remote-launcher serve [--if-down]`：常驻。已经有一个在跑（--if-down：cron 隔一阵叫一次，不说话）、没有要它接着的配对时马上退出
-/// （退出码 0：launchd 不再起它）
+/// `remote-launcher serve [--if-down]`：常驻。已经有一个在跑（--if-down：cron 隔一阵叫一次，不说话）、没有要它接着的配对、也没有开着的定时任务时
+/// 马上退出（退出码 0：launchd 不再起它）
 fn serve(if_down: bool) -> R<()> {
     let dir = local::ensure_dir()?;
     let lock = std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(path::join(&dir, "launcher.lock"))?;
@@ -277,7 +287,7 @@ fn serve(if_down: bool) -> R<()> {
         }
         return Ok(());
     }
-    if served_peers(None).is_empty() {
+    if served_peers(None).is_empty() && !clock::wanted() {
         return Ok(());
     }
     // SAFETY: getpid 没有参数、不会失败
@@ -292,6 +302,8 @@ fn serve(if_down: bool) -> R<()> {
     // macOS 上替手机先打开一下授权目录的（dirs.rs 的 `peek`；要问用户的那一下会一直等着，另起一个进程，收场时也不等它）
     let (mut peeks, mut peeked): (Vec<Child>, peers::Stamp) = (Vec::new(), None);
     let (mut checked, mut stamp, mut self_checked, mut fp_due) = (f64::NEG_INFINITY, None, monotonic(), monotonic());
+    // 到点的定时任务；没有配对、也没有开着的任务了（正在起的那一个起完再退出）
+    let (mut ticker, mut idle) = (Ticker::default(), false);
     // cca 换了版本、辅助程序的文件没了：收场以后经 cca 重新执行自己（进程号不变，launchd 照旧管着）
     let mut again = false;
     loop {
@@ -313,7 +325,7 @@ fn serve(if_down: bool) -> R<()> {
                 };
                 peeks.extend(std::env::current_exe().and_then(peek));
             }
-            let s = peers::stamp();
+            let s = (peers::stamp(), schedule::task::stamp());
             if stamp != Some(s) {
                 stamp = Some(s);
                 let mut want: Vec<HubKind> = Vec::new();
@@ -322,9 +334,7 @@ fn serve(if_down: bool) -> R<()> {
                         want.push(p.hub);
                     }
                 }
-                if want.is_empty() {
-                    break;
-                }
+                idle = want.is_empty() && !clock::wanted();
                 for l in links.iter_mut().filter(|l| !want.contains(&l.hub)) {
                     retired.extend(l.retire());
                 }
@@ -350,7 +360,11 @@ fn serve(if_down: bool) -> R<()> {
                 l.spawn(now);
             }
         }
-        if now - self_checked >= SELF_EVERY {
+        if idle && !ticker.busy() {
+            break;
+        }
+        ticker.tick();
+        if now - self_checked >= SELF_EVERY && !ticker.busy() {
             self_checked = now;
             let s = peers::stamp_of(&SELF_PATH);
             if s.is_some() && s != self_was {
@@ -449,7 +463,7 @@ fn status() -> R<()> {
     if !managers.is_empty() {
         let names: Vec<String> = managers.iter().map(|p| clean(&p.name, 40)).collect();
         crate::out!(
-            "远程管理开着：{} 台手机能让这台电脑马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转（{}）",
+            "远程管理开着：{} 台手机能让这台电脑马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转、看定时任务（{}）",
             managers.len(),
             names.join("、")
         );
@@ -459,10 +473,14 @@ fn status() -> R<()> {
         let names: Vec<String> = resumers.iter().map(|p| clean(&p.name, 40)).collect();
         crate::out!("续接会话：{} 台能操作这台电脑的手机可以续接以前的会话（{}）", resumers.len(), names.join("、"));
     }
+    let tasks = schedule::task::load().iter().filter(|t| t.on).count();
+    if tasks > 0 {
+        crate::out!("定时任务：开着 {tasks} 个，到点由后台进程开始（cca schedule 看）");
+    }
     if running() {
         let pid = state_int(&state(), "pid");
         crate::out!("后台进程：在运行（进程号 {pid}）");
-    } else if !phones.is_empty() || !managers.is_empty() || !resumers.is_empty() {
+    } else if !phones.is_empty() || !managers.is_empty() || !resumers.is_empty() || tasks > 0 {
         crate::out!("后台进程：没在运行（cca remote launcher serve 起它；装上了的话登录以后自己起来）");
     }
     crate::out!("模板：{} 个（cca remote template 看）", template::load().len());
@@ -744,15 +762,29 @@ enum LaunchOut {
     },
 }
 
-/// 要起的会话：照模板的，或者接着以前的一个
-struct Plan {
-    pick: Pick,
-    dir: String,
+/// 要起的会话：照模板的，或者接着以前的一个（定时任务的也用它：schedule/run.rs）
+pub(super) struct Plan {
+    pub pick: Pick,
+    pub dir: String,
     /// 给工具的参数。续接的只给风控看：起的时候由 `cca resume` 定（Codex 的账号还没登录时，这里看不出那个会话是不是别人的）
-    args: Vec<String>,
-    swarm: Option<TplSwarm>,
+    pub args: Vec<String>,
+    pub swarm: Option<TplSwarm>,
     /// 接着的是哪个会话（会话 id）
-    past: Option<String>,
+    pub past: Option<String>,
+}
+
+/// 起的时候另外说的
+pub(super) struct Start {
+    pub size: Size,
+    /// 打开并行评审
+    pub review: bool,
+    /// 风控改过的参数
+    pub args: Option<Vec<String>>,
+    /// 启动前的检查里同意过的（照 preflight 认的写法；手机带来的原文不往会话里传，里面可能夹着别的同意项）
+    pub grants: Vec<String>,
+    /// 定时任务的（`Spec::job`），和它另外要的环境变量
+    pub job: Option<Job>,
+    pub extra: Vec<(String, String)>,
 }
 
 /// 起不了：原因码，和说得更具体的一句（没有的照 `fail_text`）
@@ -848,10 +880,9 @@ fn launch_checked(hub: HubKind, a: &Allowed, ask: &Ask, limited: bool, what: &mu
         Err((code, None)) => return LaunchOut::Code(code),
         Err((code, Some(text))) => return LaunchOut::Said(code, text),
     };
-    let (pick, tool) = (&plan.pick, plan.pick.tool);
     if ask.review {
         let cfg = fs::load_quiet(&CFG).and_then(|c| c.as_dict()).unwrap_or_default();
-        if crate::cmd::review::reviewer_for(&cfg, tool).is_none() {
+        if crate::cmd::review::reviewer_for(&cfg, plan.pick.tool).is_none() {
             return LaunchOut::Code("no_reviewer");
         }
     }
@@ -862,42 +893,21 @@ fn launch_checked(hub: HubKind, a: &Allowed, ask: &Ask, limited: bool, what: &mu
     // 启动前风控预检（官方账号）：命中高危硬冲突时先返回给手机/远端原生弹窗确认
     let mut overridden_args: Option<Vec<String>> = None;
     let mut risk_grants: Vec<String> = Vec::new(); // 同意过的，照 preflight 认的写法
-    let risk = crate::cmd::risk::settings::RiskSettings::current();
-    if !pick.api && !risk.env_off {
-        let table_val = fs::load_quiet(&tool.table).and_then(|v| v.as_dict()).and_then(|d| d.get(&pick.key)).unwrap_or(V::from(""));
-        // 没开启动前检查的不问别的设备在不在用，只看确认过封禁的那一半
-        let online = risk.asks(tool).then(|| crate::cmd::risk::sync::fetch_online_view(tool, &pick.key, &table_val, 3));
-        let mode = if plan.swarm.is_some() { "swarm" } else { "cli" };
+    if let Some(look) = RiskLook::of(&plan) {
         // 几样冲突一样一样地问，手机每次只带回最后选的那一项（`g`）：前面同意过的（prior）写在后一样的授权前面，一起带回来
         let said: Vec<&str> = ask.grant.as_deref().unwrap_or_default().split(',').collect();
         let mut prior = String::new();
         loop {
-            let dec = crate::cmd::risk::preflight::evaluate_preflight(&crate::cmd::risk::preflight::PreflightInput {
-                tool,
-                mode,
-                key: &pick.key,
-                val: &table_val,
-                fresh_ip: None,
-                fresh_cc: None,
-                online_view: online.as_ref(),
-                cwd: &plan.dir,
-                user_args: &plan.args,
-                grants: &risk_grants.join(","),
-                cmds: false,
-            });
-            match dec {
-                crate::cmd::risk::preflight::PreflightDecision::Allow { rewritten_args, mute_repo_to_save, .. } => {
-                    if let Some(rh) = mute_repo_to_save {
-                        let _ = crate::cmd::risk::store::add_muted_repo(tool.name, &rh);
-                    }
+            match look.decide(&risk_grants) {
+                PreflightDecision::Allow { rewritten_args, .. } => {
                     overridden_args = rewritten_args;
                     break;
                 }
-                crate::cmd::risk::preflight::PreflightDecision::HardBlock { title, text, how, .. } => {
+                PreflightDecision::HardBlock { title, text, how, .. } => {
                     let msg = ops::tidy(&format!("{title}：{text}。{how}"), 240);
                     return LaunchOut::RiskBlock(msg);
                 }
-                crate::cmd::risk::preflight::PreflightDecision::Ask { scope, default_pick, title, text, how, choices, .. } => {
+                PreflightDecision::Ask { scope, default_pick, title, text, how, choices, .. } => {
                     let grant = |value: &str, scope: &str| {
                         if value == default_pick {
                             format!("risk_conflict:{scope}")
@@ -928,9 +938,54 @@ fn launch_checked(hub: HubKind, a: &Allowed, ask: &Ask, limited: bool, what: &mu
             }
         }
     }
-    match spawn_session(&plan, ask, overridden_args, risk_grants) {
+    let how =
+        Start { size: ask.size, review: ask.review, args: overridden_args, grants: risk_grants, job: None, extra: Vec::new() };
+    match spawn_session(&plan, new_sid(), how) {
         Ok(sid) => LaunchOut::Sid(sid),
         Err(c) => LaunchOut::Code(c),
+    }
+}
+
+/// 启动前风控预检要的几样：官方账号的才有（整个关了风控的也没有）。别的设备在不在用只问一次
+pub(super) struct RiskLook<'a> {
+    plan: &'a Plan,
+    val: V,
+    online: Option<Dict>,
+}
+
+impl RiskLook<'_> {
+    pub(super) fn of(plan: &Plan) -> Option<RiskLook<'_>> {
+        let (pick, tool) = (&plan.pick, plan.pick.tool);
+        let risk = RiskSettings::current();
+        if pick.api || risk.env_off {
+            return None;
+        }
+        let val = fs::load_quiet(&tool.table).and_then(|v| v.as_dict()).and_then(|d| d.get(&pick.key)).unwrap_or(V::from(""));
+        // 没开启动前检查的不问别的设备在不在用，只看确认过封禁的那一半
+        let online = risk.asks(tool).then(|| crate::cmd::risk::sync::fetch_online_view(tool, &pick.key, &val, 3));
+        Some(RiskLook { plan, val, online })
+    }
+
+    /// 能不能起。grants：同意过的
+    pub(super) fn decide(&self, grants: &[String]) -> PreflightDecision {
+        let tool = self.plan.pick.tool;
+        let dec = evaluate_preflight(&PreflightInput {
+            tool,
+            mode: if self.plan.swarm.is_some() { "swarm" } else { "cli" },
+            key: &self.plan.pick.key,
+            val: &self.val,
+            fresh_ip: None,
+            fresh_cc: None,
+            online_view: self.online.as_ref(),
+            cwd: &self.plan.dir,
+            user_args: &self.plan.args,
+            grants: &grants.join(","),
+            cmds: false,
+        });
+        if let PreflightDecision::Allow { mute_repo_to_save: Some(rh), .. } = &dec {
+            let _ = crate::cmd::risk::store::add_muted_repo(tool.name, rh);
+        }
+        dec
     }
 }
 
@@ -1097,18 +1152,13 @@ impl Ask {
     }
 }
 
-/// risk_grants：启动前的检查里同意过的（照 preflight 认的写法；手机带来的原文不往会话里传，里面可能夹着别的同意项）
-fn spawn_session(
-    plan: &Plan,
-    ask: &Ask,
-    overridden_args: Option<Vec<String>>,
-    risk_grants: Vec<String>,
-) -> Result<String, &'static str> {
+/// 起会话（sid：给它的编号，`new_sid`）
+pub(super) fn spawn_session(plan: &Plan, sid: String, how: Start) -> Result<String, &'static str> {
     let (key, name, tool) = (plan.pick.key.as_str(), plan.pick.name.as_str(), plan.pick.tool);
     // 风控改过参数的（复制好了一份、改成开新对话）照改过的起，不再是接着原来的那个
-    let past = plan.past.clone().filter(|_| overridden_args.is_none());
-    let args = overridden_args.unwrap_or_else(|| plan.args.clone());
-    let (mut swarm, mut opts, mut extra) = (None, Vec::new(), Vec::new());
+    let past = plan.past.clone().filter(|_| how.args.is_none());
+    let args = how.args.unwrap_or_else(|| plan.args.clone());
+    let (mut swarm, mut opts, mut extra) = (None, Vec::new(), how.extra);
     let mut grants: Vec<String> = Vec::new();
     if let Some(sw) = &plan.swarm {
         let Ok(Some((allow, grant))) = crate::cmd::swarm::template_lead(tool, key, &sw.allow, sw.max) else {
@@ -1119,14 +1169,13 @@ fn spawn_session(
         swarm = Some(local::SwarmTag { id, worker: false, name: String::new() });
         grants.push(grant);
     }
-    if ask.review {
+    if how.review {
         opts.push("--review".into());
     }
-    grants.extend(risk_grants);
+    grants.extend(how.grants);
     if !grants.is_empty() {
         extra.push(("CCA_GRANT".to_string(), grants.join(",")));
     }
-    let sid = new_sid();
     if let Err((block, _)) = crate::cmd::session::limit::reserve_headless(tool, key, &sid) {
         return Err(match block {
             crate::cmd::session::limit::SessionBlock::AccountFull { .. } => "account_busy",
@@ -1140,12 +1189,13 @@ fn spawn_session(
         name,
         dir: &plan.dir,
         args,
-        size: ask.size,
+        size: how.size,
         env: keep_env(),
         extra,
         swarm,
         opts,
         past,
+        job: how.job,
     });
     if up.is_some() {
         crate::cmd::session::limit::confirm_headless(&sid);

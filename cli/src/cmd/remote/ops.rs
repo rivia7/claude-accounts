@@ -1,13 +1,13 @@
 //! 远程管理（docs/dev/launch.md「远程管理」）：允许远程管理的手机（配对表里的 `manage`：看和操作都让的手机，
 //! `cca remote allow 名字 manage on`）在手机上让这台机器做 Mac App 上的那几样：马上查一次用量、马上统计折合金额、开关远程会话、
-//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度（Codex）、模型检测和它的阈值、会话限制、并行评审请哪个账号、备份和恢复账号浏览器的资料（4.0.27 起）、换它的配置、指定机型和系统、跟不跟着自动更新内核（4.1.0 起）、一键备份、和云端自动同步（4.1.1 起）、代理中转（换、测速、填优选 IP、测延迟）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
+//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度（Codex）、模型检测和它的阈值、会话限制、并行评审请哪个账号、备份和恢复账号浏览器的资料（4.0.27 起）、换它的配置、指定机型和系统、跟不跟着自动更新内核（4.1.0 起）、一键备份、和云端自动同步（4.1.1 起）、代理中转（换、测速、填优选 IP、测延迟）、定时任务（4.2.9 起，schedule/phone.rs）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
 //! MANAGE（不发 LAUNCH），启动器分出的子进程照 Mac App 那样在这台机器上运行同一条 cca 命令（`remote-manage-run`：同一时间只做一样；
 //! 模型检测除外，它在 cca 里排队，几个账号一个一个来），回 MANAGED。
 //!
 //! - 账号只认这个配对看得到的（会话走这台服务器的，和账号的状态里的一样），用按配对算的编号（`Pick::tag`）：手机拿不到账号表的键、邮箱。
 //!   标记为已封号、标记套餐和来源另认「Claude 墓碑」页上不在用了的（`status.rs` 的 `tomb_tag`）
 //! - 要同意的（重置额度会用掉一次机会：`reset_credit`；删除 Team 不再分配的账号：`dropped_delete`；换账号浏览器的配置：`browser_config`；用一份备份换掉账号浏览器现在的资料：
-//!   `browser_restore`）照 cca 的同意：cca 不交互时记一条 consent 事件、不做，启动器把问的那句话交给
+//!   `browser_restore`；不要定时任务改的那些：`schedule_drop`）照 cca 的同意：cca 不交互时记一条 consent 事件、不做，启动器把问的那句话交给
 //!   手机；手机上同意了再发一次（`g`），启动器替它带上 CCA_GRANT——范围（账号；恢复浏览器的资料是账号和那一份备份）由启动器自己算，手机说不了别的账号、别的同意项。
 //!   别的同意（以后的 cca 在这几样里加了的）手机替不了：回 `host_consent`，要在电脑上做。一起恢复默认别名（`alias_reset`）也是这样问，
 //!   范围是 cca 列出来的那张单子的编号：启动器把它连同问的那几句交给手机（`s`），手机同意了带回来；单子变了（账号刚变过）cca 重问，回 `changed`
@@ -23,6 +23,7 @@ use super::link::Allowed;
 use super::local::{self, Decoder};
 use super::peers;
 use super::relay::Tunnel;
+use super::schedule::phone::{Ask as Job, Phone};
 use super::share;
 use super::status::{left_seen, team_tag, tomb_tag};
 use super::template::{self, tool_named, Pick};
@@ -43,14 +44,14 @@ use crate::py::obj::{Dict, V};
 use crate::py::path;
 use crate::py::proc::{self, getenv, In, Out};
 use crate::py::rand::token_hex;
-use crate::py::time::monotonic;
+use crate::py::time::{monotonic, time};
 use crate::py::{die, exit, R};
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 
-/// MANAGE 的内容最长多少
-const ASK_MAX: usize = 4096;
+/// MANAGE 的内容最长多少（定时任务交给会话的话最多 12000 字节：task.rs 的 PROMPT_BYTES）
+const ASK_MAX: usize = 16384;
 /// 别名最多几个字（cca 自己还会查一遍：`py rename`）
 const ALIAS_MAX: usize = 64;
 /// 排序时最多几个账号
@@ -233,6 +234,8 @@ enum Op {
     ShareLink { sid: String, life: String, granted: bool },
     /// 停止共享（`cca remote unshare 编号`）：共享的编号
     Unshare { id: String },
+    /// 定时任务的那几样（`schedule_…`，`cca schedule …`；4.2.9 起）：schedule/phone.rs
+    Schedule(Job),
 }
 
 impl Op {
@@ -529,6 +532,7 @@ impl Op {
             }
             "share_link" => Op::ShareLink { sid: whole("sid")?, life: life(share::Kind::Link)?, granted: shared()? },
             "unshare" => Op::Unshare { id: whole("id")? },
+            op if op.starts_with("schedule_") => Op::Schedule(Job::parse(op, &d)?),
             _ => return None,
         })
     }
@@ -593,6 +597,7 @@ impl Op {
             Op::Share { .. } => "共享会话（只能看）",
             Op::ShareLink { .. } => "给 Team 外面的人共享链接（只能看）",
             Op::Unshare { .. } => "停止共享",
+            Op::Schedule(job) => job.what(),
         }
     }
 
@@ -601,6 +606,7 @@ impl Op {
         match self {
             Op::Relay { how: Relay::Speed(_) | Relay::Test, .. } | Op::BrowserBackupAll | Op::BrowserSyncNow { .. } => WAIT_TEST,
             Op::Share { .. } | Op::ShareLink { .. } => WAIT_TEST,
+            Op::Schedule(job) if job.slow() => WAIT_TEST,
             _ => WAIT,
         }
     }
@@ -937,8 +943,8 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
             share::given_on(hub, id).ok_or("no_share")?;
             (vec![cca("claude", &["remote", "unshare", id])], None)
         }
-        // 只读的、改一个文件的，启动器自己答（`swarm_reply`、`share_reply`），到不了这里
-        Op::SwarmBoard { .. } | Op::SwarmRoute { .. } | Op::ShareList { .. } => return Err("bad"),
+        // 只读的、改一个文件的，启动器自己答（`swarm_reply`、`share_reply`），定时任务的另算（`schedule_reply`），到不了这里
+        Op::SwarmBoard { .. } | Op::SwarmRoute { .. } | Op::ShareList { .. } | Op::Schedule(_) => return Err("bad"),
     })
 }
 
@@ -1093,6 +1099,10 @@ fn fail_text(code: &str) -> &'static str {
         "no_entry" => "看板上没有这一条了：刷新一下",
         "no_session" => "那台电脑上没有这个会话了：刷新一下",
         "no_share" => "这个共享已经没有了：刷新一下",
+        "no_launch" => "这台手机还不能在那台电脑上新建会话，所以加、改、运行不了定时任务（在那台电脑上运行 cca remote allow 它的名字 launch on）",
+        "no_task" => "那台电脑上没有这个定时任务了：刷新一下",
+        "no_run" => "那台电脑上没有这一次运行了：刷新一下",
+        "no_template" => "那台电脑上没有这个模板了：刷新一下",
         _ => "请求看不懂：更新一下 App",
     }
 }
@@ -1161,6 +1171,36 @@ fn share_reply(hub: HubKind, sid: &str) -> Dict {
     }
 }
 
+/// 定时任务的那几样：看的启动器自己答，别的经 `cca schedule`（cca：运行它、照它说的回话），做完了带上新的列表
+fn schedule_reply(
+    job: &Job,
+    phone: &Phone,
+    me: &peers::Peer,
+    cca: impl FnOnce(Vec<String>, Option<String>) -> (Dict, String),
+) -> Dict {
+    if job.launches() && !me.launches() {
+        return refused("no_launch");
+    }
+    if let Job::List { .. } | Job::Log { .. } = job {
+        return phone.answer(job).unwrap_or_else(|| refused("no_run"));
+    }
+    let (cmd, grant) = match job.plan(phone, &me.name) {
+        Ok(x) => x,
+        Err(code) => return refused(code),
+    };
+    let since = time();
+    let (reply, out) = cca(cmd, grant);
+    if finished(&reply) {
+        phone.done(job, since, &reply, &out);
+    }
+    reply
+}
+
+/// 做成了，而且不是「先回一声，还在做」
+fn finished(reply: &Dict) -> bool {
+    reply.get("ok").and_then(|v| v.as_bool()) == Some(true) && reply.get("pending").is_none()
+}
+
 /// 共享的几样做完了：现在共享给了谁（手机照它换掉列表，不用再问一次）；给链接的另有链接（out：cca 的 stdout，PROTOCOL 9.7 的
 /// `remote_share_link`）——读不出链接就算没做成
 fn share_done(op: &Op, was: Option<&str>, hub: HubKind, out: &str, reply: Dict) -> Dict {
@@ -1207,18 +1247,24 @@ fn sweep(dir: &str) {
 /// 分出这个子进程的转接进程，它不在了就不等了）。soon：同一台手机接进来得太勤
 pub fn serve(tun: &mut Tunnel, parent: libc::pid_t, hub: HubKind, a: &Allowed, soon: bool, raw: &[u8]) -> Dict {
     forget_grants(); // 启动器一直开着：账号可能刚改归别的 Team（会话走那台服务器）
-    let allowed = peers::load().into_iter().any(|p| p.pid == a.peer.pid && p.hub == hub && p.manage);
+    let me = peers::load().into_iter().find(|p| p.pid == a.peer.pid && p.hub == hub && p.manage);
     let op = Op::parse(raw);
     let what = op.as_ref().map_or("（看不懂的请求）", Op::what);
-    let reply = if !allowed {
-        refused("denied")
-    } else if soon {
+    let Some(me) = me else {
+        log_line(&a.peer.name, &format!("远程管理：{what}  没做（denied）"));
+        return refused("denied");
+    };
+    let reply = if soon {
         refused("rate")
     } else {
         match &op {
             None => refused("bad"),
             Some(op @ (Op::SwarmBoard { .. } | Op::SwarmRoute { .. })) => swarm_reply(op, hub),
             Some(Op::ShareList { sid }) => share_reply(hub, sid),
+            Some(op @ Op::Schedule(job)) => {
+                let phone = Phone::new(hub, &a.secret, me.launches());
+                schedule_reply(job, &phone, &me, |cmd, grant| run(tun, parent, op, &[cmd], grant))
+            }
             Some(op) => match plan(op, hub, &a.secret) {
                 Err(code) => refused(code),
                 Ok((cmds, grant)) => {
@@ -1229,8 +1275,7 @@ pub fn serve(tun: &mut Tunnel, parent: libc::pid_t, hub: HubKind, a: &Allowed, s
                         _ => None,
                     };
                     let (reply, out) = run(tun, parent, op, &cmds, grant);
-                    let done = reply.get("ok").and_then(|v| v.as_bool()) == Some(true) && reply.get("pending").is_none();
-                    if done && sid.is_some() {
+                    if finished(&reply) && sid.is_some() {
                         share_done(op, sid.as_deref(), hub, &out, reply)
                     } else {
                         reply
@@ -1249,7 +1294,7 @@ pub fn serve(tun: &mut Tunnel, parent: libc::pid_t, hub: HubKind, a: &Allowed, s
 }
 
 /// 起 `remote-manage-run`（自己一个会话：这个子进程先走了它照样跑完）、等它，照它的退出码和事件文件回话；另交出 cca 的 stdout
-/// （只有给共享链接的要：链接经管道拿，不写进文件）
+/// （只有给共享链接的、看定时任务用哪个账号的要：经管道拿，不写进文件）
 fn run(tun: &mut Tunnel, parent: libc::pid_t, op: &Op, cmds: &[Vec<String>], grant: Option<String>) -> (Dict, String) {
     let no = |code| (refused(code), String::new());
     let Ok(dir) = local::ensure_dir() else { return no("spawn") };
@@ -1260,11 +1305,11 @@ fn run(tun: &mut Tunnel, parent: libc::pid_t, op: &Op, cmds: &[Vec<String>], gra
     let list: Vec<V> = cmds.iter().map(|c| V::from(c.iter().map(|a| V::from(a.as_str())).collect::<Vec<V>>())).collect();
     // 事件文件不经环境交给它（每条命令另给一个：cca usage 结束时照它记这一次的结果，几条混在一起就记错了）
     let mut argv = vec![exe.to_string_lossy().into_owned(), "remote-manage-run".into()];
-    // 模型检测不占着远程管理：cca 自己排队（这台机器上一次只检测一个账号，前面有在查的要等好一阵），同一个账号不会查两次
-    if matches!(op, Op::Fingerprint { .. }) {
+    // 模型检测不占着远程管理：cca 自己排队（这台机器上一次只检测一个账号，前面有在查的要等好一阵），同一个账号不会查两次；只看不改的也不占
+    if matches!(op, Op::Fingerprint { .. }) || matches!(op, Op::Schedule(job) if job.reads()) {
         argv.push("--free".into());
     }
-    let want_out = matches!(op, Op::ShareLink { .. });
+    let want_out = matches!(op, Op::ShareLink { .. } | Op::Schedule(Job::Pick { .. }));
     if want_out {
         argv.push("--out".into());
     }
@@ -1284,7 +1329,9 @@ fn run(tun: &mut Tunnel, parent: libc::pid_t, op: &Op, cmds: &[Vec<String>], gra
         getenv("CCA_MANAGE_WAIT").and_then(|s| s.parse::<f64>().ok()).filter(|w| (1.0..=60.0).contains(w)).unwrap_or(op.wait());
     let end = monotonic() + wait;
     let mut dec = Decoder::default();
+    let mut out = Piped::new(child.stdout.take());
     let rc = loop {
+        out.more(); // 账号多的时候一根管道装不下：边等边拿，不然它写不完、也就跑不完
         if let Ok(Some(st)) = child.try_wait() {
             break st.code();
         }
@@ -1307,21 +1354,44 @@ fn run(tun: &mut Tunnel, parent: libc::pid_t, op: &Op, cmds: &[Vec<String>], gra
     };
     let said = read_events(&events);
     let _ = std::fs::remove_file(&events);
-    (answer(op, rc, &said), child.stdout.take().map(written).unwrap_or_default())
+    (answer(op, rc, &said), out.text())
 }
 
-/// 已经退出的命令写在管道里的（最多 64 KiB）：只拿现在有的，不等别的还开着这根管道的进程
-fn written(mut from: impl std::io::Read + AsRawFd) -> String {
-    // SAFETY: from 开着；F_SETFL 只改它的状态标志
-    unsafe { libc::fcntl(from.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
-    let (mut out, mut buf) = (Vec::new(), [0u8; 4096]);
-    while out.len() < 64 << 10 {
-        match from.read(&mut buf) {
-            Ok(n) if n > 0 => out.extend_from_slice(&buf[..n]),
-            _ => break,
+/// 那条命令的 stdout 最多留多少（再多的照样读走，不留）
+const OUT_MAX: usize = 256 << 10;
+
+/// 命令写在管道里的：每次只拿现在有的，不等它写完，也不等别的还开着这根管道的进程
+struct Piped<T> {
+    from: Option<T>,
+    got: Vec<u8>,
+}
+
+impl<T: std::io::Read + AsRawFd> Piped<T> {
+    fn new(from: Option<T>) -> Piped<T> {
+        if let Some(f) = &from {
+            // SAFETY: f 开着；F_SETFL 只改它的状态标志
+            unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+        }
+        Piped { from, got: Vec::new() }
+    }
+
+    fn more(&mut self) {
+        let Some(from) = &mut self.from else { return };
+        let mut buf = [0u8; 4096];
+        for _ in 0..OUT_MAX / buf.len() {
+            match from.read(&mut buf) {
+                Ok(n) if n > 0 && self.got.len() < OUT_MAX => self.got.extend_from_slice(&buf[..n]),
+                Ok(n) if n > 0 => {}
+                _ => return,
+            }
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+
+    /// 命令退出以后：连最后那一点一起
+    fn text(mut self) -> String {
+        self.more();
+        String::from_utf8_lossy(&self.got).into_owned()
+    }
 }
 
 /// 命令跑完了：照退出码和它记的事件回话
@@ -1348,6 +1418,7 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
             Op::BrowserRestore { granted: false, .. } if c.item == "browser_restore" => ask(),
             Op::BrowserConfig { granted: false, .. } if c.item == "browser_config" => ask(),
             Op::Share { granted: false, .. } | Op::ShareLink { granted: false, .. } if c.item == "remote_share" => ask(),
+            Op::Schedule(Job::Drop { granted: false, .. }) if c.item == "schedule_drop" => ask(),
             // 范围是 cca 列出的那张单子的编号：交给手机，同意了它带回来（只认这个样子的；别的同意项手机替不了）
             Op::TeamAliasAll { scope: None, .. } if c.item == "alias_reset" && peers::lower_hex(&c.scope, 16) => {
                 let d = ask();
@@ -1403,9 +1474,17 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
         {
             d.set("text", tidy(msg, 300));
         }
+        // 定时任务：加好了哪个、下一次什么时候、合进了哪个分支
+        if let (Op::Schedule(_), Some(msg)) = (op, said.done.as_ref().filter(|m| !m.is_empty())) {
+            d.set("text", tidy(&over_there(msg), 300));
+        }
         return d;
     }
     match &said.fail {
+        // 定时任务：没做成的原因（文件夹不在授权目录里、合并时有冲突）
+        Some((code, msg)) if matches!(op, Op::Schedule(_)) && code_ok(code) && !msg.trim().is_empty() => {
+            dict! { "v" => 1, "ok" => false, "code" => code.as_str(), "text" => tidy(&over_there(msg), 300) }
+        }
         // Team 不再分配的账号已经不用定了（Team 又分配回来了、在电脑上定过了）：cca 说的是 team_no_account，手机照 no_account 刷新一下
         Some((code, msg)) if code == "team_no_account" && matches!(op, Op::TeamDropped { .. }) => {
             let text = if msg.trim().is_empty() { fail_text("no_account").to_string() } else { tidy(msg, 200) };
@@ -1417,6 +1496,11 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
         }
         _ => dict! { "v" => 1, "ok" => false, "code" => "failed", "text" => "没有做成（在那台电脑上看看 cca 说了什么）" },
     }
+}
+
+/// 电脑上说的「这台电脑」，在手机上是那一台
+fn over_there(s: &str) -> String {
+    s.replace("这台电脑", "那台电脑")
 }
 
 /// `remote-manage-run [--free] [--out] 事件文件 '[[命令…]…]' [同意]`（启动器的子进程起的）：拿着 manage.lock（同一时间只做一样；拿不到退出码
@@ -1660,6 +1744,57 @@ mod tests {
         assert!(share_done(&share(true), None, hub, "", ok()).get("link").is_none());
     }
 
+    /// 定时任务的那几样：各自怎么读在 schedule/phone.rs 测，这里是它们怎么接进来
+    #[test]
+    fn schedule_asks() {
+        let run = "0123456789abcdef";
+        let ask = |j: &str| op(&format!(r#"{{"v":1,"op":{j}}}"#));
+        assert_eq!(ask(r#""schedule_list""#), Some(Op::Schedule(Job::List { have: None })));
+        assert_eq!(ask(r#""schedule_run","id":"0a1b2c3d""#), Some(Op::Schedule(Job::Do { id: "0a1b2c3d".into(), verb: "run" })));
+        assert!(ask(r#""schedule_""#).is_none() && ask(r#""schedule_what","id":"0a1b2c3d""#).is_none());
+        // 话最长 12000 字节，一帧放得下；要重新查额度、先结束那个会话的多等一会儿
+        let long = "字".repeat(4000);
+        assert!(ask(&format!(r#""schedule_add","t":"00000001","n":"整理","l":"{long}","at":["03:10"]"#)).is_some());
+        let drop = |granted| Op::Schedule(Job::Drop { run: run.into(), granted });
+        let pick = Op::Schedule(Job::Pick { template: "00000001".into() });
+        assert!(pick.wait() == WAIT_TEST && drop(true).wait() == WAIT_TEST);
+        assert_eq!(Op::Schedule(Job::Do { id: "0a1b2c3d".into(), verb: "run" }).wait(), WAIT);
+        // 不要那些改动：cca 问的 schedule_drop 交给手机；同意过了还问、问的是别的：要在电脑上做
+        let asked = |item: &str| Said {
+            fail: None,
+            consent: Some(Asked {
+                item: item.into(),
+                scope: run.into(),
+                title: "不要「整理代码」改的这 3 个文件".into(),
+                question: "删掉吗？".into(),
+                detail: "删掉以后找不回来。".into(),
+            }),
+            done: None,
+        };
+        let d = answer(&drop(false), Some(1), &asked("schedule_drop"));
+        assert_eq!((d.str("code").as_deref(), d.str("item").as_deref()), (Some("consent"), Some("schedule_drop")));
+        for (op, item) in [(drop(true), "schedule_drop"), (drop(false), "reset_credit"), (pick, "schedule_drop")] {
+            assert_eq!(answer(&op, Some(1), &asked(item)).str("code").as_deref(), Some("host_consent"), "{op:?}：{item}");
+        }
+        // 做成了：cca 说的那一句，在手机上说的是「那台电脑」
+        let done =
+            Said { fail: None, consent: None, done: Some("合并进 main 了：只在这台电脑上，没有推送".into()) };
+        let merge = Op::Schedule(Job::Merge { run: run.into() });
+        let d = answer(&merge, Some(0), &done);
+        assert_eq!(d.str("text").as_deref(), Some("合并进 main 了：只在那台电脑上，没有推送"));
+        assert!(finished(&d) && !finished(&refused("no_run")));
+        let failed =
+            Said {
+                fail: Some(("error".into(), "没有合并：这台电脑上 main 有没提交的改动".into())), consent: None, done: None
+            };
+        let d = answer(&merge, Some(1), &failed);
+        assert_eq!(
+            (d.str("code").as_deref(), d.str("text").as_deref()),
+            (Some("error"), Some("没有合并：那台电脑上 main 有没提交的改动"))
+        );
+        assert!(!finished(&dict! { "v" => 1, "ok" => true, "pending" => true }), "还在做的不算做完");
+    }
+
     /// 命令退出了，它起的后台进程还拿着管道：只拿已经写了的，不等
     #[test]
     fn what_a_finished_command_wrote() {
@@ -1667,8 +1802,25 @@ mod tests {
         let mut child = proc::Cmd::new(&argv).stdin(In::Null).stdout(Out::Capture).stderr(Out::Null).spawn().unwrap();
         child.wait().unwrap();
         let at = monotonic();
-        assert_eq!(written(child.stdout.take().unwrap()), "one\ntwo\n");
+        assert_eq!(Piped::new(child.stdout.take()).text(), "one\ntwo\n");
         assert!(monotonic() - at < 5.0);
+        assert_eq!(Piped::new(None::<std::process::ChildStdout>).text(), "", "没要 stdout 的");
+    }
+
+    /// 一根管道装不下的：边等边拿，它才跑得完；太多的只留前面那些
+    #[test]
+    fn what_a_long_command_writes() {
+        for (kib, want) in [(200, 200 << 10), (600, OUT_MAX)] {
+            let argv = ["/bin/sh".into(), "-c".into(), format!("head -c {} /dev/zero | tr '\\0' x", kib << 10)];
+            let mut child = proc::Cmd::new(&argv).stdin(In::Null).stdout(Out::Capture).stderr(Out::Null).spawn().unwrap();
+            let (mut out, end) = (Piped::new(child.stdout.take()), monotonic() + 30.0);
+            while child.try_wait().unwrap().is_none() {
+                assert!(monotonic() < end, "没跑完");
+                out.more();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(out.text().len(), want, "{kib} KiB");
+        }
     }
 
     #[test]
@@ -2256,6 +2408,10 @@ mod tests {
             "spawn",
             "no_session",
             "no_share",
+            "no_launch",
+            "no_task",
+            "no_run",
+            "no_template",
         ] {
             assert!(!fail_text(c).is_empty() && fail_text(c) != fail_text("bad"), "{c}");
         }

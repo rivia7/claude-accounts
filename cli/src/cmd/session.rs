@@ -1024,6 +1024,7 @@ pub fn cmd_session_open(args: &[String]) -> R<()> {
     } else {
         write_session_mark(key, pid, &d)?
     };
+    sid.into_iter().for_each(super::remote::scheduled_up);
     if wrote {
         presence_wake(key); // Team 给的账号：报告给那个 Team 的同步服务器（上报进程在后台，不拖慢启动）
     }

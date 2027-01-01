@@ -20,7 +20,7 @@
 //! - against_the_spec、pair_list_attach_type、wrong_pin_and_used_code、session_ends、a_phone_renames_and_pastes、a_phone_decides_review_findings、
 //!   lan_direct_from_the_phone、
 //!   a_phone_launches_a_session、a_phone_resumes_a_session、
-//!   a_phone_manages_the_host、a_phone_manages_team_things、pushes_reach_the_phone、accounts_reach_the_phone、a_phone_behind_an_entry、
+//!   a_phone_manages_the_host、a_phone_manages_team_things、a_phone_plans_tasks、pushes_reach_the_phone、accounts_reach_the_phone、a_phone_behind_an_entry、
 //!   a_phone_opens_a_shared_session、a_phone_shares_a_session：和 iPhone 共用的那几个（kit::phone，说明在那里）：协议核心 android/kit 对照 kit::spec，
 //!   和真的服务器、真的 cca 端到端，手机那一头是 android/guest 的 ccaguest（JVM 上跑，和 App 用同一份 :kit）。要 Java：只在测试机的 Docker
 //!   里跑（bash android/box.sh e2e 编好 ccaguest、用 CCA_ANDROID_GUEST 指给它），没有时跳过
@@ -33,6 +33,7 @@
 //!   CCA_ANDROID_APK 指着 APK），没有时跳过
 //! - a_shared_session_in_the_emulator：同样在模拟器里：没配对过电脑的 App 打开别人共享会话的链接，接进去只能看，那头停止共享就断开
 //! - a_launch_in_the_emulator：同样在模拟器里：App 照没写文件夹的模板起一个会话，先从授权目录里选项目，新会话开在那里
+//! - a_schedule_in_the_emulator：同样在模拟器里：App 照会话模板加一个定时任务、现在就跑、看它说了什么、合并，改了再跑一次、不要了（先问），删掉
 
 use kit::case;
 use kit::crypto::sha256_hex;
@@ -79,6 +80,7 @@ pub const MODULE: Module = Module {
         case!(a_phone_resumes_a_session).needs(GUEST).timeout(600),
         case!(a_phone_manages_the_host).needs(GUEST).timeout(600),
         case!(a_phone_manages_team_things).needs(GUEST).timeout(600),
+        case!(a_phone_plans_tasks).needs(GUEST).timeout(600),
         case!(pushes_reach_the_phone).needs(GUEST).timeout(600),
         case!(accounts_reach_the_phone).needs(GUEST).timeout(600),
         case!(a_phone_behind_an_entry).needs(GUEST).timeout(600),
@@ -88,6 +90,7 @@ pub const MODULE: Module = Module {
         case!(in_the_emulator).needs(EMULATOR).timeout(600),
         case!(a_shared_session_in_the_emulator).needs(EMULATOR).timeout(600),
         case!(a_launch_in_the_emulator).needs(EMULATOR).timeout(600),
+        case!(a_schedule_in_the_emulator).needs(EMULATOR).timeout(600),
     ],
 };
 
@@ -826,6 +829,10 @@ fn a_phone_manages_team_things(t: &mut Ctx) {
     phone::a_phone_manages_team_things(t, &guest());
 }
 
+fn a_phone_plans_tasks(t: &mut Ctx) {
+    phone::a_phone_plans_tasks(t, &guest());
+}
+
 fn pushes_reach_the_phone(t: &mut Ctx) {
     phone::pushes_reach_the_phone(t, &guest());
 }
@@ -1284,6 +1291,31 @@ fn a_launch_in_the_emulator(t: &mut Ctx) {
     out.stop(&sid);
     assert_eq!(app.closed(30), "state closed ended");
     out.end(&pid);
+}
+
+/// 定时任务在真的 App 里走一遍（docs/dev/schedule.md「手机上」；照 iPhone 的 a_schedule_in_the_simulator，box 那一头是 `phone::PlanOut`）：配对，box 让它
+/// 远程管理、远程启动以后，App 自己要到那台电脑的定时任务，照会话模板加一个、现在就跑、点开那一次看它说了什么、合并；改了要说的话再跑一次，这次的不要
+/// （电脑上的 cca 先问），删掉任务。截图：e2e-schedule（改动还没定的那一次运行的详情）
+fn a_schedule_in_the_emulator(t: &mut Ctx) {
+    let (fx, mut a) = phone::guest_fx(t);
+    fresh_app(t, &fx);
+    let mut out = phone::PlanOut::new(&mut a);
+    let (mut p, link) = phone::show(&a);
+    let (first, then) = (phone::PlanOut::FIRST, phone::PlanOut::THEN);
+    let mut app =
+        AppSays::open(&["--es", "pair", &link, "--es", "schedule", &out.tid, "--es", "line", first, "--es", "then", then]);
+    let pid = app.wait("pair ok ", 90).trim_start_matches("pair ok ").to_string();
+    assert_eq!(p.wait(secs(60)), 0);
+    out.allow(&a, &pid);
+    let shots = std::env::var_os("CCA_ANDROID_SHOTS").map(PathBuf::from);
+    let shot = || {
+        if let Some(dir) = &shots {
+            std::thread::sleep(Duration::from_millis(1500));
+            screenshot(dir, "e2e-schedule");
+        }
+    };
+    out.walk(&a, &mut || app.wait("schedule ", 150), &shot);
+    out.end(&a, &pid);
 }
 
 /// 手指拖着、会话里的程序自己翻页（--ez swipe true，照 iPhone 的 in_the_simulator 那一段；docs/dev/android.md「终端」）：假的客户端的 scroll

@@ -5,7 +5,7 @@
 
 use super::board::{self, Post, LEAD};
 use super::git;
-use super::reply::{self, Flag, Where};
+use super::reply::{self, Flag};
 use super::route;
 use super::state;
 
@@ -13,6 +13,8 @@ use super::state;
 const FILES_SHOWN: usize = 3;
 /// 摘要在看板那一行里最多几个字（后面还要放改了的文件）
 const SUMMARY_MAX: usize = 120;
+/// 这一轮是用户打断的（`Reply::cut`）
+pub const CUT: &str = "没做完：用户打断了它（按了 Esc，或者在确认框上选了不许）";
 /// 队员的会话没起来（`swarm_start` 先贴了判别器的结论、派的活，接着贴这一句：别的成员不用等它）
 pub const NOT_UP: &str = "没起来，这件活没派出去";
 
@@ -36,18 +38,11 @@ pub fn post_result(id: &str, name: &str, s: &Stopped, last: bool) -> bool {
     let Some(sw) = state::load(id) else { return true };
     let Some(w) = sw.workers.iter().rev().find(|w| w.name == name) else { return true };
     let marker = reply::marker(id, name);
-    let at = Where {
-        tool: &w.tool,
-        key: &w.key,
-        dir: &w.dir,
-        session: &w.session,
-        reference: s.reference,
-        marker: &marker,
-        since: w.since,
-    };
+    let at = reply::at(w, s.reference, &marker);
     let mut full = String::new();
     // 被 Claude 的 safeguards 拦下（只有 Claude Code 的记录有）：做完的照读到的回复，停下等人选的、出错的另读一次
     let mut flag: Option<Flag> = None;
+    let mut cut = false;
     let text = match s.state {
         "done" => {
             let r = match reply::read(&at) {
@@ -59,9 +54,13 @@ pub fn post_result(id: &str, name: &str, s: &Stopped, last: bool) -> bool {
             let room = SUMMARY_MAX.saturating_sub(flag.as_ref().map_or(0, |f| f.said().chars().count()));
             let summary = r.as_ref().map(|r| summary_of(&r.text, room)).unwrap_or_default();
             if let Some(r) = r {
-                full = r.text;
+                (full, cut) = (r.text, r.cut);
             }
-            let mut line = if summary.is_empty() { "做完了".to_string() } else { format!("做完了：{summary}") };
+            let mut line = match summary.is_empty() {
+                _ if cut => CUT.to_string(),
+                true => "做完了".to_string(),
+                false => format!("做完了：{summary}"),
+            };
             if !w.branch.is_empty() {
                 if let Some(files) = git::pending(&w.dir) {
                     line.push_str(&files_text(&files));
@@ -88,7 +87,8 @@ pub fn post_result(id: &str, name: &str, s: &Stopped, last: bool) -> bool {
         id,
         &Post { by: name, tool: &w.tool, model: &w.model, kind: "result", text: &text, full: &full, ..Post::default() },
     );
-    if matches!(s.state, "done" | "failed" | "ended") {
+    // 被用户打断的说不上做得好不好：判别器不记
+    if matches!(s.state, "done" | "failed" | "ended") && !cut {
         route::record(&w.kind, &w.tool, &w.model, s.state, s.secs, false);
     }
     if let Some(f) = &flag {

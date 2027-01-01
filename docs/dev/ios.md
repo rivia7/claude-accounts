@@ -28,8 +28,8 @@
 | | Mac App | iOS App |
 |---|---|---|
 | 数据 | 本机的 cca（PROTOCOL：`_gui state`、`usage`、`live`、`remote list`……），App 自己定时查 | 配对的电脑放上来的账号状态（变了才放，没变的隔半小时）和会话的说明；跑不了 cca，在前台、没在看终端时 15 秒取一次（Mac 只在「远程会话」页看得见时 15 秒查一次） |
-| 页 | 总览、每个账号一页、用量统计、折合金额、节点分流、远程会话、共享与同步（Team、浏览器）、账号风控（风险检测、SafeGuard、Claude 墓碑）、客户端更新；菜单栏、设置、教程和提示卡片 | 总览（点进去是账号页）、用量统计、折合金额、远程会话、共享与同步（Team；一台电脑上所有账号的浏览器从它下面点进去）、账号风控（风险检测、SafeGuard、Claude 墓碑；一台电脑一页，从总览里它名字下面那一行进）；设置、配对、教程和提示卡片 |
-| 操作 | 加、删、改账号，登录，打开 App 和网页版，终端，重置额度，API key，线路，Team，模板…… | 接入（操作 / 只看）、远程启动（会话列表、账号页）、结束会话（能操作的）、扫码配对、取消配对；电脑允许远程管理时请它刷新用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、恢复默认别名、调整顺序、重置额度、检测模型、改模型检测的阈值、改会话限制、换并行评审的账号和模型、备份（一个账号的、所有账号一起）和恢复浏览器资料、换浏览器的配置、指定它的机型和系统、开关自动更新内核和自动同步、换代理中转、换优先用哪个 Team 的中转、测速、改优选 IP、测延迟、改账号风控的设置、标记和撤销封号、标记墓碑里账号的套餐和来源、选它属于哪个 Team、把会话共享给别人；打开别人给的共享链接（只能看） |
+| 页 | 总览、每个账号一页、用量统计、折合金额、节点分流、远程会话（会话、定时任务）、共享与同步（Team、浏览器）、账号风控（风险检测、SafeGuard、Claude 墓碑）、客户端更新；菜单栏、设置、教程和提示卡片 | 总览（点进去是账号页）、用量统计、折合金额、远程会话（会话、定时任务）、共享与同步（Team；一台电脑上所有账号的浏览器从它下面点进去）、账号风控（风险检测、SafeGuard、Claude 墓碑；一台电脑一页，从总览里它名字下面那一行进）；设置、配对、教程和提示卡片 |
+| 操作 | 加、删、改账号，登录，打开 App 和网页版，终端，重置额度，API key，线路，Team，模板，定时任务…… | 接入（操作 / 只看）、远程启动（会话列表、账号页）、结束会话（能操作的）、扫码配对、取消配对；电脑允许远程管理时请它刷新用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、恢复默认别名、调整顺序、重置额度、检测模型、改模型检测的阈值、改会话限制、换并行评审的账号和模型、备份（一个账号的、所有账号一起）和恢复浏览器资料、换浏览器的配置、指定它的机型和系统、开关自动更新内核和自动同步、换代理中转、换优先用哪个 Team 的中转、测速、改优选 IP、测延迟、改账号风控的设置、标记和撤销封号、标记墓碑里账号的套餐和来源、选它属于哪个 Team、把会话共享给别人、加和改定时任务、合并它改的东西；打开别人给的共享链接（只能看） |
 
 ### 两边都有的页，iOS 差的
 - 总览
@@ -81,6 +81,8 @@
     手机上接着的才有（会话列表的行上没有菜单），Mac 不接着也有
   - 会话共享（下面「会话共享」）两边都有：「共享…」、正在共享给谁、停止，「共享给你的」一组。不一样的：Mac 在会话那一行上点「共享…」、下面有一行说给了谁，手机在长按的菜单和终端的「⋯」里，那一行只说「正在共享」（几个时说几个）；
     手机经远程管理请电脑做，所以只有能操作、允许远程管理的那台电脑上的会话有它；复制的链接 Mac 60 秒后清掉，手机等链接作废时才清（iOS 可以给剪贴板定到什么时候）；Mac 一次粘贴一个链接，手机扫码、点链接都行
+  - 定时任务（新加的，schedule.md；下面「定时任务」）两边都有：标题下面切换「会话」「定时任务」（手机是列表顶上；各记各的），有哪些、最近的运行、推荐的任务、加和改、一次运行的全文，说法一字不差（两边 `Texts` 里 `schedule…` 同名的那些）。不一样的：Mac 一个任务的「现在运行」、菜单在右边，手机点一下就是改、滑动和长按是别的；文件夹 Mac 用系统的选择框挑，手机只能选授权目录里的项目；
+    手机先列 5 次运行（一台电脑最多给 60 次），看不到账号的那几次只写什么时候、做没做成；手机合并前先问一句（看不到改了什么），Mac 不问；Mac 照文件的变化马上刷新，手机看着时 28 秒要一次
 - 共享与同步：〔操作〕Team 的操作（粘贴邀请链接、同步配置、新建、部署、邀请设备、给设备分账号和节点、改名、设管理员、移除、信任的转发中转、收登录邮件的 Gmail、登录密码、更新和搬服务器、加和去掉入口、手动添加入口地址、导出导入配置、退出、删除）都只在电脑上；入口手机上只看得到（每台电脑在 Team 里的那几行多一行，设置里配对的电脑下面说这台手机现在经哪个入口），记着的地址一个都连不上时重新配对
 - 账号风控（risk.md）：「风险检测」「SafeGuard」「Claude 墓碑」在标题下面切换（记着上次看的），两边的内容、说法一样，墓碑那张夜景是同一份代码（risk.md「那张夜景」）。不算差的：手机上一台电脑一页，底下放不下第六页，入口是总览里每台电脑名字下面的「账号风控」那一行（`MachineRisk`：图标、说法、「N 个需留意」「N 个建议暂停」照 Mac 侧栏那一行；4.1.24 以前在「⋯」里，维护者 2026-12-26 说手机上也要有这一部分：藏得看不见）；墓碑、灯在 Mac 上指着就说是谁，手机上点一下说、再点一下才过去；Claude 墓碑的三个列表各最多 24 个（没列出来的写「另有 N 个没列出来，在电脑上看。」），只列这个配对看得到的，存活率这些算的是那台电脑的所有账号；cca 看不出来自哪个 Team 的账号，手机上只能选它配对的那个 Team，别的到电脑上选（手机不知道那台电脑还在哪些 Team 里）；
   「标记为已封号…」「撤销封号标记」、标记套餐和来源电脑允许远程管理时才有（没允许的只显示标成了什么）。
@@ -215,10 +217,11 @@
 `macos/Sources/CcaApp/LogoGlyph.swift` 直接引用（Logo 的形状和颜色只写在那一处），图标是 `macos/tools/make-icon --flat --opaque` 画的
 （`ios/App/Assets.xcassets`：铺满、不带透明通道，圆角系统自己裁）。
 
-- `CcaApp.swift`：入口。启动参数 `-demo`（演示模式）、`-screen list|accounts|account|stats|cost|account-cost|account-fp|account-actual|sharing|terminal|terminal-full|pair|settings|launch|launch-pick|launch-project|launch-projects|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|browser-pick|browsers|risk|safeguard|cemetery|deck|deck-full|widgets|widgets-more`（演示模式里直接开那一页，截图用：
+- `CcaApp.swift`：入口。启动参数 `-demo`（演示模式）、`-screen list|accounts|account|stats|cost|account-cost|account-fp|account-actual|sharing|terminal|terminal-full|pair|settings|launch|launch-pick|launch-project|launch-projects|schedule|schedule-task|schedule-new|schedule-run|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|browser-pick|browsers|risk|safeguard|cemetery|deck|deck-full|widgets|widgets-more`（演示模式里直接开那一页，截图用：
   `list` 是远程会话，`sort` 是远程会话的「排序」，`accounts` 是总览，`account-cost` 是从折合金额页点进去的账号页，`account-fp`、`account-actual` 是账号页滚到「模型检测」「实际模型」那一节；`account`、`account-cost`、`account-fp`、`account-actual` 另带 `-account N`：第几个账号，各台电脑的接着数；
   `accounts` 另带 `-tool 工具`、`-plan 套餐`、`-team outside|team:名字`、`-layout compact`：看哪个工具的、只看哪个套餐（cca 给的原名，比如 `Pro`）、按 Team 筛、紧凑的样子，没写的是 Claude、全部套餐、全部账号、卡片；`cost` 带 `-days` 是按天看，`cost`、`account-cost` 带 `-scope d:编号` 是只看一台设备（演示数据的编号在 `Demo.swift`）；
   `tutorial` 是新手教程（`-step N`：第几张，从 0 数），`whatsnew` 是「更新说明」，`toast` 是远程会话页底下浮着的一句提示；都可以带 `-tips off`：提示卡片都关掉；都可以带 `-toast`：在那一屏上另外浮出一句提示，看它浮在哪——终端下面一直显示着的按键条上面、设置那一页上面……）。
+  `schedule` 是「定时任务」的列表，`schedule-task` 改头一个任务，`schedule-new` 照推荐的第一个加，`schedule-run` 是改了文件等着定的那一次的详情；哪一页都可以带 `-down 点数`：开好以后把最上面那一层的列表往下滚这么多再截。
   `cemetery` 另带 `-axis source`（「分组对比」按来源分）、`-group pro|max|ultra|own|bought|unknown`（整页只看那一组）、`-scroll compare|tombs|end`（滚到哪一节）。
   `reorder`、`manage-ask`、`list-manage`、`alias-teams`、`alias-ask` 见下面「远程管理」，`share`、`share-control`、`share-link`、`shared-only`、`shared-ask` 见下面「会话共享」，`deck` 接入两个会话（iPad 上是分栏右边的两格；iPhone 上只留后接入的那一个），`terminal-full`、`deck-full` 是 `terminal`、`deck` 再全屏显示，`widgets`、`widgets-more` 是照小组件的尺寸画的几个小组件（`Views/GlanceGallery.swift`，只在调试版里；下面「小组件」）。
   带 `-screen` 或 `-test-…`（TestDriver）时不自己弹新手教程、「更新了什么」。接着键盘时的快捷键（`.commands`，iPad 的菜单栏里、按住 ⌘ 时列出来）照 Mac App 的菜单，
@@ -453,7 +456,8 @@
   说出那头翻了几行、处理了几帧、其中自己画的、盖着的那一层摆了几次和 `Roll.metrics` 的统计，
   截松手的那一刻、停稳以后两张；`-test-sizes`：说出终端照多大排了
   （`shown`）、报给会话的窗口大小（`natural`）；`-test-launch 模板编号`（`-test-line 开场白`、`-test-account 账号的名字`：能挑的只有一个时可以不写，不止一个又没写时说 `launch fail no_pick`；`-test-dir ~/…`：在哪个项目里启动，模板没写文件夹的先问有哪些、说 `launch projects 几个`，问不到是 `launch fail no_projects 原因`，能选的不止一个又没写是 `launch fail no_project`）：照「新建会话」那样启动，接着接入新会话；`-test-resume 会话的编号`（`-test-account 账号的名字`：换成这一个）：照「续接」那样请电脑接着以前的一个会话，
-  说 `resume ok 新会话的编号` / `resume fail 原因码 那句话`，接着接入它；
+  说 `resume ok 新会话的编号` / `resume fail 原因码 那句话`，接着接入它；`-test-schedule 模板编号`（`-test-line 让它做什么`、`-test-then 改成什么`，里面的 `\n` 是换行）：换到「定时任务」，等 App 自己要到那台电脑的，
+  照按钮做的那几样把一个任务走一遍（加、现在就跑、合并、改、再跑一次、不要了、删掉），每做成一样说一句 `schedule …`，哪一步没成是 `schedule fail 哪一步 App 说的那句话`；
   `-test-push-only`：「已关闭的会话也推送」关掉；`-test-push-token 十六进制`：不向苹果要令牌，用这个登记、说出登记的结果和共用分组里的
   通知密钥，最后像通知扩展那样解开测试放进临时目录的 `pushed.json`；`-test-glance`：每秒取一次，等写给小组件的那一份里有账号，像小组件那样读出来说（头一个账号的工具、名字、几条用量）
 - `Design.swift`、`Texts.swift`、`CostTexts.swift`：从 Mac App 搬过来的几样（`Brand`、`Surface`、`BrandMark`、各页的图标 `OverviewMark`、`StatsMark`、`CostMark`、`RemoteMark`、
@@ -629,6 +633,26 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 - 测试：KitTests（两种行里的编号、说明的 `rs`、LAUNCH 的 `s`、不合的不发）；`ccaguest` 的 `resume 配对编号 会话的编号 [--size 列x行] [--account 账号的编号] [--review] [--grant 授权]`；`tests/kit/phone.rs` 的 `against_the_spec`、`a_phone_resumes_a_session`；
   截图 `cost-sessions`、`review-map`；App 自己走一遍：模拟器里演示模式的 `-test-resume`（用原来的账号、换一个、要先选一个的、还开着的、没记下文件夹的、换成 Team 不再分配的）。没测的：真机
 
+## 定时任务（2027-01-01）
+
+「远程会话」页顶上能换到「定时任务」：那台电脑到点自己照会话模板开一个会话，把定好的一句话交给它做。维护者要的，手机上这一半的样子是 Claude 照 Mac App 那一页做的，维护者还没看过。
+电脑那头怎么做、哪个配对能做哪几样见 schedule.md（「手机上」），线上的格式见 server/README.md「启动器」。
+- 协议核心（`Schedule.swift`）：`ScheduleAsk` 出 MANAGE 的 JSON（看列表、看一次运行、看会用哪个账号、加、改、开关、删、现在就跑、合并、不要了；不合的不发），`HostSchedule`（`ScheduleTask`、`ScheduleRun`、`SchedulePreset`）、`SchedulePick` 读回话；
+  `RemoteClient.schedule` 和 `manage` 走同一条路。那台电脑的 cca 有没有它看 `HostStatus.hasSchedule`
+- 顶上的切换（`RemoteModePicker`，`AppModel.remoteMode` 记着，默认会话）：有电脑有它时才放。切换和「会话」那一边的列表在同一个 `List` 里，电脑的标题、「⋯」也是同一个（`MachineHeader`、`MachineMenu`）
+- 一台电脑一组（`ScheduleShelf`，`Model/Schedule.swift`）：任务、「最近的运行」（先列 5 次）、「推荐的任务」，几台电脑时后两节的标题写上是哪台。同一台电脑经几个 Team 配对的合成一组：有哪些照最后要到的那一份，一个任务、一次运行用看得到它的账号的那个配对给的那一份，点它也经那个配对。
+  没让这台手机远程管理的电脑写着怎么打开；让远程管理、没让远程启动的只能看、关掉、删除、合并（`Texts.scheduleViewOnly`）；cca 还没有它的电脑在最下面说一句（`scheduleMissing`）
+- 一个任务一行（样子像系统的闹钟）：点一下改它，右边开关；右滑、长按「现在运行」，左滑、长按「删除…」（先问一句）
+- 加和改是同一页（`ScheduleTaskSheet`，`ScheduleDraft`）：名字、要说的话（推荐的任务带着现成的，换了另一种工具的模板话跟着换）、会话模板、在哪个项目里（模板没写文件夹的：那台电脑的授权目录里的项目，和新建会话是同一份）、星期几和几点（照那台电脑的时间，写着「几点照那台电脑的时间」）、用哪个账号（自动挑，或者指定一个；「看看会用哪个」请电脑现查额度，一个个说为什么）、在不在单独的分支里。
+  只发和原来不一样的几项；对不对由电脑上的 cca 查，原因写在这一页上。「现在运行」在改的那一页的最下面
+- 一次运行的详情（`ScheduleRunSheet`）：怎么样了、什么时候、哪个账号（为什么用它）、在哪个分支改的；它最后说的全文（另要一次：列表里只有头一段）、这一次交给它的话。改动还没定的「合并…」（手机上先问一句：这里看不到改了什么）、「不要了…」（电脑上的 cca 要先问的那几句弹在这一页上，同意了带着同意再请一次）；
+  会话还开着的「接入」，结束了的是「续接」「换个账号续接」（`SessionResumeRow`，同「会话与评审」）
+- 什么时候要：换到这一页、下拉、做完一样以后（回话里带着新的列表）；开着时 28 秒一次（`scheduleEvery`，有任务在跑的 10 秒），带着上次那一份的摘要（`have`），没变的电脑只回一句「没变」；点了「现在运行」的过 5 秒、15 秒再看。没要到的写着原因和「重试」，上次要到的照样留着。同一台电脑的启动器两次接进来要隔 3.2 秒（`joinGap`），几样排着队一样一样来
+- 推送同平常的会话，副标题是「定时任务 名字 · 账号」；点了接进那个会话，已经结束的照平常说结束了
+- 演示模式（`Model/DemoSchedule.swift`）：工作室的 Mac mini 有四个任务（平常的、一周一次的、指定了账号在等额度的、关着又跑不了的）和几次运行（在等你的、改了文件等你定的、没开始的、没做成的、这台手机看不到账号的），加、改、开关、删、合并、不要了照着改，现在就跑的过一会儿自己做完；MacBook Air 的 cca 还没有它
+- 测试：KitTests；`ccaguest schedule 配对编号 list|log|pick|add|edit|on|off|rm|run|merge|drop …`；`tests/kit/phone.rs` 的 `a_phone_plans_tasks`（真的服务器、真的启动器、真的 cca，工具程序是假的）和 `against_the_spec`；真的 App 里走一遍的 `a_schedule_in_the_simulator`；截图 `schedule`、`schedule-runs`、`schedule-task`、`schedule-when`、`schedule-new`、`schedule-run`，大字的 `schedule-bigtext`、`schedule-run-bigtext`。
+  加、改、现在就跑、合并、不要了在 App 里只在模拟器的演示模式里走过；没测的：真机、真的账号
+
 ## 多账号协作（2026-12-09）
 
 电脑上开的协作（docs/dev/swarm.md）在手机上看得到、接得进：会话的说明里的 `swarm`、`turn`（CcaRemoteKit `Crypto.swift` 的 `SwarmTag`、`SwarmTurn`，样子不对的
@@ -678,7 +702,7 @@ MANAGE 的样子和回话，`tests/kit/phone.rs` 的 `a_phone_manages_the_host` 
 ## 远程管理
 
 那台电脑让这台手机远程管理以后（Mac App「远程会话」的「已配对的机器」里的「允许远程管理」，终端里是 `cca remote allow 手机的名字 manage on`：只给能操作的手机），手机上请它做 Mac 上的 cca App 做的那几样：
-马上查一次用量、马上统计折合金额、开关远程会话、开关终端里启动的会话也用普通屏幕、开关局域网直连（4.0.2 起）、开关状态栏里的本次金额、改账号的别名、恢复默认别名（一个账号、所有账号一起）、调整账号的先后、重置 ChatGPT 账号的额度、备份和恢复账号浏览器的资料（4.0.27 起，browser.md）、一键备份所有账号的、开关和云端的自动同步（4.1.1 起，browser.md）、全部同步（4.1.2 起，browser.md「备份和同步分开」）、立即同步一个账号的（4.1.12 起，同上）、换代理中转、换优先用哪个 Team 的中转、给走 Cloudflare 的中转测速和改优选 IP、测延迟（新加的，relay.md）、看多账号协作的看板、看和改判别器的偏好表（2026-12-10，上面「多账号协作」）、共享会话和停止共享（2026-12-30，上面「会话共享」）。电脑那头怎么做（经启动器、运行 Mac App 用的同一条 cca 命令、能不能做照 cca 的规矩）、
+马上查一次用量、马上统计折合金额、开关远程会话、开关终端里启动的会话也用普通屏幕、开关局域网直连（4.0.2 起）、开关状态栏里的本次金额、改账号的别名、恢复默认别名（一个账号、所有账号一起）、调整账号的先后、重置 ChatGPT 账号的额度、备份和恢复账号浏览器的资料（4.0.27 起，browser.md）、一键备份所有账号的、开关和云端的自动同步（4.1.1 起，browser.md）、全部同步（4.1.2 起，browser.md「备份和同步分开」）、立即同步一个账号的（4.1.12 起，同上）、换代理中转、换优先用哪个 Team 的中转、给走 Cloudflare 的中转测速和改优选 IP、测延迟（新加的，relay.md）、看多账号协作的看板、看和改判别器的偏好表（2026-12-10，上面「多账号协作」）、共享会话和停止共享（2026-12-30，上面「会话共享」）、看和改定时任务、合并它改的东西（2027-01-01，上面「定时任务」）。电脑那头怎么做（经启动器、运行 Mac App 用的同一条 cca 命令、能不能做照 cca 的规矩）、
 线上的格式见 launch.md「远程管理」、server/README.md「启动器」。2026-11-29 做的，做法是 Claude 提的，维护者还没看过；恢复默认别名是 2026-11-30 和 Mac App、命令行同一次做的（维护者要的）。
 - 协议核心（`Manage.swift`）：`ManageOp` 出 MANAGE（0x0a）的 JSON（键的先后固定、紧凑、非 ASCII 原样，和辅助程序 `ops.rs` 的 `Op::parse` 认的一样）：工具只认 claude、codex、agy，账号是 16 个小写十六进制的编号
   （账号的状态里的，按配对算），别名去掉两头的空白、最多 64 个字、没有控制字符、不以 `-` 开头（空的是去掉别名），排序 1～64 个、不重复，恢复默认别名的 Team（`teamAlias` 的、`teamAliasAll` 优先的那个）和同意了的那张单子（`teamAliasAll` 的 `s`）也是 16 个小写十六进制的编号，整个最多 4096 字节，不合的不发（`bad_ask`）；
@@ -890,13 +914,13 @@ MANAGE 的样子和回话，`tests/kit/phone.rs` 的 `a_phone_manages_the_host` 
 
 `bash ios/test.sh [--build]`：编（模拟器的调试版、真机的正式版）、查 SwiftTerm 编的是换过的那一份、正式版里没有 TestDriver、两个版本的 Info.plist 都关了 ATS（见「App」）、两个版本里都有通知扩展、提示音是 `make-sounds` 合成的那两声（两个版本的 App、通知扩展里都带着）、两个版本里都有小组件（`widgets_embedded`：版本号、`CcaKeychainGroup` 和 App 的一样）；
 不带 `--build` 时还开一台模拟器（`cca-test iPhone`，没有就建；截完就关，中途出错退出也关：开着要占几 GB 内存，以前开了不关，一开好几天），在里面跑 SwiftTerm 的自检（`macos/tools/swiftterm-check` 链 App 用的那一份
-SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/build/shots/`（`-screen` 的每一种，远程会话的「排序」是 `sort`；总览另有换到 ChatGPT 的 `accounts-codex`、只看 Pro 套餐的 `accounts-pro`、紧凑的样子 `accounts-compact`，折合金额另有按天看的 `cost-days`、点进「会话与评审」展开一个的 `cost-sessions`、同一页按金额排的 `cost-sessions-usd`、那一页的「评审导图」`review-map`、它顶上「并行评审怎么用」点开了的 `review-guide`，新手教程另有最后一张 `tutorial-last`，账号页另有关掉提示卡片的 `account-notips`、出口有问题的那个账号的 `account-exit`，总览另有关掉提示卡片的 `accounts-notips`（卡片上的标记、那台电脑报的问题）、换到 Antigravity 的 `accounts-agy`（那台电脑有新版本、路由器选错了节点的账号），那个账号的那一页 `account-node`，终端页另有全屏显示的 `terminal-full`、收起键盘以后的 `terminal-keys`（按键条还在终端下面，多一个回车）、Codex 的会话里评审有意见等着定的 `terminal-review`（终端上面那一排「交给 ChatGPT」「不交」），远程管理的 `account-manage`（ChatGPT 的「个人」那一页：改别名的笔、刷新用量、重置额度…）、`manage-ask`（重置前问的）、`reorder`（调整顺序）、`list-manage`（请电脑关掉「远程会话」以后的会话列表）、`alias-teams`、`alias-ask`（一起恢复默认别名：问优先哪个 Team、照电脑列出的单子问），模型检测的 `account-fp`（「工作」：疑似降智、能请电脑再检测）、`account-fp-view`（MacBook Air 上的「账号 2」：仅供参考、额度用完了，这台手机不能请），实际模型的 `account-actual`（MacBook Air 上的「Gemini」：两种与选的模型不一致，下面是无法识别账号的那一份），账号风控的 `risk`、`safeguard`（切换到「SafeGuard」）、`cemetery`（切换到「Claude 墓碑」，最上面的夜景）、`cemetery-compare`、`cemetery-source`（分组对比按套餐、按来源）、`cemetery-max`（只看 Max 的）、`cemetery-tombs`（已封号的几行）、`cemetery-end`（最后已移出或删除的），小组件的 `widgets`、`widgets-more`（照小组件的尺寸画的，下面「小组件」），会话共享的 `share`（挑了 Team 里的一台）、`share-control`（让它操作前电脑先问的那一句）、`share-link`（开好了给外面的链接）、`shared-only`（没配对过电脑，只有别人共享来的）、`shared-ask`（点了链接先问一句）；最后把系统的字号调到最大（「辅助功能」里的）再截十二张浅色的 `accounts-bigtext`、`account-bigtext`（胶囊、徽章、改别名的圆按钮跟着长大，字没有被切掉、没有戳出来）、`cost-bigtext`、`account-cost-bigtext`（金额、「刷新」没有挤成「…」，图下面的日期不碰到一起）、`list-bigtext`、`risk-bigtext`、`cemetery-bigtext`（已封号的几行）、`launch-bigtext`（名字、徽章写全了，开关、按钮换到了下面，整页不比屏幕宽）、`launch-projects-bigtext`（「选择项目」：名字、路径写全了，勾换到了图标下面）、`widgets-bigtext`（名字没有挤掉，少放几个账号）、`terminal-review-bigtext`（终端上面、下面那两排）、`shared-ask-bigtext`（标题写全了，放不下时能滚），小三档的 `stats-bigtext`（表头的日期不叠在一起，名字没有挤掉；最大一档时落到标签栏下面了），截完调回平常的；
+SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/build/shots/`（`-screen` 的每一种，远程会话的「排序」是 `sort`；总览另有换到 ChatGPT 的 `accounts-codex`、只看 Pro 套餐的 `accounts-pro`、紧凑的样子 `accounts-compact`，折合金额另有按天看的 `cost-days`、点进「会话与评审」展开一个的 `cost-sessions`、同一页按金额排的 `cost-sessions-usd`、那一页的「评审导图」`review-map`、它顶上「并行评审怎么用」点开了的 `review-guide`，新手教程另有最后一张 `tutorial-last`，账号页另有关掉提示卡片的 `account-notips`、出口有问题的那个账号的 `account-exit`，总览另有关掉提示卡片的 `accounts-notips`（卡片上的标记、那台电脑报的问题）、换到 Antigravity 的 `accounts-agy`（那台电脑有新版本、路由器选错了节点的账号），那个账号的那一页 `account-node`，终端页另有全屏显示的 `terminal-full`、收起键盘以后的 `terminal-keys`（按键条还在终端下面，多一个回车）、Codex 的会话里评审有意见等着定的 `terminal-review`（终端上面那一排「交给 ChatGPT」「不交」），远程管理的 `account-manage`（ChatGPT 的「个人」那一页：改别名的笔、刷新用量、重置额度…）、`manage-ask`（重置前问的）、`reorder`（调整顺序）、`list-manage`（请电脑关掉「远程会话」以后的会话列表）、`alias-teams`、`alias-ask`（一起恢复默认别名：问优先哪个 Team、照电脑列出的单子问），模型检测的 `account-fp`（「工作」：疑似降智、能请电脑再检测）、`account-fp-view`（MacBook Air 上的「账号 2」：仅供参考、额度用完了，这台手机不能请），实际模型的 `account-actual`（MacBook Air 上的「Gemini」：两种与选的模型不一致，下面是无法识别账号的那一份），账号风控的 `risk`、`safeguard`（切换到「SafeGuard」）、`cemetery`（切换到「Claude 墓碑」，最上面的夜景）、`cemetery-compare`、`cemetery-source`（分组对比按套餐、按来源）、`cemetery-max`（只看 Max 的）、`cemetery-tombs`（已封号的几行）、`cemetery-end`（最后已移出或删除的），小组件的 `widgets`、`widgets-more`（照小组件的尺寸画的，下面「小组件」），会话共享的 `share`（挑了 Team 里的一台）、`share-control`（让它操作前电脑先问的那一句）、`share-link`（开好了给外面的链接）、`shared-only`（没配对过电脑，只有别人共享来的）、`shared-ask`（点了链接先问一句），定时任务的 `schedule`（「远程会话」页顶上切换过去的）、`schedule-runs`（同一页往下滚到最近的运行和推荐的）、`schedule-task`（改一个）、`schedule-when`（同一页往下滚到什么时候、账号）、`schedule-new`（照推荐的加一个）、`schedule-run`（改了文件、还没定合不合并的那一次）；最后把系统的字号调到最大（「辅助功能」里的）再截十四张浅色的 `accounts-bigtext`、`account-bigtext`（胶囊、徽章、改别名的圆按钮跟着长大，字没有被切掉、没有戳出来）、`cost-bigtext`、`account-cost-bigtext`（金额、「刷新」没有挤成「…」，图下面的日期不碰到一起）、`list-bigtext`、`risk-bigtext`、`cemetery-bigtext`（已封号的几行）、`launch-bigtext`（名字、徽章写全了，开关、按钮换到了下面，整页不比屏幕宽）、`launch-projects-bigtext`（「选择项目」：名字、路径写全了，勾换到了图标下面）、`widgets-bigtext`（名字没有挤掉，少放几个账号）、`terminal-review-bigtext`（终端上面、下面那两排）、`shared-ask-bigtext`（标题写全了，放不下时能滚）、`schedule-run-bigtext`（徽章里的字、每一行都写全了）、`schedule-bigtext`（名字、工具、什么时候写全了，开关换到了下面），小三档的 `stats-bigtext`（表头的日期不叠在一起，名字没有挤掉；最大一档时落到标签栏下面了），截完调回平常的；
 装好后头一次启动慢，先空跑一次再截；装好后先查小组件在模拟器里登记上了：`pluginkit -m -p com.apple.widgetkit-extension`）；另一台模拟器（`cca-test iPad`，13 英寸，没有就建；iPhone 那台关了才开，同时只开一台，截完关掉）上截 iPad 的分栏 `ipad-list`、`ipad-deck`（接入两个，竖着时上下排）、`ipad-deck-full`（再全屏显示）、`ipad-deck-keys`（换到能打字的那一格、收起键盘：按键条在几格下面，多一个回车）、`ipad-accounts`、`ipad-cemetery`（宽的夜景，分组对比按来源、两张一排）：
 模拟器没有转屏的命令（App 里 `requestGeometryUpdate` 对能分屏的 App 不管用），横过来左右并排的截不了。要 Xcode 和模拟器的运行时（`xcodebuild -downloadPlatform iOS`）。
 `bash ios/test.sh --check 派生数据目录 cca.app` 不编，只查编好的正式版那六项（SwiftTerm、TestDriver、ATS、通知扩展、提示音、小组件）：testflight.sh 拿它查归档。
 
 `cd cli && cargo test --profile kit -p cca-tests --test suite -- ios_kit`（`tests/ios_kit.rs`，回归的 unit 一节里也跑；要先 `cargo build --release`；没有 swiftc 时跳过）：命令行工具的 swiftc 把 CcaRemoteKit 的源码加上一个 main 编成 macOS 上的程序（编出来的在 `ios/build/test/`，源码没变不重编）。
-下面几个用例（模拟器里的 `in_the_simulator`、`back_from_the_background`、`a_shared_session_in_the_simulator`、`a_launch_in_the_simulator` 以外）写在 `tests/kit/phone.rs`，和 Android 共用（`tests/android_kit.rs`，在测试机上跑：android.md「测试」）：`tests/ios_kit.rs` 只编出 `ccaguest`、对照测试的程序，交给它。
+下面几个用例（模拟器里的 `in_the_simulator`、`back_from_the_background`、`a_shared_session_in_the_simulator`、`a_launch_in_the_simulator`、`a_schedule_in_the_simulator` 以外）写在 `tests/kit/phone.rs`，和 Android 共用（`tests/android_kit.rs`，在测试机上跑：android.md「测试」）：`tests/ios_kit.rs` 只编出 `ccaguest`、对照测试的程序，交给它。
 - `against_the_spec`：`tests/kit/spec.rs`（照文档独立写的那一份）出数据，`ios/Tests/KitTests` 逐项核对（会话的说明的 `end`：只看的、不是 true 的不算）；Swift 封的配对消息、发的记录、签名再拿回 `kit::spec` 核对（签名用 `ssh-keygen -Y verify`）。证书指纹对 EC、RSA、Ed25519 三种证书和 openssl 算的比；通知的 JSON 怎么清理（和 `attach.rs` 的测试同一条）、限流、响哪一声（`NoteSound`）；
   账号的状态（`kit::spec` 封的：解开、读成模型、哪些账号算用完了、快用完了，配对编号不对的、样子不对的不认；折合金额的各项推出来的起止、`partial`、合计、按模型、
   按设备（样子不对的那一台丢掉）、Team、在用什么，出口检测的结果（从没测过的 `{}`、旧版没有这一项的、过期的，纯净度超过 100 的截到 100）、为什么用不了、模型、
@@ -905,6 +929,7 @@ SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/
   `session_ends`：终端里起的会话说明里 `end` 是 true，`attach --end` 结束它（`exit 129`、`closed ended`，再接是 `gone`），会话自己退出的收到它的退出码；`a_phone_launches_a_session` 的最后再起一个远程启动的、同样结束它；只看的硬发 `END` 不转见 `tests/remote_launch.rs`
   接入时说自己能缩放（ccaguest 的 `--size 40x20`）：一接上会话就照它排（`size 40 20`），box 上打了字照 box 排（`size 80 24`），手机再打字又照它排
 - `a_phone_manages_the_host`：远程管理（ccaguest 对着真的启动器，cca 是假的；上面「远程管理」的「测试」）
+- `a_phone_plans_tasks`（2027-01-01）：定时任务（ccaguest 对着真的启动器、真的 cca，会话是真的宿主里跑着假的工具程序）：只让远程管理的能看不能加（`no_launch`），照模板加一个、没变只回 `same`、改、关掉、现在就跑、看它说的全文、合并、不要了先问再带同意
 - `a_phone_renames_and_pastes`（3.9.5 起）：ccaguest 给 box 上的会话起别名（`rename`：宿主回清理过的，box 上马上照它，手机等转接进程再报一次说明）、去掉；
   接进去贴一张图片（`attach --image`：宿主存好、把路径敲给程序，程序把那一行说回来）、不是图片的这一头不送；只让看的说明里没有 `rename`、`image`，硬发了宿主也不理。
   `against_the_spec` 里另有说明的 `alias`（清理、40 个字）、`rename` / `image`（只看的不算）和 `RenameResult`、`ImagePaste`、帧的常量
@@ -948,5 +973,8 @@ SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/
 - `a_launch_in_the_simulator`（也要 `CCA_IOS_SIM=1`，半分钟上下）：没写文件夹的模板在真的 App 里起一个会话。配对，box 授权了一个目录、允许这台手机远程启动以后，App 问有哪些项目、选一个、启动，接进去看得到画面；
   敲的一行到了新会话，它就开在选的那个文件夹里；box 结束了它，App 也知道（`state closed ended`）。启动器照平时那样隔 3 秒才再接待同一台手机，App 问完接着就启动，中间要自己等够。截 `ios/build/shots/e2e-launch.png`（刚起的会话）。
   box 那一头（`phone::ProjectOut`）和 Android 的 `a_launch_in_the_emulator` 共用
+- `a_schedule_in_the_simulator`（也要 `CCA_IOS_SIM=1`，两分钟上下；2027-01-02）：定时任务在真的 App 里走一遍，对着真的启动器、真的 cca（会话是真的宿主里跑着假的工具程序）。配对，box 让这台手机远程管理、远程启动以后，
+  App 自己要到任务、现成的任务（不替它刷新），照会话模板加一个、现在就跑，点开那一次看到它说的全文、改了几个文件，合并；改了要说的话再跑一次，不要了（电脑上的 cca 先问，在手机上点了同意才删），删掉任务。
+  每一步都对着 box 上的看：任务存下的话、合并进仓库的文件、分支删没删。截 `ios/build/shots/e2e-schedule.png`（改动还没定的那一次运行的详情）。box 那一头（`phone::PlanOut`，`a_phone_plans_tasks` 也用它）和 Android 的 `a_schedule_in_the_emulator` 共用
 - 改了 CcaRemoteKit 故意弄错一处（比如帧的类型）跑一遍，看测试挂不挂
 - `swift build`（`ios/CcaRemoteKit` 里）查它作为单独的模块编不编得过（`public` 的够不够用）

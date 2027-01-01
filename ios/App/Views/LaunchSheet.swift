@@ -327,7 +327,7 @@ struct LaunchSheet: View {
 
 /// 一个模板：账号的头像（模板自己定了账号、那台电脑放上来的账号里有它时）、名字、哪个工具（模板自己定了账号的还写上哪个账号）、
 /// 文件夹、参数、另外设的模型、思考强度、快速模式；点一下选它
-private struct TemplateRow: View {
+struct TemplateRow: View {
     let template: LaunchTemplate
     let account: AccountStatus?
     /// 模板自己定了账号（旧版的 cca）：第二行写上账号
@@ -383,12 +383,12 @@ private struct TemplateRow: View {
     }
 }
 
-/// 「新建会话」里推进去的「选择项目」那一页
-private struct ChooseProject: Hashable {}
+/// 「新建会话」「新建定时任务」里推进去的「选择项目」那一页
+struct ChooseProject: Hashable {}
 
 /// 选项目：那台电脑的授权目录里的文件夹，最近用过的在前，下面照授权目录分开，能按名字找。点一个就选上、退回去；下拉重新读取。
 /// 授权哪些目录在那台电脑上定（cca remote dirs、Mac 上的 cca App），这里只能选
-private struct ProjectPage: View {
+struct ProjectPage: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let peer: Peer
@@ -449,7 +449,7 @@ private struct ProjectPage: View {
 }
 
 /// 一个项目：名字，下面是在哪（在授权目录 root 那一组里的只写它下面的那一截：Texts.projectRow）
-private struct ProjectLabel: View {
+struct ProjectLabel: View {
     let dir: String
     let root: String?
     /// 勾画在图标下面（字大到一行只有几个字时，选着的那一行）
@@ -476,7 +476,7 @@ private struct ProjectLabel: View {
 
 /// 能挑的一个账号：头像、名字（那台电脑上的叫法）和套餐、现在怎么样（那台电脑放上来的账号里有它时：额度用完了、建议先用……）；
 /// 点一下选它
-private struct PickRow: View {
+struct PickRow: View {
     let account: LaunchAccount
     let status: AccountStatus?
     let picked: Bool
@@ -518,7 +518,7 @@ private struct PickRow: View {
 }
 
 /// 没有头像时的灰圆（模板、不在「账号」页里的账号）
-private struct Glyph: View {
+struct Glyph: View {
     let systemName: String
 
     var body: some View {

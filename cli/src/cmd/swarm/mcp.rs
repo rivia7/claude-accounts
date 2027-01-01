@@ -11,8 +11,8 @@ use super::board::{self, Post, LEAD};
 use super::git;
 use super::inject;
 use super::quota;
-use super::reply::{self, Reply, Where};
-use super::result::{NOT_UP, SWITCH_TOOLS};
+use super::reply::{self, Reply};
+use super::result::{CUT, NOT_UP, SWITCH_TOOLS};
 use super::route;
 use super::state::{self, Swarm, WorkerRec};
 use crate::cmd::accounts::toml_str;
@@ -20,8 +20,8 @@ use crate::cmd::mcp::{hello, prop, rpc_error, rpc_result, tool_doc};
 use crate::cmd::remote::local::{self, Asked, SwarmTag};
 use crate::cmd::remote::pty::Size;
 use crate::cmd::remote::spawn::{self, Spec};
-use crate::cmd::remote::vt::{Class, Scanner, Seg};
-use crate::cmd::remote::{ancestors, template};
+use crate::cmd::remote::vt::screen_tail;
+use crate::cmd::remote::{ancestors, scheduled_home, scheduled_take, template};
 use crate::cmd::session::proc_starts;
 use crate::cmd::usage::sync::Synced;
 use crate::core::base::CCA_HOME;
@@ -115,7 +115,7 @@ fn server_args(tool: &str, id: &str, seal: &str, worker: Option<&str>) -> Vec<St
 
 const INSTRUCTIONS: &str = "你是 cca 多账号协作（cca swarm）的领队。用户圈定了几个账号（可以有 Claude、ChatGPT、Gemini 的），你可以用它们各开一个队员\
 并行干活：先 swarm_accounts 看有哪些账号、剩多少额度，再 swarm_start 派活（每个队员在自己的 git worktree、自己的分支里，互不干扰），然后\
-swarm_wait 等结果、swarm_read 读回复、swarm_diff 看改动、swarm_commit 提交到队员的分支，最后你在主仓库里自己合并。队员要用户确认时会停下\
+swarm_wait 等结果、swarm_read 读回复、swarm_diff 看改动、swarm_commit 提交到队员的分支，最后你自己合并到现在的分支（就在你现在的文件夹里）。队员要用户确认时会停下\
 （状态 ask）：告诉用户去 Mac 或手机的「远程会话」里接进那个队员点确认，你不能替用户确认。额度用完的队员会停下（状态 failed、limit 为 true）：\
 不要自己换号接着干，告诉用户，或者换一个圈定的账号重新开一个队员。\n\n\
 协作有一块共享的看板：你派的活、每个队员每一轮的结果、判别器的结论、成员自己贴的话都在上面（swarm_board 看，用 #编号 引用）；队员新贴的 cca \
@@ -204,7 +204,7 @@ fn tools_doc() -> List {
     ));
     l.push(tool_doc(
         "swarm_commit",
-        "替队员把它 worktree 里的全部改动提交到它的分支（队员自己不提交）。之后由你在主仓库里合并它的分支。",
+        "替队员把它 worktree 里的全部改动提交到它的分支（队员自己不提交）。之后由你在自己现在的文件夹里合并它的分支；返回里 merged 是 true 的已经合好了。",
         &[("worker", worker()), ("message", prop("string", "提交说明"))],
         &["worker", "message"],
     ));
@@ -298,7 +298,7 @@ struct View {
     reference: String,
 }
 
-fn sock_of(w: &WorkerRec) -> String {
+pub(super) fn sock_of(w: &WorkerRec) -> String {
     format!("{}.sock", local::short(&w.sid))
 }
 
@@ -352,31 +352,6 @@ fn part(s: &str, offset: usize, max: usize) -> Dict {
     d
 }
 
-/// 屏幕上最后几行字：回放里的字，换行、回车、把光标挪到别的行的序列都算换一行，别的序列算一个空格；空白压成一个，空行不要
-fn screen_tail(bytes: &[u8], lines: usize) -> String {
-    let mut text = String::new();
-    let mut sc = Scanner::default();
-    sc.feed(bytes, &mut |seg: Seg, b: &[u8]| match seg.class {
-        Class::Text => {
-            for ch in String::from_utf8_lossy(b).chars() {
-                match ch {
-                    '\r' | '\n' => text.push('\n'),
-                    c if c.is_control() => {}
-                    c => text.push(c),
-                }
-            }
-        }
-        Class::Seq => {
-            let row = b.starts_with(b"\x1b[") && matches!(b.last(), Some(b'H' | b'f' | b'd' | b'A' | b'B' | b'E' | b'F'));
-            text.push(if row { '\n' } else { ' ' });
-        }
-        _ => {}
-    });
-    let rows: Vec<String> =
-        text.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()).collect();
-    rows[rows.len().saturating_sub(lines)..].join("\n")
-}
-
 /// `x.y.z` 的版本（`--version` 的输出里头一个这样的词）
 fn version_word(text: &str) -> Option<String> {
     text.split_whitespace()
@@ -388,8 +363,8 @@ fn version_word(text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// 起队员用的 claude 认不认 StopFailure：照 bash 的 `find_bins` 找 claude（PATH 里的，没有时 ~/.local/bin/claude），问它的版本
-fn claude_knows_stop_failure(env: &[(String, String)]) -> bool {
+/// 起队员（定时任务：remote/schedule/run.rs）用的 claude 认不认 StopFailure：照 bash 的 `find_bins` 找 claude（PATH 里的，没有时 ~/.local/bin/claude），问它的版本
+pub fn claude_knows_stop_failure(env: &[(String, String)]) -> bool {
     let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
     let mut bins: Vec<String> = get("PATH").split(':').filter(|d| !d.is_empty()).map(|d| path::join(d, "claude")).collect();
     bins.push(path::join_all(&[&get("HOME"), ".local", "bin", "claude"]));
@@ -535,15 +510,7 @@ impl Server {
     }
 
     fn reply_of(&self, sw: &Swarm, w: &WorkerRec, v: &View) -> Option<Reply> {
-        reply::read(&Where {
-            tool: &w.tool,
-            key: &w.key,
-            dir: &w.dir,
-            session: &w.session,
-            reference: &v.reference,
-            marker: &marker(sw, w),
-            since: w.since,
-        })
+        reply::read(&reply::at(w, &v.reference, &marker(sw, w)))
     }
 
     fn worker_doc(&self, sw: &Swarm, w: &WorkerRec, v: &View, more: bool) -> Dict {
@@ -572,6 +539,9 @@ impl Server {
                 if r.limit {
                     d.set("limit", true);
                     d.set("hint", "额度用完了：别自己换号接着干，告诉用户，或者换一个圈定的账号重新开一个队员");
+                }
+                if r.cut {
+                    d.set("hint", format!("{CUT}：它想做的那一步用户不让，别原样再派一次"));
                 }
                 if let Some(f) = &r.flag {
                     let said = f.said();
@@ -751,16 +721,16 @@ impl Server {
             }
             Err(why)
         };
-        // 记下（拿着锁再查一遍名字、上限：别的 MCP 服务可能同时在开）
+        // 记下（拿着锁再查一遍：别的 MCP 服务可能同时在开，协作可能正在结束。这以后才结束的，它的宿主一起来就看到：host.rs 的 `Worker`）
         let added = state::locked(&self.id, |s| {
-            if s.workers.iter().any(|w| w.name == rec.name) {
+            if s.ended || s.workers.iter().any(|w| w.name == rec.name) {
                 return false;
             }
             s.workers.push(rec.clone());
             true
         });
         if added != Some(true) {
-            return undo("记不下这个队员（同名的刚被开了？）".into());
+            return undo("记不下这个队员（同名的刚被开了，或者协作刚结束了）".into());
         }
         // agy 的队员：看板经 worktree 里的插件（钩子、MCP 服务）接进去，插件写进仓库的 info/exclude。不在 git 仓库里时不往用户的文件夹里写
         if tool.name == "agy" && !branch.is_empty() {
@@ -802,6 +772,7 @@ impl Server {
             swarm: Some(SwarmTag { id: sw.id.clone(), worker: true, name: name.clone() }),
             opts: Vec::new(),
             past: None,
+            job: None,
         });
         if up.is_none() {
             state::locked(&self.id, |s| {
@@ -1017,9 +988,17 @@ impl Server {
         if matches!(v.state, "starting" | "working") {
             return Err(format!("{} 还在干活：等它停下（swarm_wait）再提交", w.name));
         }
-        let id = git::commit(&w.dir, &message)?;
+        if !path::exists(&path::join(&w.dir, ".git")) {
+            return Err(format!("没有提交：{} 的 worktree 没有了（{}）", w.name, w.dir));
+        }
+        // 它换过分支的：自己新开的带回来，停在你的分支上的不往那里提交
+        let strayed = |on| format!("没有提交：{} 那里换到了{on}，先让它切回自己的分支 {}（swarm_send）", w.name, w.branch);
+        scheduled_home(&w.dir, &w.branch, &sw.base, w.since, false).map_err(strayed)?;
+        let taken = scheduled_take(&sw.repo, &w.dir, &w.name, &message);
+        let merged = taken.is_some();
+        let id = taken.unwrap_or_else(|| git::commit(&w.dir, &message))?;
         route::record(&w.kind, &w.tool, &w.model, "", 0.0, true);
-        Ok(V::Dict(dict! { "name" => w.name.as_str(), "branch" => w.branch.as_str(), "commit" => id }))
+        Ok(V::Dict(dict! { "name" => w.name.as_str(), "branch" => w.branch.as_str(), "commit" => id, "merged" => merged }))
     }
 
     fn stop(&self, a: &Dict) -> Done {

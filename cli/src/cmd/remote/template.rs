@@ -253,6 +253,58 @@ pub(super) fn tool_named(name: &str) -> Option<&'static Tool> {
     tools().iter().find(|t| t.name == name)
 }
 
+/// 没说照哪个模板、只说了用哪个工具的（`cca schedule add --tool`）：照这个工具自己的设置启动、文件夹由任务说。已经有这样一个（名字是 name，或者
+/// 后面编了号的）就用它，没有就是一个还没存的（编号是空的；[`keep`] 存）
+pub(super) fn plain(tool: &'static Tool, name: &str) -> Template {
+    let own = |t: &Template| t.tool == tool.name && t.name.starts_with(name) && t.picks_dir() && t.line_ok() && t.swarm.is_none();
+    load().into_iter().find(own).unwrap_or_else(|| Template {
+        id: String::new(),
+        name: name.to_string(),
+        tool: tool.name.to_string(),
+        dir: String::new(),
+        args: Vec::new(),
+        at: time(),
+        model: None,
+        effort: None,
+        fast: None,
+        swarm: None,
+    })
+}
+
+/// 存一个 [`plain`] 给的新模板：给它编号；名字别的模板占着的在后面编个号
+pub(super) fn keep(mut t: Template) -> R<Template> {
+    let _lock = Lock::acquire()?;
+    let mut all = load();
+    full(&all)?;
+    let base = t.name.clone();
+    let mut n = 1;
+    while all.iter().any(|o| o.name == t.name) {
+        n += 1;
+        t.name = format!("{base} {n}");
+    }
+    t.id = fresh_id(&all);
+    all.push(t.clone());
+    save(&all)?;
+    Ok(t)
+}
+
+/// 还放不放得下一个
+fn full(all: &[Template]) -> R<()> {
+    if all.len() >= MAX {
+        return die(format!("模板最多 {MAX} 个：先删掉用不着的（cca remote template rm 名字）"));
+    }
+    Ok(())
+}
+
+fn fresh_id(all: &[Template]) -> String {
+    loop {
+        let id = token_hex(4);
+        if !all.iter().any(|t| t.id == id) {
+            return id;
+        }
+    }
+}
+
 impl Template {
     pub fn tool(&self) -> &'static Tool {
         tool_named(&self.tool).expect("读的时候核对过")
@@ -685,6 +737,9 @@ fn problem_text(code: &str) -> &'static str {
 /// `remote-template list [--json | --team 编号] | add … | rm …`
 pub fn cmd_remote_template(args: &[String]) -> R<()> {
     match args.first().map(String::as_str) {
+        Some("add" | "rm") if super::schedule::cli::inside() => {
+            die("定时任务的会话里不能加、改、删会话模板（定时任务照它们启动）：在你自己的终端或者 cca App 里来")
+        }
         Some("list") => list(&args[1..]),
         Some("add") => add(&args[1..]),
         Some("rm") => rm(&args[1..]),
@@ -840,17 +895,12 @@ fn add(args: &[String]) -> R<()> {
     if all.iter().enumerate().any(|(i, t)| Some(i) != at && t.name == name) {
         return die(format!("已经有叫「{name}」的模板了"));
     }
-    if at.is_none() && all.len() >= MAX {
-        return die(format!("模板最多 {MAX} 个：先删掉用不着的（cca remote template rm 名字）"));
+    if at.is_none() {
+        full(&all)?;
     }
     let id = match at {
         Some(i) => all[i].id.clone(),
-        None => loop {
-            let id = token_hex(4);
-            if !all.iter().any(|t| t.id == id) {
-                break id;
-            }
-        },
+        None => fresh_id(&all),
     };
     let t = Template { id, name, tool: tool.name.to_string(), dir, args: argv.to_vec(), at: time(), model, effort, fast, swarm };
     let said = format!("{}\t{}", t.id, t.name);

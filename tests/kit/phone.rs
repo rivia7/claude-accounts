@@ -4,7 +4,7 @@
 //!   Android 的 ccaguest kit-tests）逐项核对；它封的配对消息、发的记录、拼的 LAUNCH、签名再拿回这边核对（签名用 ssh-keygen -Y verify）
 //! - [`pair_list_attach_type`]、[`wrong_pin_and_used_code`]、[`session_ends`]、[`a_phone_renames_and_pastes`]、[`a_phone_decides_review_findings`]、
 //!   [`lan_direct_from_the_phone`]、[`a_phone_launches_a_session`]、[`a_phone_resumes_a_session`]、
-//!   [`a_phone_manages_the_host`]、[`a_phone_manages_team_things`]、[`pushes_reach_the_phone`]、[`accounts_reach_the_phone`]、
+//!   [`a_phone_manages_the_host`]、[`a_phone_manages_team_things`]、[`a_phone_plans_tasks`]（定时任务）、[`pushes_reach_the_phone`]、[`accounts_reach_the_phone`]、
 //!   [`a_phone_behind_an_entry`]（连不上服务器的手机经入口走）、[`a_phone_opens_a_shared_session`]、
 //!   [`a_phone_shares_a_session`]（会话共享的两头）：整条路。box 上是真的 cca（辅助程序：
 //!   在宿主里运行的会话、remote-pair-show --web），手机那一头是 ccaguest（和 App 用的是同一份协议核心：钉住证书的 HTTPS、TCP 进数据端口）：
@@ -16,7 +16,7 @@
 use crate::apnsfake::{Gateway, Knobs};
 use crate::fleet::{self, Device};
 use crate::fsx::{self, wait_for};
-use crate::harness::Ctx;
+use crate::harness::{self, Ctx};
 use crate::json::{self, Style, Value};
 use crate::proc::{Child, Cmd, Stdio};
 use crate::relay::{self, has, secs, Base, Entry, Old, Pace, Popen};
@@ -55,7 +55,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 734;
+pub const KIT_CHECKS: u32 = 752;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -642,9 +642,9 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                 list!["same", "ide", "", "gemini-4-neon", 1, now, now]
             ]
         },
-        // 普通屏幕、局域网直连的开关（host_of 的 inline、lan）；并行评审启动时才打开（review_launch，旧版的没有）；能让手机续接会话（resume_launch）、
+        // 普通屏幕、局域网直连的开关（host_of 的 inline、lan）；并行评审启动时才打开（review_launch，旧版的没有）；有定时任务（schedule）；能让手机续接会话（resume_launch）、
         // 让这台手机续接（doc_for 的 resume）
-        "inline" => true, "lan" => false, "review_launch" => 1, "resume_launch" => 1, "resume" => true,
+        "inline" => true, "lan" => false, "review_launch" => 1, "schedule" => 1, "resume_launch" => 1, "resume" => true,
         // 自动审查的等效模型（host_of 的 cost_review）：不像模型名的、重复的不要，没写名字的用模型名，现在按的那个不在能选的里面时补上
         "cost_review" => obj! {
             "model" => "codex-auto-review", "as" => "gpt-6-astra", "default" => "gpt-6-luna",
@@ -2211,6 +2211,194 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     assert_eq!(l.wait(secs(20)), 0);
 }
 
+/// 定时任务（docs/dev/schedule.md「手机上」）：能远程管理的手机看得到有哪些、哪些现成的，加、改、打开、现在就跑另要电脑允许它远程启动（box 那一头是
+/// [`PlanOut`]）。手机照会话模板加一个、改、关掉、现在就跑，看得到它说了什么、改了几个文件；改的在单独的分支里，在手机上合并，不要的先同意
+pub fn a_phone_plans_tasks(t: &mut Ctx, phone: &Phone) {
+    let (fx, mut a) = guest_fx(t);
+    let g = Guest::new(&fx, phone, phone.name);
+    let pid = pair(&a, &g).0.split_whitespace().nth(1).expect("peer 后面是配对编号").to_string();
+    let out = PlanOut::new(&mut a);
+    let (tpl, work) = (out.tid.clone(), out.work.clone());
+    let git = |args: &[&str]| out.git(args);
+    a.ok(&["remote-allow", &pid, "manage", "on"]);
+    relay::publish(&a);
+    let row = wait_for("手机看到 box 放上来的", secs(30), || {
+        g.rows().into_iter().find(|r| r["pid"].str() == pid && r.get("sid").is_none() && r["status"].as_obj().is_some())
+    });
+    assert_eq!(row["status"]["schedule"], Value::Bool(true), "{row}");
+    let mut l = Popen::spawn(relay::quick_joins(&mut relay::helper_cmd(&a, &["remote-launcher", "serve"])));
+    let launcher = |launch: bool| {
+        wait_for("手机看到启动器", secs(30), || {
+            g.rows().into_iter().find(|r| r["launcher"].as_obj().is_some() && r["launcher"]["launch"].as_bool() == Some(launch))
+        })
+    };
+    launcher(false);
+    let ask = |args: &[&str]| {
+        let r = g.run(&[&["schedule", &pid], args].concat());
+        relay::join_gap();
+        r
+    };
+    let got = |head: &str, args: &[&str]| {
+        let r = ask(args);
+        let line = r.out.trim().strip_prefix(head).unwrap_or_else(|| panic!("{args:?}：{} {}", r.out, r.err));
+        relay::parsed(line)
+    };
+    let done = |args: &[&str]| got("done ", args);
+
+    // 还没允许远程启动：看得到（现成的任务也给），加不了
+    let all = done(&["list"]);
+    let doc = &all["schedule"];
+    assert_eq!(relay::cols(doc, &["can_add", "more", "tasks", "runs"]), list![false, 0, list![], list![]], "{doc}");
+    assert!(
+        doc["presets"].list().len() >= 10 && doc["presets"].list().iter().all(|p| !p["prompts"]["claude"].str().is_empty()),
+        "{doc}"
+    );
+    let own = "@write notes/a.txt 甲乙\n@reply 整理好了：多了一份笔记";
+    let add = ["add", "--template", &tpl, "--name", "整理", "--prompt", own, "--at", "03:10", "--days", "1,3"];
+    let r = ask(&add);
+    assert!(r.code == 1 && r.out.starts_with("refused no_launch "), "{} {}", r.out, r.err);
+
+    // 允许了：加一个（在哪台手机上加的记着），会用哪个账号说得出来；没变的不再给一遍
+    a.ok(&["remote-allow", &pid, "launch", "on"]);
+    launcher(true);
+    let all = done(&add);
+    assert!(all["text"].str().contains("「整理」"), "{all}");
+    let doc = &all["schedule"];
+    let task = relay::only(&doc["tasks"]);
+    assert_eq!(
+        relay::cols(
+            task,
+            &[
+                "name",
+                "prompt",
+                "template",
+                "template_name",
+                "tool",
+                "dir",
+                "days",
+                "times",
+                "weeks",
+                "fixed",
+                "branch",
+                "on",
+                "by",
+                "problem"
+            ]
+        ),
+        list![
+            "整理",
+            own,
+            &tpl,
+            "改代码",
+            "claude",
+            "~/work",
+            list![1, 3],
+            list!["03:10"],
+            1,
+            false,
+            true,
+            true,
+            phone.name,
+            Value::Null
+        ],
+        "{task}"
+    );
+    assert!(doc["can_add"].bool() && task["next"].f64() > fleet::now() && task["pick"]["name"].str() == "alice", "{doc}");
+    let id = task["id"].str().to_string();
+    let r = ask(&["list", "--have", doc["digest"].str()]);
+    assert_eq!((r.code, r.out.trim()), (0, "same"), "{}", r.err);
+    let who = got("picked ", &["pick", &tpl]);
+    let first = &who["accounts"].list()[0];
+    assert_eq!(relay::cols(first, &["name", "usable", "hidden"]), list!["alice", true, false], "{who}");
+    // 重新查额度时才发现登录失效了的：手机上照那条 cca 说的，不照记着的额度说成能用
+    let said = a.ok(&["remote-schedule", "pick", &tpl, "--json"]);
+    let gone = said.replacen(r#""usable": true, "code": """#, r#""usable": false, "code": "login""#, 1);
+    assert_ne!(said, gone, "{said}");
+    fsx::write(a.home.join("pick.json"), &gone);
+    let who = got("picked ", &["pick", &tpl]);
+    assert_eq!(relay::cols(&who["accounts"].list()[0], &["name", "usable", "code"]), list!["alice", false, "login"], "{who}");
+    assert!(who["none"].str().contains("没有能用的账号"), "{who}");
+    std::fs::remove_file(a.home.join("pick.json")).unwrap();
+
+    // 改、关掉：只动说到的
+    let all = done(&["edit", &id, "--name", "每周整理", "--at", "04:00,12:30", "--days", "7", "--weeks", "2"]);
+    let task = relay::only(&all["schedule"]["tasks"]).clone();
+    assert_eq!(
+        relay::cols(&task, &["id", "name", "prompt", "days", "times", "weeks"]),
+        list![&id, "每周整理", own, list![7], list!["04:00", "12:30"], 2],
+        "{all}"
+    );
+    let all = done(&["off", &id]);
+    let task = relay::only(&all["schedule"]["tasks"]).clone();
+    assert!(!task["on"].bool() && task["next"].is_null(), "{all}");
+    let r = ask(&["on", "00000000"]);
+    assert!(r.code == 1 && r.out.starts_with("refused no_task "), "{} {}", r.out, r.err);
+
+    // 现在就跑（关着的也行）：做完了看得到它说的、改了几个文件；交给它的话、怎么续接在「这一次的全部」里
+    let once = || {
+        let all = done(&["run", &id]);
+        let run = all["started"].str().to_string();
+        assert!(run.len() == 16 && all["schedule"]["runs"].list().iter().any(|r| r["id"].str() == run), "{all}");
+        // 等它收场看 box 上记的（手机一直问的话服务器要限流），再从手机上看一遍
+        let (at, end) = (a.cca.join("remote/schedule/runs").join(format!("{run}.json")), Instant::now() + secs(60));
+        loop {
+            let r = fsx::read_json(&at);
+            if !r["over"].is_null() {
+                break;
+            }
+            let agents = fsx::try_read_text(a.home.join("agent.log")).unwrap_or_default();
+            assert!(Instant::now() < end, "这一次没收场：{r}\n起过的：{agents}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let r = got("run ", &["log", &run]);
+        (run, r)
+    };
+    let (run, r) = once();
+    assert_eq!(
+        relay::cols(
+            &r,
+            &["state", "name", "manual", "account_name", "files", "decide", "fate", "said", "prompt", "hidden", "more"]
+        ),
+        list!["done", "每周整理", true, "alice", 1, true, Value::Null, "整理好了：多了一份笔记", own, false, false],
+        "{r}"
+    );
+    assert!(r["branch"].str().starts_with("cca-schedule/") && r["onto"].str() == "main" && r["dir"].str() == "~/work", "{r}");
+    assert!(r["sid"].is_null() && r["resume"].list().len() == 2 && !work.join("notes").exists(), "{r}");
+    let all = done(&["merge", &run]);
+    assert!(all["text"].str().contains("main"), "{all}");
+    assert_eq!(relay::only(&all["schedule"]["runs"])["fate"].str(), "merged", "{all}");
+    assert_eq!(fsx::read_text(work.join("notes/a.txt")), "甲乙\n");
+
+    // 再跑一次、不要了：先同意（那台电脑上的 cca 问的那几句）
+    done(&["edit", &id, "--prompt", "@write notes/b.txt 丙\n@reply 又多了一份"]);
+    let (run, r) = once();
+    assert_eq!((r["said"].str(), r["files"].i64()), ("又多了一份", 1), "{r}");
+    let r = ask(&["drop", &run]);
+    assert!(r.code == 2 && r.out.starts_with("consent 不要这次的改动\t删掉这一次的改动吗？\t"), "{} {}", r.out, r.err);
+    let all = done(&["drop", &run, "--granted"]);
+    let gone = all["schedule"]["runs"].list().iter().find(|r| r["id"].str() == run).cloned().unwrap_or(Value::Null);
+    assert_eq!((gone["fate"].str(), gone["decide"].bool(), work.join("notes/b.txt").exists()), ("dropped", false, false), "{all}");
+
+    // 删掉任务：运行记录一起删，没合并的分支留在电脑上（手机上只说有几个）；关掉远程管理以后看都看不了
+    done(&["edit", &id, "--prompt", "@write notes/c.txt 丁\n@reply 还没看过的"]);
+    let (_, r) = once();
+    let branch = r["branch"].str();
+    let all = done(&["rm", &id]);
+    let said = all["text"].str();
+    assert!(said.contains("还没合并的分支还在那台电脑上：1 个") && !said.contains("cca-schedule/"), "{all}");
+    assert!(git(&["branch", "--list", branch]).contains(branch), "{branch}");
+    let doc = &all["schedule"];
+    assert!(doc["tasks"].list().is_empty() && doc["runs"].list().is_empty(), "{} {}", doc["tasks"], doc["runs"]);
+    a.ok(&["remote-allow", &pid, "manage", "off"]);
+    wait_for("说明里没有 m 了", secs(30), || {
+        g.rows().into_iter().find(|r| r["launcher"].as_obj().is_some() && r["launcher"]["m"].as_bool() == Some(false))
+    });
+    let r = ask(&["list"]);
+    assert!(r.code == 1 && r.out.starts_with("refused denied "), "{} {}", r.out, r.err);
+    a.ok(&["remote-allow", &pid, "view"]);
+    assert_eq!(l.wait(secs(20)), 0);
+}
+
 /// 远程管理里 Team 的那几样（都从账号的状态里看，照它说的来改）：恢复 Team 给的默认别名（一个账号的、一起的），Team 不再分配的账号
 /// （移出、保留、删除先问），代理中转；多账号协作的看板、判别器的偏好表
 pub fn a_phone_manages_team_things(t: &mut Ctx, phone: &Phone) {
@@ -2960,6 +3148,102 @@ impl<'a> ProjectOut<'a> {
     /// 手机改成只能看：启动器自己退出
     pub fn end(mut self, pid: &str) {
         self.a.ok(&["remote-allow", pid, "view"]);
+        assert_eq!(self.launcher.take().expect("开着").wait(secs(20)), 0);
+    }
+}
+
+/// 定时任务的那一头（docs/dev/schedule.md「手机上」）：[`a_phone_plans_tasks`]，还有两边真的 App 里走一遍的用例（a_schedule_in_the_simulator、
+/// a_schedule_in_the_emulator）共用。额度够用的账号、一个 git 仓库（main 上一个提交）、开在它里面的会话模板。启动器替手机运行的是真的 cca；会话是
+/// 真的宿主里跑着假的工具程序（`cca-test fake-agent`），所以「现在就跑」经辅助程序起（它照 CCA_SELF 起会话）
+pub struct PlanOut {
+    /// 模板的编号
+    pub tid: String,
+    /// 那个 git 仓库
+    pub work: PathBuf,
+    home: PathBuf,
+    launcher: Option<Popen>,
+}
+
+impl PlanOut {
+    /// 真的 App 里加的那个任务：头一次让它做的、改成的（`\n` 照字面给 App，它换成换行）
+    pub const FIRST: &'static str = r"@write notes/a.txt 甲乙\n@reply 整理好了：多了一份笔记";
+    pub const THEN: &'static str = r"@write notes/b.txt 丙\n@reply 又多了一份";
+
+    pub fn new(a: &mut Device) -> PlanOut {
+        relay::signed_in(a, 20, fleet::now().floor() + 3.0 * 3600.0);
+        let mut out = PlanOut { tid: String::new(), work: relay::work(a), home: a.home.clone(), launcher: None };
+        out.git(&["init", "-q", "-b", "main"]);
+        out.git(&["config", "user.name", "测试"]);
+        out.git(&["config", "user.email", "test@example.com"]);
+        fsx::write(out.work.join("README.md"), "一个仓库\n");
+        out.git(&["add", "README.md"]);
+        out.git(&["commit", "-q", "-m", "起头"]);
+        let added = a.ok(&["remote-template", "add", "改代码", "claude", &text(&out.work), "--"]);
+        out.tid = added.split('\t').next().expect("模板的编号").to_string();
+        let (helper, script) = (text(&relay::helper(a)), text(&harness::repo().join("cca")));
+        let ev = r#"'{"v":1,"ev":"%s","code":"%s","message":"%s"}\n'"#;
+        a.fake(
+            "plan-cca",
+            &format!(
+                "case \"${{1:-}}:${{2:-}}\" in\n_*) exit 0 ;;\nschedule:run)\n\tif out=$(CCA_JOB_AFTER=1 '{helper}' remote-schedule run \"$3\" 2>&1); then set -- result schedule_updated; else set -- fail error; fi\n\t\
+                 printf {ev} \"$1\" \"$2\" \"$out\" >> \"$CCA_EVENTS\"; [ \"$1\" = result ]; exit ;;\n\
+                 schedule:pick) [ ! -s \"$HOME/pick.json\" ] || {{ cat \"$HOME/pick.json\"; exit 0; }}; exec /bin/bash '{script}' \"$@\" ;;\n\
+                 schedule:*) exec /bin/bash '{script}' \"$@\" ;;\nesac\nexec '{}' fake-agent \"$0\" \"$@\"\n",
+                text(&harness::tool())
+            ),
+        );
+        let cca = text(&a.home.join("bin").join("plan-cca"));
+        for (k, x) in [("CCA_SELF", cca.as_str()), ("CCA_HELPER", &helper), ("LANG", "en_US.UTF-8")] {
+            a.env.insert(k.to_string(), x.to_string());
+        }
+        out
+    }
+
+    pub fn git(&self, args: &[&str]) -> String {
+        let mut cmd = Cmd::new("git");
+        cmd.args(args).cwd(&self.work).env("HOME", &self.home).env("PATH", "/usr/bin:/bin").env("GIT_CONFIG_NOSYSTEM", "1");
+        let r = cmd.timeout(secs(30)).output().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r.status.py(), 0, "git {args:?}：{}", r.err());
+        r.out()
+    }
+
+    /// 真的 App 配好了：让这个配对远程管理、远程启动，放上账号的状态（写着有定时任务），开启动器
+    pub fn allow(&mut self, a: &Device, pid: &str) {
+        a.ok(&["remote-allow", pid, "manage", "on"]);
+        a.ok(&["remote-allow", pid, "launch", "on"]);
+        relay::publish(a);
+        self.launcher = Some(Popen::spawn(&mut relay::helper_cmd(a, &["remote-launcher", "serve"])));
+    }
+
+    /// 真的 App 照界面上的步骤走一遍（TestDriver 的 schedule）：next 等它说下一句，shot 截一张（改动还没定的那一次运行的详情）；每一步对着 box 上的看
+    pub fn walk(&self, a: &Device, next: &mut dyn FnMut() -> String, shot: &dyn Fn()) {
+        let tasks = || {
+            let doc = relay::parsed(&a.ok(&["remote-schedule", "list", "--json"]));
+            doc["tasks"].list().iter().map(|t| t["prompt"].str().to_string()).collect::<Vec<_>>()
+        };
+        let said = next();
+        let presets = said.strip_prefix("schedule list 0 ").and_then(|n| n.parse::<usize>().ok());
+        assert!(presets.is_some_and(|n| n >= 10), "{said}");
+        assert_eq!(next(), "schedule added 整理 alice");
+        assert_eq!(tasks(), [PlanOut::FIRST.replace("\\n", "\n")]);
+        assert_eq!(next(), "schedule ran done 1 整理好了：多了一份笔记");
+        shot();
+        assert_eq!(next(), "schedule merged");
+        assert_eq!(fsx::read_text(self.work.join("notes/a.txt")), "甲乙\n");
+        assert_eq!(next(), "schedule edited");
+        assert_eq!(next(), "schedule ran done 1 又多了一份");
+        // 不要了：电脑上的 cca 先问，同意了才删
+        assert_eq!(next(), "schedule asks 不要这次的改动");
+        assert_eq!(next(), "schedule dropped");
+        assert!(!self.work.join("notes/b.txt").exists());
+        assert_eq!(self.git(&["branch", "--list", "cca-schedule/*"]), "");
+        assert_eq!(next(), "schedule removed");
+        assert!(tasks().is_empty());
+    }
+
+    /// 手机改成只能看：启动器自己退出
+    pub fn end(mut self, a: &Device, pid: &str) {
+        a.ok(&["remote-allow", pid, "view"]);
         assert_eq!(self.launcher.take().expect("开着").wait(secs(20)), 0);
     }
 }

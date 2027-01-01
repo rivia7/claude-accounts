@@ -73,15 +73,29 @@ pub fn codex_claims(key: &str, path_: Option<&str>) -> Dict {
     claims_from(load_quiet(&auth_json))
 }
 
-/// codex_claims 读进来以后的那一步：j 是 auth.json 的内容
-fn claims_from(j: Option<V>) -> Dict {
-    let tok = j.and_then(|j| j.as_dict()).and_then(|j| j.dict("tokens")).and_then(|tokens| tokens.str("id_token"));
-    let Some(tok) = tok.filter(|tok| tok.matches('.').count() == 2) else { return Dict::new() };
+/// auth.json（j 是它的内容）里 id_token 的声明，全部；没登录、看不懂是 None
+fn payload_of(j: Option<V>) -> Option<Dict> {
+    let tok = j?.as_dict()?.dict("tokens")?.str("id_token").filter(|tok| tok.matches('.').count() == 2)?;
     let p = tok.split('.').nth(1).unwrap_or("");
     let padded = format!("{}{}", p, "=".repeat((4 - text::len(p) % 4) % 4));
-    let Ok(raw) = urlsafe_b64decode(&padded) else { return Dict::new() };
-    let Ok(payload) = String::from_utf8(raw) else { return Dict::new() };
-    let Ok(V::Dict(d)) = json::loads(&payload) else { return Dict::new() };
+    let payload = String::from_utf8(urlsafe_b64decode(&padded).ok()?).ok()?;
+    json::loads(&payload).ok()?.as_dict()
+}
+
+/// ChatGPT 的订阅这一期到什么时候（id_token 的 chatgpt_subscription_active_until：登录、刷新 token 那时的，自动续费的到期以后往后挪）。
+/// 定时任务挑账号时先用快到期的（remote/schedule/pick.rs）；没写、看不懂是 None
+pub fn subscription_until(key: &str) -> Option<f64> {
+    until_from(load_quiet(&path::join(&cdir(key), "auth.json")))
+}
+
+fn until_from(j: Option<V>) -> Option<f64> {
+    let auth = payload_of(j)?.dict("https://api.openai.com/auth")?;
+    super::usage::parse_ts(&auth.get("chatgpt_subscription_active_until")?).ok()?
+}
+
+/// codex_claims 读进来以后的那一步：j 是 auth.json 的内容
+fn claims_from(j: Option<V>) -> Dict {
+    let Some(d) = payload_of(j) else { return Dict::new() };
     let prof = d.dict("https://api.openai.com/profile").unwrap_or_default();
     let auth = d.dict("https://api.openai.com/auth").unwrap_or_default();
     let email = d.get("email").filter(|e| e.truthy()).or_else(|| prof.get("email"));
@@ -1491,6 +1505,26 @@ mod tests {
     use super::super::usage::vectors::{check, rows};
     use super::*;
     use crate::core::tool::{AGY_TOKEN, AGY_UNIFIED, AGY_UNIFIED_FLAG};
+
+    /// 订阅这一期到什么时候（id_token 的声明）：没写、看不懂的当不知道
+    #[test]
+    fn when_the_subscription_ends() {
+        let of = |auth: &str| {
+            let claims = format!(r#"{{"https://api.openai.com/auth": {auth}}}"#);
+            let token = format!("e30.{}.x", crate::py::base64::urlsafe_b64encode(claims.as_bytes()).trim_end_matches('='));
+            until_from(json::loads(&format!(r#"{{"tokens": {{"id_token": "{token}"}}}}"#)).ok())
+        };
+        assert_eq!(of(r#"{"chatgpt_subscription_active_until": "2027-01-08T08:00:00+08:00"}"#), Some(1_799_366_400.0));
+        for bad in [
+            r#"{"chatgpt_plan_type": "pro"}"#,
+            r#"{"chatgpt_subscription_active_until": null}"#,
+            r#"{"chatgpt_subscription_active_until": "2027-13-08T00:00:00Z"}"#,
+            "null",
+        ] {
+            assert_eq!(of(bad), None, "{bad}");
+        }
+        assert_eq!((until_from(None), until_from(Some(V::from("x")))), (None, None));
+    }
 
     /// agy 账号登录的是谁：照 agy 自己认登录文件的规矩（`agy_token`，agy 1.6.0 实测）
     #[test]

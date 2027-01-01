@@ -4,6 +4,7 @@
 //! - Codex：`<CODEX_HOME>/sessions/年/月/日/rollout-…-<thread-id>.jsonl`（thread-id 是 notify 带来的，宿主记着；没有时照工作目录找）
 //! - agy：`<gemini_dir>/antigravity-cli/brain/<conversation_id>/.system_generated/logs/transcript_full.jsonl`（同上；没有时照开场白里的记号找）
 
+use super::state::WorkerRec;
 use crate::cmd::fingerprint::sample::{classify, claude_slug};
 use crate::cmd::risk::safeguard;
 use crate::core::model::cdir;
@@ -25,6 +26,8 @@ pub struct Reply {
     pub limit: bool,
     /// 这一轮还没完（记录里还在往下写）
     pub open: bool,
+    /// 用户打断了这一轮：按了 Esc，在确认框上选了「不许」（这时候 `failed` 里也写着）
+    pub cut: bool,
     /// 这一轮被 Claude 的 safeguards 拦下了（只有 Claude Code 的记录有）
     pub flag: Option<Flag>,
 }
@@ -68,7 +71,16 @@ impl Reply {
         let limit = classify(&message) == "limit";
         Reply { failed: Some(message), limit, ..Reply::default() }
     }
+
+    /// 这一轮断在这里了。by_user：是用户打断的
+    fn stop(&mut self, by_user: bool) {
+        (self.open, self.cut, self.failed) = (false, by_user, Some("这一轮被打断了".into()));
+    }
 }
+
+/// Claude Code 里用户打断了这一轮：记成用户说的一句，开头是这个（后面可能接着 `for tool use`；2.1.358 的真记录里数过）。一个字都没回就
+/// 打断的没有这一句：那句话退回输入框里
+pub const INTERRUPTED: &str = "[Request interrupted by user";
 
 fn lines_of(file: &str) -> Vec<Dict> {
     let Ok(text) = std::fs::read_to_string(file) else { return Vec::new() };
@@ -93,6 +105,7 @@ pub fn claude_last(entries: &[Dict]) -> Option<Reply> {
     let mut flag: Option<Flag> = None;
     for d in entries {
         match d.str("type").as_deref() {
+            Some("user") if claude_cut(d) => r.get_or_insert_with(Reply::default).stop(true),
             Some("user") if !d.truthy("isMeta") => {
                 if claude_prompt(d) {
                     flag = None;
@@ -149,10 +162,20 @@ pub fn claude_last(entries: &[Dict]) -> Option<Reply> {
     r
 }
 
+/// 一条记录里的各块
+fn blocks_of(d: &Dict) -> Vec<Dict> {
+    let blocks = d.dict("message").and_then(|m| m.list("content")).map(|l| l.items()).unwrap_or_default();
+    blocks.iter().filter_map(|b| b.as_dict()).collect()
+}
+
 /// 交进来的话（不是工具的结果）：一轮从这里开始
 fn claude_prompt(d: &Dict) -> bool {
-    let blocks = d.dict("message").and_then(|m| m.list("content")).map(|l| l.items()).unwrap_or_default();
-    !blocks.iter().any(|b| b.as_dict().is_some_and(|b| b.str("type").as_deref() == Some("tool_result")))
+    !blocks_of(d).iter().any(|b| b.str("type").as_deref() == Some("tool_result"))
+}
+
+/// 用户打断了（[`INTERRUPTED`]）
+fn claude_cut(d: &Dict) -> bool {
+    blocks_of(d).first().and_then(|b| b.str("text")).is_some_and(|t| t.starts_with(INTERRUPTED))
 }
 
 /// Codex 的会话记录（rollout）：最后一个 `task_started` 以后；`task_complete` 是这一轮完了（`last_agent_message`，额度用完时是 null、
@@ -191,15 +214,83 @@ pub fn codex_last(entries: &[Dict]) -> Option<Reply> {
                 f.text = r.map(|x| x.text).unwrap_or_default();
                 r = Some(f);
             }
-            (Some("event_msg"), Some("turn_aborted")) => {
-                let one = r.get_or_insert_with(Reply::default);
-                one.open = false;
-                one.failed = Some("这一轮被打断了".into());
-            }
+            (Some("event_msg"), Some("turn_aborted")) => r.get_or_insert_with(Reply::default).stop(codex_cut(&p)),
             _ => {}
         }
     }
     r
+}
+
+/// `turn_aborted` 是用户打断的（别的原因：预算用完了、评审完了、换成了另一轮）。没写原因的当是
+fn codex_cut(p: &Dict) -> bool {
+    p.str("reason").is_none_or(|r| &*r == "interrupted")
+}
+
+/// 停着的会话停在哪了，它的通知不会来说的两样（[`halt`]）
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Halt {
+    /// 用户打断了它：按了 Esc，在确认框上选了「不许」
+    Cut,
+    /// 一个工具还没有结果：停在确认框上（用户的设置里关了钩子的 Claude Code 不会来说）
+    Asks,
+}
+
+/// 认 [`Halt`] 时最多看记录最后的这么多字节
+const TAIL_MAX: u64 = 1 << 20;
+
+/// 停着的会话最后停在哪了：Claude Code、Codex 的照会话记录（[`file_of`]）最后那几条看；agy 停下来总有它的状态栏命令来说
+pub fn halt(tool: &str, file: &str) -> Option<Halt> {
+    match tool {
+        "claude" => claude_halt(&tail_of(file)),
+        "codex" => codex_halt(&tail_of(file)),
+        _ => None,
+    }
+}
+
+/// 文件最后那一截里完整的几行
+fn tail_of(file: &str) -> Vec<Dict> {
+    use std::io::{Read, Seek, SeekFrom};
+    let read = || -> std::io::Result<(u64, Vec<u8>)> {
+        let mut f = std::fs::File::open(file)?;
+        let from = f.metadata()?.len().saturating_sub(TAIL_MAX);
+        let mut out = Vec::new();
+        f.seek(SeekFrom::Start(from))?;
+        f.read_to_end(&mut out)?;
+        Ok((from, out))
+    };
+    let Ok((from, bytes)) = read() else { return Vec::new() };
+    let text = String::from_utf8_lossy(&bytes);
+    // 从中间读起的，头一行多半只有半行
+    text.lines().skip(usize::from(from > 0)).filter_map(|l| json::loads(l).ok()?.as_dict()).collect()
+}
+
+fn claude_halt(entries: &[Dict]) -> Option<Halt> {
+    let (mut open, mut cut): (Vec<String>, bool) = (Vec::new(), false);
+    for d in entries.iter().filter(|d| !d.truthy("isMeta") && !d.truthy("isSidechain")) {
+        let kind = d.str("type");
+        if !matches!(kind.as_deref(), Some("user" | "assistant")) {
+            continue;
+        }
+        cut = claude_cut(d);
+        if cut || kind.as_deref() == Some("user") && claude_prompt(d) {
+            open.clear();
+        }
+        for b in blocks_of(d) {
+            match b.str("type").as_deref() {
+                Some("tool_use") => open.extend(b.str("id").map(|id| id.to_string())),
+                Some("tool_result") => open.retain(|id| b.str("tool_use_id").as_deref() != Some(id)),
+                _ => {}
+            }
+        }
+    }
+    cut.then_some(Halt::Cut).or((!open.is_empty()).then_some(Halt::Asks))
+}
+
+fn codex_halt(entries: &[Dict]) -> Option<Halt> {
+    let events = entries.iter().rev().filter(|d| d.str("type").as_deref() == Some("event_msg")).filter_map(|d| d.dict("payload"));
+    let last = { events }
+        .find(|p| matches!(p.str("type").as_deref(), Some("task_started" | "task_complete" | "turn_aborted" | "error")))?;
+    (last.str("type").as_deref() == Some("turn_aborted") && codex_cut(&last)).then_some(Halt::Cut)
 }
 
 /// agy 的对话记录：最后一个 USER_INPUT 以后的 PLANNER_RESPONSE：`DONE` 的是回复（最后一条有字的为准），`RUNNING` 是还在干，
@@ -266,25 +357,39 @@ pub fn marker(id: &str, name: &str) -> String {
     format!("cca 协作 {} · 队员 {}", &id[..8.min(id.len())], name)
 }
 
+/// 一个队员的会话记录去哪找。reference：宿主记下的编号；marker：[`marker`]
+pub fn at<'a>(w: &'a WorkerRec, reference: &'a str, marker: &'a str) -> Where<'a> {
+    Where { tool: &w.tool, key: &w.key, dir: &w.dir, session: &w.session, reference, marker, since: w.since }
+}
+
 /// 协作的队员这一轮出错停下了：是不是额度用完（宿主照它给 `turn` 记 `limit`，界面 App、手机照它显示「额度用完」，不用解析通知的字）。
 /// 和领队读回复的是同一套（`read`）；还找不到记录、记录里这一轮还没写完是 None（宿主过一会儿再看）
 pub fn limit_of(id: &str, name: &str, reference: &str) -> Option<bool> {
-    let sw = super::state::load(id)?;
-    let w = sw.workers.iter().rev().find(|w| w.name == name)?;
-    let r = read(&Where {
-        tool: &w.tool,
-        key: &w.key,
-        dir: &w.dir,
-        session: &w.session,
-        reference,
-        marker: &marker(id, name),
-        since: w.since,
-    })?;
+    let r = read(&at(&worker_of(id, name)?, reference, &marker(id, name)))?;
     (!r.open).then_some(r.limit)
+}
+
+/// 协作的队员的会话记录是哪一份（宿主照它看停在哪了：[`halt`]）
+pub fn worker_file(id: &str, name: &str, reference: &str) -> Option<String> {
+    file_of(&at(&worker_of(id, name)?, reference, &marker(id, name)))
+}
+
+fn worker_of(id: &str, name: &str) -> Option<WorkerRec> {
+    super::state::load(id)?.workers.into_iter().rev().find(|w| w.name == name)
 }
 
 /// 队员最后一轮的回复；找不到记录（还没写、工具换了存法）是 None
 pub fn read(w: &Where) -> Option<Reply> {
+    let entries = lines_of(&file_of(w)?);
+    match w.tool {
+        "claude" => claude_last(&entries),
+        "codex" => codex_last(&entries),
+        _ => agy_last(&entries),
+    }
+}
+
+/// 会话记录是哪一份
+pub fn file_of(w: &Where) -> Option<String> {
     let home = conf(w.tool, w.key)?;
     match w.tool {
         "claude" => {
@@ -292,16 +397,35 @@ pub fn read(w: &Where) -> Option<Reply> {
             let name = format!("{}.jsonl", w.session);
             let mut guesses = vec![claude_slug(w.dir), claude_slug(&path::realpath(w.dir))];
             guesses.dedup();
-            let file =
-                guesses.iter().map(|g| path::join_all(&[&projects, g, &name])).find(|p| path::isfile(p)).or_else(|| {
-                    listdir(&projects).iter().map(|d| path::join_all(&[&projects, d, &name])).find(|p| path::isfile(p))
-                })?;
-            claude_last(&lines_of(&file))
+            guesses
+                .iter()
+                .map(|g| path::join_all(&[&projects, g, &name]))
+                .find(|p| path::isfile(p))
+                .or_else(|| listdir(&projects).iter().map(|d| path::join_all(&[&projects, d, &name])).find(|p| path::isfile(p)))
         }
-        "codex" => codex_last(&lines_of(&codex_file(&home, w)?)),
-        "agy" => agy_last(&lines_of(&agy_file(&home, w)?)),
+        "codex" => codex_file(&home, w),
+        "agy" => agy_file(&home, w),
         _ => None,
     }
+}
+
+/// 会话记录里的编号（Codex 的 thread-id、agy 的 conversation_id）：钩子没带来的照找到的那一份在哪认（续接用）。Claude Code 的是起的时候给的
+pub fn session_of(w: &Where) -> Option<String> {
+    let home = conf(w.tool, w.key)?;
+    match w.tool {
+        "codex" => thread_of(&codex_file(&home, w)?),
+        // brain/<编号>/.system_generated/logs/transcript_full.jsonl
+        "agy" => agy_file(&home, w)?.rsplit('/').nth(3).map(str::to_string),
+        _ => None,
+    }
+}
+
+/// `rollout-2027-01-01T03-10-00-<编号>.jsonl` 里的编号（UUID）
+fn thread_of(file: &str) -> Option<String> {
+    let stem = file.rsplit('/').next()?.strip_suffix(".jsonl")?;
+    let id = stem.get(stem.len().checked_sub(36)?..)?;
+    let hex = |s: &str| s.bytes().all(|b| b.is_ascii_hexdigit());
+    (id.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && id.split('-').all(hex)).then(|| id.to_string())
 }
 
 /// Codex 放这个队员会话记录的那一份：有 thread-id 时照文件名，没有时照开场白里的记号（工作目录也要对）找最新的
@@ -404,6 +528,15 @@ mod tests {
     }
 
     #[test]
+    fn thread_ids() {
+        let id = "019b7a10-2c3d-7e4f-8a9b-0c1d2e3f4a5b";
+        assert_eq!(thread_of(&format!("/x/sessions/2027/01/01/rollout-2027-01-01T03-10-00-{id}.jsonl")), Some(id.into()));
+        for bad in ["/x/rollout-1.jsonl", "/x/rollout-2027-01-01T03-10-00-019b7a10-2c3d-7e4f-8a9b-0c1d2e3f4a5g.jsonl", "/x/y"] {
+            assert_eq!(thread_of(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn claude_turns() {
         // 两轮：第二轮用了工具，回复是最后一次工具结果以后说的；思考的那一条没有正文
         let e = rows(&[
@@ -430,6 +563,55 @@ mod tests {
         let r = claude_last(&rows(&[r#"{"type":"user","message":{"role":"user","content":"x"}}"#])).unwrap();
         assert!(r.open && r.text.is_empty());
         assert_eq!(claude_last(&[]), None);
+    }
+
+    /// 2.1.358 实测：停在确认框上按 Esc、选「No」（工具的结果是被拒绝，接着一条打断），命令跑着、话说到一半时按 Esc
+    #[test]
+    fn claude_is_cut_short() {
+        let ask = r#"{"type":"user","message":{"role":"user","content":"删掉 build"}}"#;
+        let call = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"我来删"},{"type":"tool_use","id":"toolu_1","name":"Bash"}],"stop_reason":"tool_use"}}"#;
+        let no = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","is_error":true,"content":"The user doesn't want to proceed with this tool use."}]},"toolUseResult":"User rejected tool use","toolDenialKind":"user-rejected"}"#;
+        let cut = r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#;
+        let halts = |all: &[&str]| claude_halt(&rows(all));
+        assert_eq!(halts(&[ask]), None);
+        assert_eq!(halts(&[ask, call]), Some(Halt::Asks));
+        assert_eq!(halts(&[ask, call, no]), None);
+        assert_eq!(halts(&[ask, call, no, cut]), Some(Halt::Cut));
+        let r = claude_last(&rows(&[ask, call, no, cut])).unwrap();
+        assert_eq!((r.cut, r.open, r.failed.as_deref()), (true, false, Some("这一轮被打断了")));
+        // 话说到一半：说过的留着
+        let half = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"先看看"}]},"isAbortedMidStream":true}"#;
+        let r = claude_last(&rows(&[ask, half, &cut.replace(" for tool use", "")])).unwrap();
+        assert_eq!((r.cut, r.text.as_str()), (true, "先看看"));
+        // 又说了一句、接着做了：不算了。两个工具一起要的，答了一个还差一个
+        let more = r#"{"type":"user","message":{"role":"user","content":"那先别删"}}"#;
+        assert_eq!(halts(&[ask, call, no, cut, more]), None);
+        assert!(!claude_last(&rows(&[ask, call, no, cut, more])).unwrap().cut);
+        let two = call.replace("toolu_1", "toolu_2");
+        assert_eq!(halts(&[ask, call, &two, no]), Some(Halt::Asks));
+        // 子代理自己的、系统记的不看
+        let side = r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"tool_use","id":"s1","name":"Read"}]}}"#;
+        let meta = r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"…"}}"#;
+        assert_eq!(halts(&[ask, call, no, cut, side, meta, r#"{"type":"system","subtype":"x"}"#]), Some(Halt::Cut));
+    }
+
+    /// 记录很长时只读最后那一截：头上那半行不要
+    #[test]
+    fn only_the_end_is_read() {
+        let dir = std::env::temp_dir().join(format!("cca-tail-{}-{:?}", std::process::id(), std::thread::current().id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("s.jsonl");
+        let long = format!(
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"old","x":"{}"}}]}}}}"#,
+            "长".repeat(400_000)
+        );
+        let last = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"new","name":"Bash"}]}}"#;
+        std::fs::write(&file, format!("{long}\n{last}\n")).unwrap();
+        let got = tail_of(file.to_str().unwrap());
+        assert_eq!((got.len(), halt("claude", file.to_str().unwrap())), (1, Some(Halt::Asks)));
+        assert_eq!(halt("agy", file.to_str().unwrap()), None);
+        assert_eq!(halt("claude", dir.join("没有").to_str().unwrap()), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -496,7 +678,17 @@ mod tests {
         let r = codex_last(&e).unwrap();
         assert!(r.limit && !r.open, "{r:?}");
         let r = codex_last(&rows(&[r#"{"type":"event_msg","payload":{"type":"turn_aborted"}}"#])).unwrap();
-        assert_eq!(r.failed.as_deref(), Some("这一轮被打断了"));
+        assert_eq!((r.failed.as_deref(), r.cut), (Some("这一轮被打断了"), true));
+        // 按了 Esc；预算用完了不是用户打断的
+        let began = r#"{"type":"event_msg","payload":{"type":"task_started"}}"#;
+        let stop = |why: &str| format!(r#"{{"type":"event_msg","payload":{{"type":"turn_aborted","reason":"{why}"}}}}"#);
+        let said = r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[]}}"#;
+        let (esc, budget) = (stop("interrupted"), stop("budget_limited"));
+        assert_eq!(codex_halt(&rows(&[began, &esc, said])), Some(Halt::Cut));
+        assert!(!codex_last(&rows(&[began, &budget])).unwrap().cut);
+        for other in [&[began][..], &[began, &budget], &[began, &esc, began], &[]] {
+            assert_eq!(codex_halt(&rows(other)), None, "{other:?}");
+        }
     }
 
     #[test]
