@@ -21,6 +21,17 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.2.8",
+            title = "新建会话时再选项目，字号调大也写得全",
+            points = listOf(
+                CardPoint(Glyph.Folder, "模板不用写文件夹了：启动时从那台电脑的授权目录里挑一个项目，最近用过的在前，也能按名字找。"),
+                CardPoint(Glyph.Terminal, "续接以前的会话，电脑上不用先打开开关了：能操作那台电脑的手机都行。"),
+                CardPoint(Glyph.TextLeft, "系统的字号调大以后，各页和小组件里的名字、目录、简介放不下就换行，或者写到下面，不再缩成「…」。"),
+                CardPoint(Glyph.Computer, "前两样要电脑上的 cca 更新到 4.2.8；选项目还要先在电脑的 cca App 里添加授权目录。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Sessions,
+        ),
+        ReleaseNote(
             version = "4.2.7",
             title = "/btw、评审的窗口能用手指拖了，评审的账号在会话里就能换",
             points = listOf(

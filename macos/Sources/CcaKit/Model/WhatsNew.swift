@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.2.8", title: "远程启动时再选项目，手机上续接会话不用先打开开关", points: [
+            .init(symbol: "folder",
+                  text: "远程启动的模板不用写文件夹了：在手机或另一台电脑上启动时，从这台 Mac 的授权目录里选一个项目，最近用过的排在前面，也能按名字找。"),
+            .init(symbol: "folder.badge.plus",
+                  text: "授权目录在「远程会话」页的「远程启动」里添加，只能在这台 Mac 上加、去掉。以前的模板照旧用；总在同一个文件夹里的，也还能固定下来。"),
+            .init(symbol: "iphone",
+                  text: "在手机上续接以前的会话，不用再打开「允许续接会话」：能查看和操作这台 Mac 的手机都能续接，只能查看的不行。"),
+            .init(symbol: "textformat.size",
+                  text: "手机系统的字号调大以后，手机 App 和小组件里的字不再缺一截、缩成「…」。手机的 App 也要更新，Team 的服务器不用。"),
+        ], art: "open"),
         ReleaseNote(version: "4.2.7", title: "/btw、评审的窗口能直接滚了，评审的账号在会话里就能换", points: [
             .init(symbol: "hand.draw",
                   text: "远程会话里，/btw 的面板、评审的窗口能直接滚了：在触控板上滑、转滚轮，手机上用手指拖。Codex 的记录、/diff，Antigravity 展开的 /btw 也一样。"),

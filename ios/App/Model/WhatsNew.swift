@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 81, date: "1 月 1 日", title: "新建会话时再选项目，字号调大也写得全", points: [
+            .init(symbol: "folder", text: "模板不用写文件夹了：启动时从那台电脑的授权目录里挑一个项目，最近用过的在前，也能按名字找。"),
+            .init(symbol: "terminal", text: "续接以前的会话，电脑上不用先打开开关了：能操作那台电脑的手机都行。"),
+            .init(symbol: "textformat.size", text: "系统的字号调大以后，各页和小组件里的名字、目录、简介放不下就换行，或者写到下面，不再缩成「…」。配对、打开共享链接的那几步也能滚了。"),
+            .init(symbol: "desktopcomputer", text: "前两样要电脑上的 cca 更新到 4.2.8；选项目还要先在电脑的 cca App 里添加授权目录。Team 的服务器不用更新。"),
+        ], art: "sessions"),
         ReleaseNote(n: 80, date: "12 月 31 日", title: "/btw、评审的窗口能用手指拖了，评审的账号在会话里就能换", points: [
             .init(symbol: "hand.draw", text: "远程会话里，/btw 的面板、评审的窗口能用手指拖着翻了，不用再一下一下按方向键。Codex 的记录、/diff，Antigravity 展开的 /btw 也一样。"),
             .init(symbol: "person.2", text: "评审的账号在会话里就能换：Claude Code 输入 /reviewer --account，用方向键选；Codex、Antigravity 一句话开头写 +换评审。那台电脑上同一种工具的会话都跟着换。"),
