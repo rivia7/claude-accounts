@@ -28,6 +28,7 @@ object WhatsNew {
                 CardPoint(Glyph.People, "账号可以自动挑：先用额度快重置的、订阅快到期的，再用剩得最多的，基础套餐不用。每次都会用掉账号的额度。"),
                 CardPoint(Glyph.Branch, "项目在 git 仓库里的，改动放在单独的分支里。在手机上看它说了什么，决定合并还是不要，也能接进那个会话接着说。"),
                 CardPoint(Glyph.Computer, "电脑上的 cca 要更新到 4.2.9，允许这台手机远程管理；新建、修改、运行还要允许远程启动。Team 的服务器不用更新。"),
+                CardPoint(Glyph.PersonMinus, "多账号协作去掉了：会话列表里不再有「协作」那一组，设了协作的模板照普通会话启动。"),
             ),
             art = CardArt.Sessions,
         ),
