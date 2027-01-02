@@ -154,7 +154,7 @@ impl Tally {
 }
 
 /// 类别（API 的 `stop_details.category`，Claude Code 记在 `apiRefusalCategory`；官方的说明：platform.claude.com 的 Refusal categories）给人看的
-/// 说法；认不出的原样。多账号协作说队员被拦了也用它
+/// 说法；认不出的原样
 pub fn kind_text(k: &str) -> String {
     match k {
         "" => "没写类别",
@@ -289,11 +289,9 @@ impl Guards {
     }
 }
 
-/// 启动前说的那一句（risk-preflight）。没人看着的会话（多账号协作的队员、定时任务、并行评审、iPhone 登录辅助）不说
+/// 启动前说的那一句（risk-preflight）。没人看着的会话（定时任务、并行评审、iPhone 登录辅助）不说
 pub fn at_start(tool: &Tool, k: &str, v: &V) -> Option<String> {
-    let alone = ["CCA_SWARM_WORKER", "CCA_SCHEDULED", "CCA_REVIEWER", "CCA_IOS_HELPER"]
-        .iter()
-        .any(|n| getenv(n).is_some_and(|x| !x.is_empty()));
+    let alone = ["CCA_SCHEDULED", "CCA_REVIEWER", "CCA_IOS_HELPER"].iter().any(|n| getenv(n).is_some_and(|x| !x.is_empty()));
     if alone || tool.kind != Kind::Claude {
         return None;
     }

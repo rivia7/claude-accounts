@@ -1174,11 +1174,6 @@ data class HostStatus(
      * 旧版的宿主不给是空的
      */
     val relays: List<HostRelay> = emptyList(),
-    /**
-     * 那台电脑上的 cca 能开多账号协作（看板、判别器的偏好表经远程管理要，Board.kt）：1 起是能；旧版的宿主不给是 0（远程管理的菜单里不放
-     * 「判别器…」）
-     */
-    val swarm: Long = 0,
     /** 那台电脑上的 cca 有定时任务（宿主的 schedule，cca 4.2.9 起）：经远程管理看、加、改（Schedule.kt）；旧版的宿主不给是 false（不放「定时任务」） */
     val hasSchedule: Boolean = false,
     /** 启动前风控拦截的策略设置（宿主的 risk_settings，同 PROTOCOL 2.2 的 config.risk）；旧版宿主为 null */
@@ -1257,7 +1252,6 @@ data class HostStatus(
                 browserNow = jsonBool(j["browser_now"]) == true,
                 browserNowOne = jsonBool(j["browser_now_one"]) == true,
                 relays = HostRelay.list(j["relay"]),
-                swarm = maxOf(jsonInt(j["swarm"]) ?: 0L, 0L),
                 hasSchedule = (jsonInt(j["schedule"]) ?: 0L) > 0L,
                 riskSettings = HostRiskSettings.fromJson(j["risk_settings"]),
                 risk = HostRisk.fromJson(j["risk"]),

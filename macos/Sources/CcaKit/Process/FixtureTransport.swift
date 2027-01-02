@@ -39,12 +39,6 @@ import Foundation
 /// | `remote share <会话> --json` | remote_share.json（哪个会话都用它） | — |
 /// | `remote share <会话> --link …` | 演示用的共享链接（运行时拼出来） | — |
 /// | `remote share <会话> <设备…>` / `remote unshare …` | 直接成功（没有真的改） | — |
-/// | `swarm list --json` | swarm_list.json | — |
-/// | `swarm stop` / `clean` | 直接成功（没有真的改） | — |
-/// | `swarm board <编号> --json` | swarm_board.json（哪次协作都用它） | — |
-/// | `swarm board <编号> --entry <N> --json` | swarm_board_entry.json（哪一条都用它） | — |
-/// | `swarm route --show --json` | swarm_route.json | — |
-/// | `swarm route --set` / `--reset` | 直接成功（没有真的改） | — |
 /// | `schedule list --json` | schedule_list.json | — |
 /// | `schedule log <运行> --json` | schedule_run.json（哪一次都用它） | — |
 /// | `schedule pick … --json` | schedule_pick.json | — |
@@ -291,15 +285,6 @@ struct FixtureTransport: Transport {
         case ("remote", "on"), ("remote", "off"), ("remote", "allow"), ("remote", "dirs"), ("remote", "unpair"), ("remote", "end"), ("remote", "review"), ("remote", "share"),
              ("remote", "unshare"):
             let e = CcaEvent.result(ResultEvent(code: .remoteUpdated, route: nil, node: nil, port: nil, message: "演示数据：没有真的改", tool: .claude, key: nil))
-            return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])
-        case ("swarm", "list"):
-            return json("swarm_list.json")
-        case ("swarm", "board"):
-            return json(args.contains("--entry") ? "swarm_board_entry.json" : "swarm_board.json")
-        case ("swarm", "route") where args.contains("--show"):
-            return json("swarm_route.json")
-        case ("swarm", "stop"), ("swarm", "clean"), ("swarm", "route"):
-            let e = CcaEvent.result(ResultEvent(code: .swarmUpdated, route: nil, node: nil, port: nil, message: "演示数据：没有真的改", tool: nil, key: nil))
             return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])
         case ("schedule", "list"):
             return json("schedule_list.json")

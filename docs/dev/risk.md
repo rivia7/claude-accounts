@@ -91,7 +91,7 @@
 
 ## 启动前 6 级交互拦截
 默认只有 0 级，三种工具都查。1～5 级打开 `intercept` 以后才查，只查开着检测的工具（默认只有 Claude）。
-覆盖 `cca [codex|agy] @账号`、`cca app`、`cca web`、`cca login` / `login-page` / `mail open`、`cca swarm`（领队启动时查一次，队员带 `CCA_SWARM_WORKER` 不重复软问）以及 `cca remote launch`（启动器在起无头会话前同步检查，命中可放行冲突回 `risk_confirm`，来起的那一头——手机、Mac App、终端——先问用户，选好后带 `g` 重发：launch.md「启动前先问」；命中硬阻断回 `risk_blocked`）；后台无头辅助进程（并行评审 `CCA_REVIEWER`、iPhone 登录辅助 `CCA_IOS_HELPER`，同 `CCA_SWARM_WORKER`）没人看着，跳过软询问但保留硬阻断。评审、iPhone 登录辅助的出口纯净度低于设定时也不问，说一声照样启动（`preflight`；2026-12-28 以前评审就停在这里），也不记会话轨迹（`risk-record`：它们在副本、空文件夹里跑，每次都像另一个项目）。`cca usage`、`cca fingerprint` 与后台同步豁免。Team 账号启动前 `py risk-view-fetch` 与 `coffee_check` 并行执行（上限 3 秒）。
+覆盖 `cca [codex|agy] @账号`、`cca app`、`cca web`、`cca login` / `login-page` / `mail open` 以及 `cca remote launch`（启动器在起无头会话前同步检查，命中可放行冲突回 `risk_confirm`，来起的那一头——手机、Mac App、终端——先问用户，选好后带 `g` 重发：launch.md「启动前先问」；命中硬阻断回 `risk_blocked`）；后台无头辅助进程（并行评审 `CCA_REVIEWER`、iPhone 登录辅助 `CCA_IOS_HELPER`）没人看着，跳过软询问但保留硬阻断。评审、iPhone 登录辅助的出口纯净度低于设定时也不问，说一声照样启动（`preflight`；2026-12-28 以前评审就停在这里），也不记会话轨迹（`risk-record`：它们在副本、空文件夹里跑，每次都像另一个项目）。`cca usage`、`cca fingerprint` 与后台同步豁免。Team 账号启动前 `py risk-view-fetch` 与 `coffee_check` 并行执行（上限 3 秒）。
 
 每一样的授权（`CCA_GRANT`、终端里答了以后的 `RISK_OK`）用逗号隔开、原样比对，范围里只写编号、国家和摘要，不写节点名（里面什么字都可能有）：有逗号的会拆成两截、对不上，同意了还接着问，没完没了（4.1.29 及以前的「两个账号共用一个出口」就是这样）。
 
@@ -103,8 +103,8 @@
 2. **跨设备冲突（Team 账号）**：
    - 另一台 Team 设备处于 `in_use`（< 10 分钟活跃）→ `risk_cross_device`（`once` / 不启动）；仅 `idle`（> 10 分钟）或服务器不可达时不阻断，只打一行提示；
    - `travel` 分钟内（默认 60 分钟）跨国出口跳变 → `risk_impossible_travel`（`once` / 不启动）。
-3. **死号活跃仓库替身隔离期（`risk_dead_repo`，CLI / `swarm`，默认 48 小时）**：进入同工具刚封号账号近期活跃过的 Git 仓库 → `once` 放行时自动剥离全部 `--resume` / `--continue` / `resume` 续接参数，强制新开空白会话防 Ban Evasion 连坐。
-4. **同仓库短时跨号接力（`risk_repo_handoff`，CLI / `swarm`，默认 5 分钟）**：同工具另一官方账号正在或刚在该仓库结束 → `once` / `mute`（「照样启动，这个项目以后不再问」，`cca risk unmute` 恢复）/ 不启动。
+3. **死号活跃仓库替身隔离期（`risk_dead_repo`，CLI，默认 48 小时）**：进入同工具刚封号账号近期活跃过的 Git 仓库 → `once` 放行时自动剥离全部 `--resume` / `--continue` / `resume` 续接参数，强制新开空白会话防 Ban Evasion 连坐。
+4. **同仓库短时跨号接力（`risk_repo_handoff`，CLI，默认 5 分钟）**：同工具另一官方账号正在或刚在该仓库结束 → `once` / `mute`（「照样启动，这个项目以后不再问」，`cca risk unmute` 恢复）/ 不启动。
 5. **跨号会话记录污染（`risk_session_pollution`，CLI）**：
    - Claude Code：目标会话属于他号或混有多个 `accountUuid` → `sanitize`（经 `resume.rs` 派生脱敏副本并改写参数）或 `once`；
    - Codex：`codex resume <id>` 指向他号 `creator_user_id` → `sanitize`（经 `codex_resume` 自动 fork 副本）或 `once`；
@@ -164,6 +164,7 @@ Claude 觉得请求有风险时会把回复拦下来（官方叫 safeguards，AP
 
 - **怎么算一次**（`guard.rs` 的 `step`：照 Claude Code 自己写进会话记录的那几行认，2.1.358 离线实测；不看对话说了什么，不按关键词猜）：
   - 四种行：写了一半才被拦的回复（`stop_reason` 是 `refusal`，`stop_details.category`）、重试以前 Claude Code 自己加的那一句（`refusalRetry: true`）、换成后备模型的（`model_refusal_fallback`，`trigger` 是 `refusal`，`apiRefusalCategory`）、没有后备模型的（`model_refusal_no_fallback`）；
+  - 拦下以后 Claude Code 怎么做（2.1.341 离线实测，假的 API 回 `stop_reason: "refusal"`）：先照原来的模型重试一次，再被拦就换成后备模型 Opus 4.8，往后**整个会话**都用它（`scope: "session"`、`originalModel`、`fallbackModel`）。settings.json 里 `switchModelsOnFlag: false` 时不换，停在「Session paused … 1. Switch to Opus 4.8 2. Edit prompt and retry …」上等人选：记录里只有被拦下的和重试的两条、没有 `turn_duration`，`Notification` 钩子是 `permission_prompt`、`message` 是「Session paused」；
   - 一次 = 一份记录里从被拦下到接着往下走（回了别的话，或者人又说了一句）。Claude Code 会先照原样重试一次，又被拦才换模型或者停下来，这几行是同一次；重试就过了的哪儿都没写类别，记成「没写类别」；
   - 记第一行的时间（毫秒），也照它去重：分叉出来的、拷到另一台设备上的会话记录里时间一样；
   - 子代理被拦只写在它自己的记录里，照样数；对话、工具结果里引用到这几行的不算；
@@ -173,7 +174,7 @@ Claude 觉得请求有风险时会把回复拦下来（官方叫 safeguards，AP
 - **只提醒**：不拦、不问，不算进风险评分；和检测哪些账号（`claude`）、启动前检不检查（`intercept`）没有关系，第三方 API 账号也提醒。官方没说过触发多了会怎样：不写成会限制、会封号，也不建议换个账号接着发。
 - **在哪提醒**（正建议停着的时候）：
   - 会话里：状态栏前面红的一句（`line_note`；有用户自己的状态栏的照旧只运行用户的）。它直接看会话记录的末尾，不等下一轮统计，看到还没数进去的顺手起一次统计；
-  - 终端：启动那个账号以前说一句（`risk-preflight` 的 `RK_WARNS`；多账号协作的队员、并行评审、iPhone 登录辅助没人看着，不说），`cca ls`、选号菜单里的短标签，`cca risk` 里那个账号下面一行（建议停的时候过了也说几次）；
+  - 终端：启动那个账号以前说一句（`risk-preflight` 的 `RK_WARNS`；定时任务、并行评审、iPhone 登录辅助没人看着，不说），`cca ls`、选号菜单里的短标签，`cca risk` 里那个账号下面一行（建议停的时候过了也说几次）；
   - Mac App、手机：总览卡片、账号页、「账号风控」那一行，不标「建议先用」；
   - 通知也退避：升到第 1、2、4、8 级的那一次才弹（`alert`）。Mac App 自己在本机弹（`SafeguardNotifier`，同一次只弹一次），手机的经推送（push.md「触发 SafeGuard 的通知」）。
 - **开关**：`cca risk set safeguard on|off`（`settings.rs` 的 `SAFEGUARD`，默认开），四端的「触发 SafeGuard 后提醒」是同一个。关着的都不提醒，次数照样统计。

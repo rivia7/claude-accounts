@@ -16,7 +16,7 @@ case "$#:${1:-}" in
 *) echo "用法：bash .claude/skills/new-model/check.sh [--from 目录]" >&2; exit 2 ;;
 esac
 top=$(git rev-parse --show-toplevel 2>/dev/null) && cd "$top" && [ -f cli/src/cmd/cost.rs ] || { echo "不在 cca 的仓库里" >&2; exit 2; }
-COST=cli/src/cmd/cost.rs AGY=cli/src/cmd/cost/agy.rs TOOL=cli/src/core/tool.rs REVIEW=cli/src/cmd/review.rs ROUTE=cli/src/cmd/swarm/route.rs VERDICT=cli/src/cmd/fingerprint/verdict.rs
+COST=cli/src/cmd/cost.rs AGY=cli/src/cmd/cost/agy.rs TOOL=cli/src/core/tool.rs REVIEW=cli/src/cmd/review.rs VERDICT=cli/src/cmd/fingerprint/verdict.rs
 ANT_URL=https://platform.claude.com/docs/en/about-claude/pricing.md
 OAI_URL=https://developers.openai.com/api/docs/pricing.md
 GEM_URL=https://aistudio.google.com/docs/pricing.md
@@ -164,14 +164,13 @@ missing() {   # stdin 一行「哪一处 工具 模型」：打出名单里没�
 		list "$n" | grep -qxF -- "$m" || echo "${what}的 ${m}"
 	done
 }
-# 维护者定的默认的：并行评审用哪个（Knobs::usual）、协作的判别器先推荐哪个（DEFAULT）。换不换要先问，名单里没有了的一定要换
-{ sed -nE 's/.*Kind::([A-Z][a-z]*) => \("([a-z][^"]*)", "[a-z]*", (true|false)\),.*/评审 \1 \2/p' "$REVIEW" | awk '{ print $1, tolower($2), $3 }'
-	sed -n '/^const DEFAULT: /,/;$/p' "$ROUTE" | grep -oE '"(claude|codex|agy):[^"]+"' | tr -d '"' | sed 's/:/ /; s/^/协作 /'; } >"$T/usual"
+# 维护者定的默认的：并行评审用哪个（Knobs::usual）。换不换要先问，名单里没有了的一定要换
+sed -nE 's/.*Kind::([A-Z][a-z]*) => \("([a-z][^"]*)", "[a-z]*", (true|false)\),.*/评审 \1 \2/p' "$REVIEW" | awk '{ print $1, tolower($2), $3 }' >"$T/usual"
 if [ -s "$T/usual" ]; then
 	lost=$(missing <"$T/usual" | join)
-	echo "  默认的（维护者定的，要换先问）：$(awk '{ w[$1] = w[$1] (w[$1] == "" ? "" : "、") $3 } END { print "评审 " w["评审"] "；协作先推荐 " w["协作"] }' "$T/usual")"
+	echo "  评审默认的（维护者定的，要换先问）：$(cut -d' ' -f3 "$T/usual" | join)"
 	[ -z "$lost" ] || look "默认的里有、名单里没有的：${lost}"
-else look "默认的读不出来（改了写法？自己看 ${REVIEW}、${ROUTE}）"; fi
+else look "评审默认的读不出来（改了写法？自己看 ${REVIEW}）"; fi
 
 asked() {   # stdin 一行「工具 系列」：打出检测会要的型号，没有的是「? 系列」。Claude Code 给的是别名，指的是最新的那一代（价格表里排在最前面的）；
 	# Codex、Antigravity 是名单里这个系列排在最前面的（verdict.rs 的 request_model）

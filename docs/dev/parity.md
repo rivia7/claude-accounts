@@ -74,12 +74,7 @@
 | 模板另外设模型、思考强度（3.9.5 起，launch.md「模型、思考强度、快速模式」） | ✓（`--model`、`--effort`） | ✓（`-m`、`-c model_reasoning_effort=…`） | ✓（`--model`、`--effort`） |
 | 模板另外设快速模式 | ✓（`--fast-mode on\|off`） | ✓（`-c service_tier=…`） | ✗（agy 没有快速模式：`Tool.has_fast` 是 false，`choices.agy.fast` 是 false，App 不给这一项，`--fast` 说「Antigravity 没有快速模式」） |
 | 定时任务（到点照会话模板开一个会话，把写好的一句话交给它做；账号自动挑临期的、剩得多的，基础套餐不用；改动放在单独的 git 分支里：`cca schedule`，四端都有，schedule.md） | ✓（17 个现成的任务，有现成命令的直接用：`/simplify`、`/doctor prompt-audit`……） | ✓（16 个：`/fewer-permission-prompts` 只有 Claude Code 有；别的写成平常的话。只有它的登录里写着订阅到哪天，快到期的也先用） | ✓（16 个，同左；订阅到哪天不知道） |
-| 多账号协作：当领队（`cca swarm`，swarm.md：cca 注入派活的 MCP 工具；手机经带「协作」的模板开） | ✓（`--mcp-config=`，免确认的 `--allowedTools`） | ✓（`-c mcp_servers.cca_swarm.*`，工具不用批准） | ✗（见「做不了的」：MCP 只从共享的配置读） |
-| 多账号协作：当队员（那个账号自己的会话，在自己的 worktree 里；改文件不问、命令等你；额度用完就停下） | ✓（`--permission-mode default` 加 worktree 的 `Edit`；worktree 记在账号的 `.claude.json` 里信任；额度用完照 `StopFailure` 钩子、会话记录认） | ✓（沙箱里的命令直接跑，出沙箱才问：见「做不了的」；worktree 经 `-c projects={…}` 信任；额度用完照 OSC 7501 的 `error`、会话记录认） | ✓（`--mode accept-edits`；worktree 经 `--settings` 的 `trustedWorkspaces` 信任；额度用完的样子离线看不到，照出错和 `classify` 认，真账号上还没核对） |
-| 多账号协作的看板：别人新贴的进上下文（swarm.md「共享看板和判别器」：新开、压缩以后给快照，平时只给新的） | ✓（`--settings` 的 `SessionStart`、`UserPromptSubmit`、`PostToolUse` 钩子） | ✓（`-c hooks={…}` 带着 cca 算好的信任记录：0.175.0 起，探测说认才加；还是弹「Hooks need review」时宿主替队员选不信任、告诉领队） | ✓（只当队员：worktree 里的工作区插件的 `SessionStart`、`PreInvocation`，压缩以后看会话记录的 `CHECKPOINT`；不在 git 仓库里时没有，见「做不了的」） |
-| 多账号协作的看板：自己看、贴（`swarm_post`、`swarm_board`） | ✓（领队、队员：`--mcp-config=`） | ✓（领队、队员：`-c mcp_servers.cca_swarm.*`） | ✓（只当队员：插件的 `mcp_config.json`，`permissions.allow` 放行；第一轮用不了，见「做不了的」） |
-| 多账号协作：队员被模型的 safeguards 拦下（宿主照会话记录认、贴结果、记下，这次协作里同一类的活判别器躲开；swarm.md「Claude 的 safeguards」） | ✓（2.1.341 的 `refusalRetry`、`model_refusal_fallback`：重试、换成后备模型、停下等人选） | ✗（Codex 没有拦下以后整个会话换模型、停下等人选的事：拒答只是一条回复，照常贴结果） | ✗（同左；Antigravity 里的 Claude 模型判别器照 Claude 算、一起躲开） |
-| 并行评审：被评审的会话（每做完一轮请选定的另一种工具的账号看一遍，做很久的一轮中途也看，意见显示在会话里、用户同意了才带给模型，状态栏里写着谁在评、上次有没有问题，配对过的手机收到通知；`cca [codex\|agy] reviewer` 选由谁评审，启动时带 `--review` 的会话才评审（4.1.28 起；命令行、App、远程启动、协作的领队都能打开），review.md） | ✓（经 Claude Code 的 mod，每个会话一份；输入框上面的按钮定交不交，`/reviewer` 接着问它，`/reviewer --account` 列出能选的账号、用方向键换一个，`/reviewer --new` 让它从头开始） | ✓（2026-12-21 起，经它的钩子 `UserPromptSubmit`、`PostToolUse`、`Stop`：意见在它用完下一个工具时显示，停着的在下一句话时，一句话开头写 `+评审` 才交给模型，正在做的这一轮里就到，写 `+重开评审` 让它从头开始，写 `+换评审` 列出能选的账号、写编号换一个，远程会话里点按钮、选菜单；没有接着问它的窗口、用方向键选的名单：钩子开不了窗口，只能显示一段字） | ✓（2026-12-21 起，经全局的插件 `~/.gemini/config/plugins/cca-review` 的 `PreInvocation`、`Stop`：同 Codex） |
+| 并行评审：被评审的会话（每做完一轮请选定的另一种工具的账号看一遍，做很久的一轮中途也看，意见显示在会话里、用户同意了才带给模型，状态栏里写着谁在评、上次有没有问题，配对过的手机收到通知；`cca [codex\|agy] reviewer` 选由谁评审，启动时带 `--review` 的会话才评审（4.1.28 起；命令行、App、远程启动都能打开），review.md） | ✓（经 Claude Code 的 mod，每个会话一份；输入框上面的按钮定交不交，`/reviewer` 接着问它，`/reviewer --account` 列出能选的账号、用方向键换一个，`/reviewer --new` 让它从头开始） | ✓（2026-12-21 起，经它的钩子 `UserPromptSubmit`、`PostToolUse`、`Stop`：意见在它用完下一个工具时显示，停着的在下一句话时，一句话开头写 `+评审` 才交给模型，正在做的这一轮里就到，写 `+重开评审` 让它从头开始，写 `+换评审` 列出能选的账号、写编号换一个，远程会话里点按钮、选菜单；没有接着问它的窗口、用方向键选的名单：钩子开不了窗口，只能显示一段字） | ✓（2026-12-21 起，经全局的插件 `~/.gemini/config/plugins/cca-review` 的 `PreInvocation`、`Stop`：同 Codex） |
 | 并行评审：当评审的账号（在项目的副本里跑命令、跑测试，命令不联网；模型、思考强度选得了；同一种工具的会话不评：要的是另一家的模型来看） | ✓（2026-12-21 起，给 Codex、Antigravity 的会话评：后台的交互会话（伪终端里的 Claude Code，不用打印模式），它的沙箱；快速模式选得了；网页只开几个写文档的网站，官方账号另有它的网页搜索） | ✓（`app-server`，它的沙箱；快速模式选得了；网页只有它自带的搜索、查的是存好的；第三方 API 账号也行，不带搜索） | ✓（`acp`，自己的一份设置、它的沙箱；没有快速模式；网页一个一个打开，只许公网上的 https；`swiftc` 在它的沙箱里跑不起来） |
 | Team：账号表、别名、固定节点、给了马上加进来 | ✓ | ✓（马上加进来：3.7.13 起） | ✓（同左） |
 | Team：恢复默认别名（在几个 Team 里时选用哪个的，以后跟着它改） | ✓ | ✓ | ✓（没有启动器要跟着改名） |
@@ -112,15 +107,6 @@
 - **Antigravity 的快速模式**（远程启动的模板，3.9.5 起）：agy 1.5.22 没有快速模式（没有 `--fast-mode` 这类参数、设置），模板只能设模型、思考强度（`Tool.has_fast` 是 false，
   `cca remote template add --fast` 说「Antigravity 没有快速模式」，App 的弹层里写着这一句）。agy 加了再补
 - **Antigravity 的折合金额认账号、套餐**：会话库里没有账号的身份，只认得出经 cca 启动的那几次运行（不经 cca 的算认不出账号；同一个账号同一秒起的几个 agy 共用一份日志、互相盖掉，交互的会话靠状态栏记下的会话补上，打印模式、ACP 只能靠日志里剩下的）；套餐 1.5 起只有交互会话的状态栏给。都是上游给的信息不够，cca 已经尽量补了（cost.md、accounts.md「agy 的套餐」）
-- **Antigravity 当多账号协作的领队**（2026-12-09，swarm.md「实测」）：agy 1.5.26 的 `--settings` 不收 `mcpServers`，MCP 服务只从
-  `<gemini_dir>/config/mcp_config.json` 读，这个文件经 `AGY_SHARED` 共享（改它就是改所有会话的），工作目录、`--add-dir` 里的都不读。
-  `cca agy swarm` 说「Antigravity 当不了领队」，Antigravity 的模板带「协作」说「Antigravity 当不了协作的领队」；能当队员。agy 能从启动参数加 MCP 服务了再补
-- **Antigravity 的队员第一轮用不了看板的工具、不在 git 仓库里时看不到看板**（2026-12-10，swarm.md「共享看板和判别器」）：agy 的 `--settings` 不收
-  `hooks`、`mcpServers`，只能经 worktree 里的工作区插件接；插件里的 MCP 服务第二句话起模型才看得到（派的活是第一句：开场白里说清楚，要问的
-  写进最后的回复），钩子从第一句起就给。协作开在普通文件夹里时队员和领队在同一个文件夹，不往用户的文件夹里写插件：agy 的队员看不到看板、
-  贴不了，它这一轮的结果照样由宿主贴上去。agy 能从启动参数加钩子、MCP 服务了再补
-- **Codex 队员「每个命令都先问」**（第 7 条，swarm.md「放行程度」）：0.174 的 `-a` 只剩 `on-request`、`never`，`untrusted` 起不来；沙箱里的命令
-  （worktree 可写、不联网）直接跑，要出沙箱才问。队员不加 `-s`（加了 cca 的凭证防护就让路）。Codex 再给出逐条确认的办法再改
 - **Codex 会话里的 `/resume` 看不到别的账号的会话**（2026-12-18，accounts.md「Codex 的跨账号续接」）：0.168 起 Codex 写死了只列当前账号的，
   没有设置能关，它在 Codex 自己的界面里，cca 插不进去。退出来用 `cca codex resume`。Codex 给了开关再补
 - **Codex 的 `settings fix`**：TOML 改写会丢注释，只说是哪几项、让用户手动删（isolation.md）

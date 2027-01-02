@@ -20,5 +20,5 @@ paths:
 - 工具：`tools_doc` 的名字、参数 ↔ `Phone::plan` ↔ `ios_step.js` 的 `act` ↔ `RULES`、`task` 里写的 ↔ 假 agy（`tests/tool/fake/ios.rs` 的 `acp`）、`tests/ios_script.mjs` 的 `steps`；一步的结果（`said`、`app`、`host`、`items`、`size`、`image`、`code`、`stuck`）↔ `Phone::seen`、`Run::tool`
 - 截图：`ios_step.js` 的 `PIECE_MOST` 小于 agy 肯交给模型的 10240 字节（大的只剩一行文件名）↔ 假 agy 的同一个数 ↔ `tests/ios_kit.rs` 核对的大小 ↔ `tools_doc` 说的坐标
 - 不给它看的：`mask`、`code`（`ios_step.js`）、`Login::hide` ↔ `tests/ios_helper.rs`、10f2.gem 核对的 ↔ 问的时候、App 菜单里说的「什么会发给 Google」（`ios_helper_pick`、`Texts.iosHelperNote`、两份 README）
-- 共用的：`kid.rs`（起、读、结束另起的那个工具：评审也用）、`mcp.rs`（MCP 的几句：协作也用）。改了跑 suite 的 `ios_helper`、`review`、`swarm`；环境的白名单 `keep_env` 不带回归的 `CCA_T`，回归里起它要经 `$T/gemself`
+- 和评审共用的：`kid.rs`（起、读、结束另起的那个工具）。改了跑 suite 的 `ios_helper`、`review`；环境的白名单 `keep_env` 不带回归的 `CCA_T`，回归里起它要经 `$T/gemself`
 - `~/.cca/ios`：`CCA_DIR_PRIVATE` 的 `ios/**` ↔ 回归的 `P1=` ↔ docs/dev/isolation.md；`cca restore` 不打包的 `ios/????????.agy`；路径太长时 socket 在临时目录的 `cca-ios-<摘要>/` ↔ docs/dev/uninstall.md

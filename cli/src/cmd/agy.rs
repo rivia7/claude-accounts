@@ -909,19 +909,14 @@ pub fn agy_launch_args(key: &str, args: &[String], inline: bool) -> (Vec<String>
     }
     let said = match super::guard::agy_permissions(user.get("permissions")) {
         Ok(p) => {
-            // 多账号协作的队员：调 worktree 里看板插件的 MCP 服务不问（accept-edits 下 MCP 工具也要确认，swarm/inject.rs）
-            if super::swarm::inject::member().is_some() {
-                super::swarm::inject::agy_permissions(&p);
-            }
             out.set("permissions", p);
             None
         }
         Err(why) => note(&why),
     };
-    // 多账号协作的队员（无头的，没人答「Do you trust the contents of this project?」）：信任它的 worktree（父目录信任过也不算，
-    // docs/dev/swarm.md「worktree」），定时任务一样（主人给它定的文件夹）。用户自己信任的照留着（共享的 settings.json 不动）
-    let worker = crate::py::proc::getenv("CCA_SWARM_WORKER").is_some_and(|w| !w.is_empty());
-    if worker || super::remote::scheduled_run().is_some() {
+    // 定时任务（没人答「Do you trust the contents of this project?」）：信任主人给它定的文件夹（父目录信任过也不算）。用户自己信任的照留着
+    // （共享的 settings.json 不动）
+    if super::remote::scheduled_run().is_some() {
         if let Ok(cwd) = std::env::current_dir() {
             let cwd = cwd.to_string_lossy().into_owned();
             let list = crate::py::obj::List::new();
@@ -1465,7 +1460,7 @@ fn pbtxt_str(b: &[u8], i: &mut usize) -> Option<Vec<u8>> {
     None
 }
 
-/// 推的那一条（remote 的 `agy_note`），带上这一轮是哪个对话的（`conversation_id`：协作的队员的宿主记下，领队照它找回复）
+/// 推的那一条（remote 的 `agy_note`），带上这一轮是哪个对话的（`conversation_id`：定时任务的会话的宿主记下，照它找回复）
 fn note_of(due: AgyEvent, t: &Turn) -> crate::cmd::remote::local::Note {
     let mut n = agy_note(due, &t.topic, &t.cwd, &t.q);
     if let Some(turn) = n.turn.as_mut() {

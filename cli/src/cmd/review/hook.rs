@@ -1,6 +1,6 @@
 //! Codex、agy 的会话怎么接上并行评审（docs/dev/review.md「Codex、agy 的会话」）：这两种工具没有 mod，经钩子——
-//! - Codex：`py launch-args` 加的 `-c hooks=`（swarm/inject.rs 的 `codex_hooks_arg`：和协作的看板并成一个，带着信任记录）里的
-//!   UserPromptSubmit（交进一句话时）、PostToolUse（一轮当中，用完一个工具）、Stop（一轮做完了）
+//! - Codex：`py launch-args` 加的 `-c hooks=`（`codex_hooks_arg`，带着信任记录）里的 UserPromptSubmit（交进一句话时）、PostToolUse（一轮
+//!   当中，用完一个工具）、Stop（一轮做完了）
 //! - agy：全局的插件 `<数据目录>/config/plugins/cca-review/`（`agy_plugin`：review-open 每次照这一版的辅助程序重新写；`config/plugins` 在
 //!   `AGY_SHARED` 里，所有账号、不经 cca 起的 agy 也都加载它）里的 PreInvocation（每次调模型以前；`invocationNum` 是 0 的是一轮的开头：用户说了
 //!   一句，或者后台的命令、定时、子代理做完了它自己接着干，是哪一种由 serve.rs 的 `invoked` 照会话的记录认）、Stop（一轮停下）
@@ -11,8 +11,8 @@
 //! （UserPromptSubmit、PostToolUse 的进得了模型，后一个就进正在做的这一轮；Stop 的不进）；agy 的 `injectSteps` 里的 `errorMessage`（显示成
 //! 「⚠ …」，不进模型）和 `systemMessage`（进模型）
 
+use crate::cmd::accounts::toml_str;
 use crate::cmd::mods::http;
-use crate::cmd::swarm::inject::CodexHook;
 use crate::dict;
 use crate::py::obj::{Dict, List, V};
 use crate::py::proc::getenv;
@@ -43,9 +43,27 @@ pub fn command(tool: &str, event: &str) -> String {
     format!("[ -n \"${{CCA_REVIEW_SOCK:-}}\" ] || exit 0; {cmd}")
 }
 
-/// 加进 Codex 的 `-c hooks=` 的三个（接在协作的后面；启动时带了 `--review` 的会话才加，codex.rs 的 `codex_launch_args`）
-pub fn codex_hooks() -> Vec<CodexHook> {
-    CODEX_EVENTS.iter().map(|(event, label)| (*event, *label, command("codex", event))).collect()
+/// 给 Codex 的 `-c hooks={…}`（启动时带了 `--review` 的会话才加，codex.rs 的 `codex_launch_args`）：三个钩子，再带上 cca 算好的信任记录（不然
+/// 每次先弹「Hooks need review」；键里的两个 0 是这个事件的第几组、组里的第几个）。经 `-c` 只管这一次，不写进共享的 config.toml；用户自己的钩子
+/// 照常跑（键在它自己那一层）
+pub fn codex_hooks_arg() -> String {
+    let (mut events, mut state) = (Vec::new(), Vec::new());
+    for (event, label) in CODEX_EVENTS {
+        let cmd = command("codex", event);
+        let (key, hash) = (format!("/<session-flags>/config.toml:{label}:0:0"), codex_trust_hash(label, &cmd));
+        events.push(format!("{event}=[{{hooks=[{{type=\"command\",command={}}}]}}]", toml_str(&cmd)));
+        state.push(format!("{}={{trusted_hash={}}}", toml_str(&key), toml_str(&hash)));
+    }
+    format!("hooks={{{},state={{{}}}}}", events.join(","), state.join(","))
+}
+
+/// Codex 的信任记录（`hooks.state` 里的 `trusted_hash`）：`sha256:` 加上这个钩子（键排好、没有空格；`matcher`、`statusMessage` 这些
+/// 没设时不出现，`timeout` 默认 600）的 sha256。和 Codex 0.175.0 自己写下的对过（docs/dev/review.md「Codex、agy 的会话」，单元测试钉着）
+fn codex_trust_hash(label: &str, command: &str) -> String {
+    let hook = dict! { "async" => false, "command" => command, "timeout" => 600, "type" => "command" };
+    let doc = dict! { "event_name" => label, "hooks" => crate::list![hook] };
+    let text = json::dumps(&V::Dict(doc), json::Fmt::new().utf8().compact().sort_keys());
+    format!("sha256:{}", crate::py::hash::sha256_hex(text))
 }
 
 /// agy 的全局插件：`plugin.json`、`hooks.json`（两个事件回调 `review-hook agy 事件`）。内容没变的不重写（agy 照修改时间重新加载）。
@@ -354,10 +372,44 @@ mod tests {
         assert!(cmd.starts_with("[ -n \"${CCA_REVIEW_SOCK:-}\" ] || exit 0; "), "{cmd}");
         assert!(cmd.contains("review-hook 'agy' 'PreInvocation'") || cmd.contains("review-hook agy PreInvocation"), "{cmd}");
         assert!(cmd.contains("_review-hook"), "{cmd}");
-        let hooks = codex_hooks();
+    }
+
+    /// 交给 Codex 的三个钩子：命令、键、信任记录对得上
+    #[test]
+    fn codex_hooks_carry_their_trust() {
+        let arg = codex_hooks_arg();
+        assert!(arg.starts_with("hooks={UserPromptSubmit=[{hooks=[{type=\"command\",command=\"") && arg.ends_with("}}}"), "{arg}");
+        for (event, label) in [("UserPromptSubmit", "user_prompt_submit"), ("PostToolUse", "post_tool_use"), ("Stop", "stop")] {
+            let cmd = command("codex", event);
+            assert!(arg.contains(&format!("{event}=[{{hooks=[{{type=\"command\",command={}}}]}}],", toml_str(&cmd))), "{arg}");
+            let key =
+                format!("\"/<session-flags>/config.toml:{label}:0:0\"={{trusted_hash=\"{}\"}}", codex_trust_hash(label, &cmd));
+            assert!(arg.contains(&key), "{arg}");
+        }
+    }
+
+    #[test]
+    fn codex_trust_hashes_match_codex() {
+        // 2026-12-10 离线试时 Codex 0.175.0 自己写下的三个 trusted_hash（在「Hooks need review」上选「Trust all and continue」）。那时候给它的
+        // 是多账号协作（2027-01 去掉了）的三个钩子，路径是随便定的：算法和命令写什么没有关系
+        let cmd = |e: &str| {
+            let (h, me, cca) = ("/opt/cca/cca-core", "/home/me/.cca", "/home/me/.local/bin/cca");
+            format!(
+                "[ -x {h} ] && exec env CCA_HOME={me} CCA_TOOL=codex CCA_SELF={cca} {h} swarm-hook 0123456789abcdef lead codex {e}; \
+                 exec env CCA_HOME={me} {cca} _swarm-hook 0123456789abcdef lead codex {e}"
+            )
+        };
         assert_eq!(
-            hooks.iter().map(|h| (h.0, h.1)).collect::<Vec<_>>(),
-            [("UserPromptSubmit", "user_prompt_submit"), ("PostToolUse", "post_tool_use"), ("Stop", "stop")]
+            codex_trust_hash("session_start", &cmd("SessionStart")),
+            "sha256:a7f4ed17b2f9c0999ecc75c4f6c0ec7b151730370b83f13b64546abe22a8a34c"
+        );
+        assert_eq!(
+            codex_trust_hash("user_prompt_submit", &cmd("UserPromptSubmit")),
+            "sha256:b1943a2dc0b9437507669481284e28235c5c54991821afaaa11c80891f0f1b88"
+        );
+        assert_eq!(
+            codex_trust_hash("post_tool_use", &cmd("PostToolUse")),
+            "sha256:05cdeffba5e73908e66a5058b0401b2bd821f00ded7a950710fde695434457e5"
         );
     }
 }

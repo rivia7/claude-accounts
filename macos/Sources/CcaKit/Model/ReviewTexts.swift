@@ -86,19 +86,16 @@ extension Texts {
 
     /// 账号页「终端」的菜单里的那一项
     static let reviewOpen = "带并行评审打开"
-    /// 这一项里那几个文件夹上面的一行：由谁评审（账号不在列表里了的打不开，不会到这里）
-    static func reviewOpenBy(_ r: ReviewerSetting) -> String { "由 \(reviewerName(r)) 评审" }
-    /// 选着的评审账号：「ChatGPT · 工作」
-    static func reviewerName(_ r: ReviewerSetting) -> String { [r.tool.map(product), r.name].compactMap { $0 }.joined(separator: " · ") }
+    /// 这一项里那几个文件夹上面的一行：「由 ChatGPT · 工作 评审」（账号不在列表里了的打不开，不会到这里）
+    static func reviewOpenBy(_ r: ReviewerSetting) -> String {
+        "由 \([r.tool.map(product), r.name].compactMap { $0 }.joined(separator: " · ")) 评审"
+    }
 
-    /// 弹层里的开关（「开协作」、在别的机器上「新建会话」）
+    /// 在别的机器上「新建会话」的弹层里的开关
     static let reviewLaunch = "并行评审"
-    /// 开关下面的一句：由谁评审、对话会发给它。lead：起的会话当领队（只评领队，队员没有评审）
-    static func reviewLaunchNote(_ r: ReviewerSetting, lead: Bool = false) -> String { reviewLaunchNote("请 \(reviewerName(r)) ", lead) }
-    /// 在别的机器上起的：那台机器上选好的账号，它的说明里只写着是哪种工具的
-    static func reviewLaunchNote(_ tool: ToolID, lead: Bool = false) -> String { reviewLaunchNote("请那台机器上选好的 \(product(tool)) 账号", lead) }
-    private static func reviewLaunchNote(_ who: String, _ lead: Bool) -> String {
-        "\(lead ? "领队" : "")每做完一轮，\(who)看一遍，做很久的一轮中途也看：对话会发给它，用这个账号的额度。只对这次启动的会话生效。"
+    /// 开关下面的一句：由谁评审（那台机器的说明里只写着选好的是哪种工具的账号）、对话会发给它
+    static func reviewLaunchNote(_ tool: ToolID) -> String {
+        "每做完一轮，请那台机器上选好的 \(product(tool)) 账号看一遍，做很久的一轮中途也看：对话会发给它，用这个账号的额度。只对这次启动的会话生效。"
     }
 
     // MARK: 评审导图（reviews）

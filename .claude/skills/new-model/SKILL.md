@@ -58,7 +58,7 @@ Claude、OpenAI 的在 `cli/src/cmd/cost.rs`，Gemini 的在 `cli/src/cmd/cost/a
 
 ### 名单（`cli/src/core/tool.rs` 的 `Tool.models`）
 
-模板、协作、评审挑模型时的建议。三个 App 显示的也是电脑给的这一份，App 不用改。
+模板、评审挑模型时的建议。三个 App 显示的也是电脑给的这一份，App 不用改。
 
 - **Claude Code** 是别名，出了新版本不用改。
 - **Codex** 照 `~/.codex/models_cache.json` 里 `visibility` 是 `list` 的，先后也照它。那个文件里还有账号的信息，只取 `slug`，别整份打出来。
@@ -84,7 +84,7 @@ Claude Code 新版本多了 `CLAUDE_CODE_USE_…`：换服务商用的，补进 
 
 ### 默认用哪个
 
-评审默认的（`cli/src/cmd/review.rs` 的 `Knobs::usual`）、协作先推荐的（`cli/src/cmd/swarm/route.rs` 的 `DEFAULT`）是维护者定的。有了更新的型号也别自己换，写进报告里问。换了的，`cca` 的帮助、`README.md`、`README.en.md`、`docs/dev/review.md`、`docs/dev/swarm.md`、`tests/review.rs` 跟着改。
+评审默认的（`cli/src/cmd/review.rs` 的 `Knobs::usual`）是维护者定的。有了更新的型号也别自己换，写进报告里问。换了的，`cca` 的帮助、`README.md`、`README.en.md`、`docs/dev/review.md`、`tests/review.rs` 跟着改。
 
 ### 出了新系列（不只是新版本）
 

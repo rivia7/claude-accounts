@@ -55,7 +55,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 752;
+pub const KIT_CHECKS: u32 = 743;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -147,84 +147,12 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
         "v" => 1, "machine" => "box\u{202e}\u{1b}", "tool" => "claude", "name" => "账号 1", "cwd" => &cwd, "since" => 1763800000.5,
         "access" => "view", "topic" => &topic, "alias" => &alias, "rename" => true, "image" => true
     };
-    // 多账号协作（说明里的 swarm、turn；和辅助程序 local.rs 的 SwarmTag::from_dict、Turn::from_dict，far.rs 的 sane_time 一样）：编号是 16 个
-    // 小写十六进制字符，队员的名字 1～24 个小写字母、数字、-（不以 - 开头），role、state 认得的才算，样子不对的当没有；at 不是数、不在 0～1e11 里
-    // 是 0，limit 只认 true，code 只认整数；领队的 board（看板最新一条的编号，far.rs 的 dir_doc）只认不小于 0 的整数，别的是 0，队员的不认
-    let sa = "0123456789abcdef";
-    let worker = |n: &str| obj! { "id" => sa, "role" => "worker", "name" => n };
-    let tag = |worker: bool, name: &str| obj! { "id" => sa, "worker" => worker, "name" => name };
-    let led = |board: i64| obj! { "id" => sa, "worker" => false, "name" => "", "board" => board };
-    let turn =
-        |state: &str, at: Value, limit: bool, code: Value| obj! { "state" => state, "at" => at, "limit" => limit, "code" => code };
-    let sw_case = |swarm: Value, turn: Value, want_swarm: Value, want_turn: Value| {
-        let mut doc = obj! { "v" => 1, "machine" => "m" };
-        let o = doc.as_obj_mut().expect("对象");
-        for (k, x) in [("swarm", swarm), ("turn", turn)] {
-            if !x.is_null() {
-                o.insert(k, x);
-            }
-        }
-        obj! { "blob" => spec::dir_seal(&p, &pid, &sid, &doc), "want" => obj! { "swarm" => want_swarm, "turn" => want_turn } }
-    };
-    let (n24, null) = ("a".repeat(24), Value::Null);
-    let swarm_cases = list![
-        sw_case(obj! { "id" => sa, "role" => "lead" }, null.clone(), tag(false, ""), null.clone()),
-        sw_case(obj! { "id" => sa, "role" => "lead", "name" => "x" }, null.clone(), tag(false, ""), null.clone()),
-        sw_case(obj! { "id" => sa, "role" => "lead", "board" => 7 }, null.clone(), led(7), null.clone()),
-        sw_case(obj! { "id" => sa, "role" => "lead", "board" => -3 }, null.clone(), led(0), null.clone()),
-        sw_case(obj! { "id" => sa, "role" => "lead", "board" => "7" }, null.clone(), led(0), null.clone()),
-        sw_case(obj! { "id" => sa, "role" => "lead", "board" => 2.5 }, null.clone(), led(0), null.clone()),
-        sw_case(obj! { "id" => sa, "role" => "lead", "board" => true }, null.clone(), led(0), null.clone()),
-        sw_case(obj! { "id" => sa, "role" => "worker", "name" => "w1", "board" => 5 }, null.clone(), tag(true, "w1"), null.clone()),
-        sw_case(
-            worker("api-2"),
-            obj! { "state" => "failed", "at" => 1763800000.5, "limit" => true },
-            tag(true, "api-2"),
-            turn("failed", Value::from(1763800000.5), true, null.clone())
-        ),
-        sw_case(
-            worker(&n24),
-            obj! { "state" => "ended", "at" => 1763800001.25, "code" => 3 },
-            tag(true, &n24),
-            turn("ended", Value::from(1763800001.25), false, Value::from(3))
-        ),
-        sw_case(
-            worker("w1"),
-            obj! { "state" => "done", "at" => "x", "limit" => "yes", "code" => "3" },
-            tag(true, "w1"),
-            turn("done", Value::from(0), false, null.clone())
-        ),
-        sw_case(
-            worker("w1"),
-            obj! { "state" => "ask", "at" => 1e12, "limit" => 1 },
-            tag(true, "w1"),
-            turn("ask", Value::from(0), false, null.clone())
-        ),
-        sw_case(worker("w1"), obj! { "state" => "paused", "at" => 1763800000.5 }, tag(true, "w1"), null.clone()),
-        sw_case(worker("w1"), Value::from("done"), tag(true, "w1"), null.clone()),
-        sw_case(
-            null.clone(),
-            obj! { "state" => "working", "at" => -5 },
-            null.clone(),
-            turn("working", Value::from(0), false, null.clone())
-        ),
-        sw_case(obj! { "id" => "0123456789ABCDEF", "role" => "lead" }, null.clone(), null.clone(), null.clone()),
-        sw_case(obj! { "id" => "0123456789abcde", "role" => "lead" }, null.clone(), null.clone(), null.clone()),
-        sw_case(obj! { "id" => sa, "role" => "worker" }, null.clone(), null.clone(), null.clone()),
-        sw_case(worker("-x"), null.clone(), null.clone(), null.clone()),
-        sw_case(worker("Api"), null.clone(), null.clone(), null.clone()),
-        sw_case(worker("a b"), null.clone(), null.clone(), null.clone()),
-        sw_case(worker(&"a".repeat(25)), null.clone(), null.clone(), null.clone()),
-        sw_case(obj! { "id" => sa, "role" => "boss" }, null.clone(), null.clone(), null.clone()),
-        sw_case(obj! { "role" => "lead" }, null.clone(), null.clone(), null.clone()),
-        sw_case(Value::from("lead"), null.clone(), null.clone(), null.clone())
-    ];
     // 能共享的会话的说明（宿主给能操作的配对写的那种：什么都有）
     let lending = |access: &str, share: Value, shared: i64| {
         obj! {
             "v" => 1, "machine" => "box", "tool" => "claude", "name" => "账号 1", "cwd" => "~/srv", "since" => 1763800000.5, "aid" => "ab".repeat(16),
             "access" => access, "topic" => "修复登录", "alias" => "部署", "rename" => true, "image" => true, "end" => true,
-            "lan" => list!["192.0.2.10:5"], "swarm" => obj! { "id" => sa, "role" => "lead" }, "share" => share, "shared" => shared
+            "lan" => list!["192.0.2.10:5"], "share" => share, "shared" => shared
         }
     };
     v.insert(
@@ -249,7 +177,6 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             "lan" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "lan" => list![
                 "192.168.1.20:52011", "x", "[::1]:3", "10.0.0.5:0", 5, "192.0.2.10:5", "198.51.100.7:9", "203.0.113.9:9", "192.0.2.11:8"
             ] }),
-            "swarm" => swarm_cases,
             "want" => obj! {
                 "machine" => "box", "tool" => "claude", "name" => "账号 1", "cwd" => &cwd[..200], "since" => 1763800000.5, "view" => true,
                 "topic" => format!("修 登录{}", "长".repeat(76)),
@@ -966,20 +893,13 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                 "i" => "0123abcd", "h" => "0123456789abcdef", "n" => "工作\u{1b}[31m", "k" => "claude", "a" => "alice",
                 "aid" => "ab".repeat(16), "d" => "~/work", "x" => "--model opus", "l" => true,
                 // 起的时候选项目（p）：只认 true
-                "p" => 1,
-                // 带着「协作」的模板（sw）：不认识的工具、没名字的、不是对象的那一项不要，名字清理过、最多 64 个字
-                "sw" => obj! { "m" => 3, "a" => list![
-                    obj! { "k" => "codex", "n" => "bob\u{202e}" }, obj! { "k" => "vim", "n" => "x" }, obj! { "k" => "agy", "n" => "" }, 7,
-                    obj! { "k" => "agy", "n" => "名".repeat(70) }
-                ] }
+                "p" => 1
             },
             obj! {
                 "i" => "89abcdef", "h" => "fedcba9876543210", "n" => "x".repeat(60), "k" => "codex", "a" => "bob", "aid" => "XYZ",
                 "d" => format!("~/{}", "y".repeat(250)), "x" => "z".repeat(400), "l" => false,
                 // 另外设的模型、思考强度、快速模式（3.9.5 起）：照样清理、限长度
-                "mo" => format!("gpt\u{202e}-{}", "m".repeat(80)), "ef" => "xhigh\u{1b}", "fa" => true, "p" => true,
-                // 上限不在 1～8 的 sw 当普通的模板
-                "sw" => obj! { "m" => 9, "a" => list![obj! { "k" => "codex", "n" => "bob" }] }
+                "mo" => format!("gpt\u{202e}-{}", "m".repeat(80)), "ef" => "xhigh\u{1b}", "fa" => true, "p" => true
             },
             tpl("XYZ12345", "0123456789abcdef", "编号不对", "claude"),
             tpl("00000000", "0123", "摘要不对", "claude"),
@@ -1018,8 +938,7 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                 "t" => list![
                     obj! {
                         "i" => "0123abcd", "h" => "0123456789abcdef", "n" => "工作[31m", "k" => "claude", "a" => "alice",
-                        "aid" => "ab".repeat(16), "d" => "~/work", "x" => "--model opus", "l" => true, "p" => false,
-                        "sw" => obj! { "m" => 3, "a" => list![obj! { "k" => "codex", "n" => "bob" }, obj! { "k" => "agy", "n" => "名".repeat(64) }] }
+                        "aid" => "ab".repeat(16), "d" => "~/work", "x" => "--model opus", "l" => true, "p" => false
                     },
                     obj! {
                         "i" => "89abcdef", "h" => "fedcba9876543210", "n" => "x".repeat(40), "k" => "codex", "a" => "bob", "aid" => "",
@@ -2400,7 +2319,7 @@ pub fn a_phone_plans_tasks(t: &mut Ctx, phone: &Phone) {
 }
 
 /// 远程管理里 Team 的那几样（都从账号的状态里看，照它说的来改）：恢复 Team 给的默认别名（一个账号的、一起的），Team 不再分配的账号
-/// （移出、保留、删除先问），代理中转；多账号协作的看板、判别器的偏好表
+/// （移出、保留、删除先问），代理中转
 pub fn a_phone_manages_team_things(t: &mut Ctx, phone: &Phone) {
     let Managed { fx, a, t2, g, pid, l: _l, alice, bob } = managed(t, phone);
     let pins = [fx.pin.as_str()];
@@ -2444,8 +2363,6 @@ pub fn a_phone_manages_team_things(t: &mut Ctx, phone: &Phone) {
     }
     // 这个 Team 没激活过浏览器服务：没有档位
     assert!(st["team"].as_obj().is_some() && st["team"]["plan"].is_null(), "{st}");
-    // 这台电脑上的 cca 能开多账号协作（swarm：手机的「⋯」里放「判别器…」）
-    assert_eq!(st["swarm"].f64(), 1.0, "{st}");
     let tas = acct["team_aliases"].list();
     let got: Vec<Value> = tas.iter().map(|x| relay::cols(x, &["name", "alias", "same", "locked"])).collect();
     assert_eq!(got, vec![list!["测试组", "测试-1", false, false], list!["设计组", "设计-1", false, false]], "{acct}");
@@ -2596,112 +2513,6 @@ pub fn a_phone_manages_team_things(t: &mut Ctx, phone: &Phone) {
     relay::join_gap();
     let r = g.run(&["manage", &pid, "relay", "local", "000000"]);
     assert!(r.code == 1 && r.out.starts_with("refused relay_gone "), "{} {}", r.out, r.err);
-    relay::join_gap();
-    // 多账号协作（docs/dev/swarm.md「共享看板和判别器」）：看板、判别器的偏好表启动器自己答，不起 cca。偏好表：回到默认的那一份（改代码先
-    // Claude Code 的 Fable、Opus，纯文字先 Antigravity 的 Gemini 4 Carbon，别的不排先后）；改一类，回话是改完的那一份，写进那台机器的
-    // ~/.cca/swarm-route.json
-    let reply = |r: &Done, head: &str| -> Value {
-        assert_eq!(r.code, 0, "{} {}", r.out, r.err);
-        let line = r.out.trim().strip_prefix(head).unwrap_or_else(|| panic!("不是 {head}：{}", r.out));
-        json::parse(line).unwrap_or_else(|e| panic!("{head}不是 JSON（{e:?}）：{line}"))
-    };
-    let models = |t: &Value, k: &str| -> Vec<String> {
-        let kind = t["kinds"].list().iter().find(|x| x["kind"].str() == k).unwrap_or_else(|| panic!("没有 {k}：{t}"));
-        kind["models"].list().iter().map(|m| m.str().to_string()).collect()
-    };
-    let t0 = reply(&g.run(&["swarm", &pid, "route", "--reset"]), "route ");
-    let kinds: Vec<&str> = t0["kinds"].list().iter().map(|x| x["kind"].str()).collect();
-    assert_eq!(kinds, ["code", "review", "text", "research", "vision", "reason"], "{t0}");
-    assert_eq!(
-        (t0["custom"].as_bool(), models(&t0, "code"), models(&t0, "text"), models(&t0, "review").len()),
-        (Some(false), vec!["claude:fable".to_string(), "claude:opus".into()], vec!["agy:gemini-4-carbon".to_string()], 0),
-        "{t0}"
-    );
-    assert_eq!(t0["default_since"].str().len(), 10, "{t0}");
-    let first = |tool: &str| {
-        let c = t0["choices"].list().iter().find(|c| c["tool"].str() == tool).unwrap_or_else(|| panic!("没有 {tool} 的模型：{t0}"));
-        format!("{tool}:{}", c["model"].str())
-    };
-    // 「只读代码」那一类：先 Codex 的头一个模型，再 Claude Code 的头一个
-    let want = vec![first("codex"), first("claude")];
-    relay::join_gap();
-    let t1 = reply(&g.run(&["swarm", &pid, "route", "--set", "review", &want.join(",")]), "route ");
-    assert_eq!(
-        (t1["custom"].as_bool(), models(&t1, "review"), models(&t1, "code")),
-        (Some(true), want.clone(), models(&t0, "code")),
-        "{t1}"
-    );
-    let saved = fsx::read_text(a.cca.join("swarm-route.json"));
-    assert!(saved.contains("\"review\"") && saved.contains(&want[0]), "{saved}");
-    // 写错的（没有这一类、不是「工具:模型」）手机上就拦下（bad_ask），不接进启动器；那台机器上的偏好表不动
-    for bad in [["poetry", want[0].as_str()], ["text", "gpt-6.2-sol"]] {
-        let r = g.run(&["swarm", &pid, "route", "--set", bad[0], bad[1]]);
-        assert_eq!((r.code, r.out.trim()), (1, "fail bad_ask"), "{bad:?}：{}", r.err);
-    }
-    assert_eq!(fsx::read_text(a.cca.join("swarm-route.json")), saved);
-    relay::join_gap();
-    // 看板：只给这个配对看得到的领队的（领队的账号的会话走这台服务器；按账号的身份认：上面改过 alice 的别名，记录里的还是原来的键）。
-    // 在那台机器上放两次协作的记录：alice 当领队的那一次有三条（第 2 条另存了全文），zed（不在账号表里）当领队的那一次手机看不到
-    let (at, dir) = (fleet::now() - 600.0, text(&relay::work(&a)));
-    let put = |id: &str, lead: &str, lines: &[Value]| {
-        let d = a.cca.join("swarm").join(id);
-        let rec = obj! {
-            "v" => 1, "id" => id, "dir" => dir.as_str(), "repo" => "", "base" => "", "allow" => list![], "max" => 3, "since" => at,
-            "lead" => obj! { "tool" => "claude", "key" => lead, "pid" => 0, "start" => 0 }
-        };
-        fsx::write_mode(d.join("swarm.json"), rec.compact(), 0o600);
-        let body: String = lines.iter().map(|l| l.compact() + "\n").collect();
-        fsx::write_mode(d.join("board.jsonl"), body, 0o600);
-    };
-    let (sw, other) = ("0123456789abcdef", "fedcba9876543210");
-    let full = "摘要：登录接口加上了「记住我」\n\n改动：\n- api/login.ts\n- api/token.ts\n\n测试全过";
-    put(
-        sw,
-        "alice(alice@example.com)",
-        &[
-            obj! { "n" => 1, "at" => at + 1.0, "by" => "lead", "tool" => "claude", "model" => "", "kind" => "task", "to" => "w1", "text" => "登录接口加上「记住我」" },
-            obj! { "n" => 2, "at" => at + 60.0, "by" => "w1", "tool" => "codex", "model" => "gpt-6.2-sol", "kind" => "result", "to" => "", "text" => "做完了：摘要：登录接口加上了「记住我」", "full" => true },
-            obj! { "n" => 3, "at" => at + 90.0, "by" => "lead", "tool" => "claude", "model" => "", "kind" => "post", "to" => "", "text" => "大家先别动 api/" },
-        ],
-    );
-    fsx::write_mode(a.cca.join("swarm").join(sw).join("board").join("2.txt"), full, 0o600);
-    put(
-        other,
-        "zed(zed@example.com)",
-        &[
-            obj! { "n" => 1, "at" => at, "by" => "lead", "tool" => "claude", "model" => "", "kind" => "post", "to" => "", "text" => "x" },
-        ],
-    );
-    let b = reply(&g.run(&["swarm", &pid, "board", sw]), "board ");
-    assert_eq!((b["latest"].f64(), b["more"].f64(), b["entries"].list().len()), (3.0, 0.0, 3), "{b}");
-    let got: Vec<Value> =
-        b["entries"].list().iter().map(|e| relay::cols(e, &["by", "kind", "to", "text", "full", "who"])).collect();
-    assert_eq!(
-        got,
-        vec![
-            list!["lead", "task", "w1", "登录接口加上「记住我」", false, "lead"],
-            list!["w1", "result", "", "做完了：摘要：登录接口加上了「记住我」", true, "w1（Codex · gpt-6.2-sol）"],
-            list!["lead", "post", "", "大家先别动 api/", false, "lead"],
-        ],
-        "{b}"
-    );
-    let ns: Vec<f64> = b["entries"].list().iter().map(|e| e["n"].f64()).collect();
-    assert_eq!(ns, [1.0, 2.0, 3.0], "{b}");
-    assert!((b["entries"].list()[1]["at"].f64() - (at + 60.0)).abs() < 0.01, "{b}");
-    relay::join_gap();
-    let e = reply(&g.run(&["swarm", &pid, "board", sw, "--entry", "2"]), "entry ");
-    assert_eq!((e["n"].f64(), e["full_text"].str()), (2.0, full), "{e}");
-    relay::join_gap();
-    // 只要 #2 以后的（MANAGE 的 f）；看板上没有的那一条
-    let b = reply(&g.run(&["swarm", &pid, "board", sw, "--since", "2"]), "board ");
-    let ns: Vec<f64> = b["entries"].list().iter().map(|e| e["n"].f64()).collect();
-    assert_eq!((b["latest"].f64(), ns), (3.0, vec![3.0]), "{b}");
-    relay::join_gap();
-    let r = g.run(&["swarm", &pid, "board", sw, "--entry", "9"]);
-    assert!(r.code == 1 && r.out.starts_with("refused no_entry "), "{} {}", r.out, r.err);
-    relay::join_gap();
-    let r = g.run(&["swarm", &pid, "board", other]);
-    assert!(r.code == 1 && r.out.starts_with("refused no_swarm "), "{} {}", r.out, r.err);
 }
 
 /// 推送：手机（ccaguest，和 App、通知扩展同一份协议核心）在服务器上登记推送令牌；box、mini 两台都和它配了对，mini 上的会话
@@ -3188,7 +2999,7 @@ impl PlanOut {
                 "case \"${{1:-}}:${{2:-}}\" in\n_*) exit 0 ;;\nschedule:run)\n\tif out=$(CCA_JOB_AFTER=1 '{helper}' remote-schedule run \"$3\" 2>&1); then set -- result schedule_updated; else set -- fail error; fi\n\t\
                  printf {ev} \"$1\" \"$2\" \"$out\" >> \"$CCA_EVENTS\"; [ \"$1\" = result ]; exit ;;\n\
                  schedule:pick) [ ! -s \"$HOME/pick.json\" ] || {{ cat \"$HOME/pick.json\"; exit 0; }}; exec /bin/bash '{script}' \"$@\" ;;\n\
-                 schedule:*) exec /bin/bash '{script}' \"$@\" ;;\nesac\nexec '{}' fake-agent \"$0\" \"$@\"\n",
+                 schedule:*) exec /bin/bash '{script}' \"$@\" ;;\nesac\nexec '{}' fake-agent \"$@\"\n",
                 text(&harness::tool())
             ),
         );

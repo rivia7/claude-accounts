@@ -1,11 +1,10 @@
-//! 停下来了、通知却没说是怎么停的（没有人看着的会话：定时任务的 job.rs，协作的队员 host.rs 的 `Worker`）：照它的会话记录最后那几条看
-//! （swarm/reply.rs 的 `halt`）。
+//! 停下来了、通知却没说是怎么停的（没有人看着的会话：定时任务的，job.rs）：照它的会话记录最后那几条看（remote/reply.rs 的 `halt`）。
 //! - 你打断了它：按了 Esc，在确认框上选了「不许」。Claude Code 这时候什么钩子都不发，停在确认框上时标题本来就是停着的样子；Codex 做到一半被打断
 //!   只报停着。不认的话会一直算在等你、在干活。一个字都还没回就按 Esc 的，那句话退回输入框里，记录里什么都没有：认不出来，照停了很久的算；
 //! - 停在确认框上，却没有钩子来说：你的设置里关了钩子（`disableAllHooks`）的 Claude Code。
 
+use super::super::reply::{self, Halt};
 use super::ear::Ear;
-use crate::cmd::swarm::reply::{self, Halt};
 use std::time::SystemTime;
 
 /// 刚停下的先等这么久（秒）：这一轮的最后几条可能还没写进去，看到的是上一轮的
@@ -27,7 +26,7 @@ pub(super) fn said(at: &str, lines: &str) -> String {
     format!("{at}：\n{lines}")
 }
 
-/// 写成一行（通知里、给领队看的）
+/// 写成一行（通知里的）
 pub(super) fn in_line(said: &str) -> String {
     said.replacen("：\n", "：", 1).replace('\n', " ")
 }

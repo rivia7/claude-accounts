@@ -1,4 +1,4 @@
-//! 启动前（`preflight` / `swarm` / `remote launch`）高危硬冲突分级拦截与三工具跨号会话脱敏续接。启动前不查的（`RiskSettings::asks`：
+//! 启动前（`preflight` / `remote launch`）高危硬冲突分级拦截与三工具跨号会话脱敏续接。启动前不查的（`RiskSettings::asks`：
 //! 默认都不查，打开 `intercept` 以后只查开着检测的工具）只有第一条，别的不查、不问、不提示：
 //! - **烧毁出口（`burned_exit`）**：命中 30 天内同工具封号墓碑的出口 IP 摘要或节点 → 硬阻断（无单次强行放行按钮，必须换节点或 `unban`）；
 //! - **同工具出口撞车（`exit_collision`）**：与同工具另一官方账号同节点或同公网出口 IP → 仅许 `once`（「这次照样启动」）；
@@ -56,7 +56,7 @@ pub enum PreflightDecision {
 
 pub struct PreflightInput<'a> {
     pub tool: &'a Tool,
-    pub mode: &'a str, // "cli" | "app" | "web" | "login" | "swarm"
+    pub mode: &'a str, // "cli" | "app" | "web" | "login"
     pub key: &'a str,
     pub val: &'a V,
     pub fresh_ip: Option<&'a str>,
@@ -187,12 +187,11 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
         }
     }
 
-    // 后台无头辅助进程（多账号协作队员 `CCA_SWARM_WORKER`、并行评审 `CCA_REVIEWER`、iPhone 登录辅助 `CCA_IOS_HELPER`）：
-    // 均无交互终端应答 `consent_choose`，且账号已由用户事先圈定或选定，跳过以下可单次放行的 `Ask` 软拦截（上面两类硬阻断照常生效），
+    // 后台无头辅助进程（并行评审 `CCA_REVIEWER`、iPhone 登录辅助 `CCA_IOS_HELPER`）：
+    // 均无交互终端应答 `consent_choose`，且账号已由用户事先选定，跳过以下可单次放行的 `Ask` 软拦截（上面两类硬阻断照常生效），
     // 同时不打 `idle` 横幅以免污染 `kid::why_over` 读取的 `<编号>.err`
-    let is_headless_helper = ["CCA_SWARM_WORKER", "CCA_REVIEWER", "CCA_IOS_HELPER"]
-        .iter()
-        .any(|k| crate::py::proc::getenv(k).is_some_and(|v| !v.is_empty()));
+    let is_headless_helper =
+        ["CCA_REVIEWER", "CCA_IOS_HELPER"].iter().any(|k| crate::py::proc::getenv(k).is_some_and(|v| !v.is_empty()));
     if is_headless_helper || !asks {
         return PreflightDecision::Allow { warns: Vec::new(), rewritten_args: None, note: None, mute_repo_to_save: None };
     }
@@ -327,8 +326,8 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
         }
     }
 
-    // 以下 4、5、6 仅针对终端工作区会话入口（cli / swarm）
-    if !matches!(inp.mode, "cli" | "swarm") {
+    // 以下 4、5、6 仅针对终端工作区会话入口（cli）
+    if inp.mode != "cli" {
         return PreflightDecision::Allow { warns, rewritten_args: None, note: None, mute_repo_to_save: None };
     }
 

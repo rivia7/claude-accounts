@@ -15,7 +15,6 @@ import com.cca.remote.kit.AccountRisk
 import com.cca.remote.kit.AccountSafeguard
 import com.cca.remote.kit.ActualModels
 import com.cca.remote.kit.Attachment
-import com.cca.remote.kit.BoardEntry
 import com.cca.remote.kit.CostHitBase
 import com.cca.remote.kit.CostModelRange
 import com.cca.remote.kit.CostPeriod
@@ -42,7 +41,6 @@ import com.cca.remote.kit.HostToolReviewer
 import com.cca.remote.kit.Json
 import com.cca.remote.kit.Listener
 import com.cca.remote.kit.LaunchResult
-import com.cca.remote.kit.LaunchSwarm
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.ManageResult
 import com.cca.remote.kit.NoteCard
@@ -68,10 +66,6 @@ import com.cca.remote.kit.SerialQueue
 import com.cca.remote.kit.SessionShare
 import com.cca.remote.kit.ShareLife
 import com.cca.remote.kit.ShareReply
-import com.cca.remote.kit.SwarmReply
-import com.cca.remote.kit.SwarmRouteChange
-import com.cca.remote.kit.SwarmTag
-import com.cca.remote.kit.SwarmTurn
 import com.cca.remote.kit.UsageWindow
 import com.cca.remote.kit.hex
 import com.cca.remote.kit.jsonObject
@@ -223,7 +217,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         "reviewers" to reviewersJSON(s.reviewers), "review_launch" to s.reviewPerSession, "resume_launch" to s.resumeLaunch, "resume" to s.canResume,
         "reviews" to s.reviews.map(::reviewedJSON), "reviews_left_out" to s.reviewsLeftOut, "browser_macs" to macsJSON(s.macs),
         "browser_all" to s.browserAll, "browser_now" to s.browserNow, "browser_now_one" to s.browserNowOne,
-        "relay" to s.relays.map(::relayJSON), "swarm" to s.swarm, "schedule" to s.hasSchedule,
+        "relay" to s.relays.map(::relayJSON), "schedule" to s.hasSchedule,
         "risk_settings" to riskSettingsJSON(s.riskSettings), "risk" to hostRiskJSON(s.risk),
         "cemetery" to hostCemeteryJSON(s.cemetery), "safeguard" to hostSafeguardJSON(s.safeguard), "act" to actualJSON(s.actualModels),
     )
@@ -467,7 +461,7 @@ fun launcherJSON(l: HostLauncher): Map<String, Any?> {
     val t = l.info.templates.map { x ->
         mapOf(
             "i" to x.id, "h" to x.digest, "n" to x.name, "k" to x.tool, "a" to x.account, "aid" to x.aid, "d" to x.dir, "x" to x.args, "l" to x.line,
-            "mo" to x.model, "ef" to x.effort, "fa" to x.fast, "sw" to x.swarm?.let { swarmJSON(it) }, "p" to x.pick,
+            "mo" to x.model, "ef" to x.effort, "fa" to x.fast, "p" to x.pick,
         )
     }
     val accounts = l.info.accounts?.map { a -> mapOf("i" to a.id, "k" to a.tool, "n" to a.name, "aid" to a.aid) }
@@ -475,23 +469,6 @@ fun launcherJSON(l: HostLauncher): Map<String, Any?> {
         "sid" to l.sid, "online" to l.online, "busy" to l.busy, "machine" to l.info.machine, "more" to l.info.more, "t" to t, "accounts" to accounts,
         "rv" to l.info.reviews, "launch" to l.info.canLaunch, "m" to l.info.canManage, "rs" to l.info.canResume,
     )
-}
-
-/** 模板的「协作」：照说明里的样子（m、a 里的 k、n） */
-fun swarmJSON(s: LaunchSwarm): Map<String, Any?> = mapOf("m" to s.max, "a" to s.accounts.map { mapOf("k" to it.tool, "n" to it.name) })
-
-/** 会话在哪一次协作里、队员这一轮怎么样了：照说明里的样子（role 是 lead、worker，名字只有队员有；turn 的 code 没有是 null） */
-fun swarmTagJSON(t: SwarmTag?): Map<String, Any?>? =
-    t?.let { if (it.worker) mapOf("id" to it.id, "role" to "worker", "name" to it.name) else mapOf("id" to it.id, "role" to "lead", "board" to it.board) }
-
-/** 看板上的一条：读成模型以后的样子（要的是这一条时带着 full_text） */
-fun boardEntryJSON(e: BoardEntry): Map<String, Any?> {
-    val j = linkedMapOf<String, Any?>(
-        "n" to e.n, "at" to e.at, "by" to e.by, "tool" to e.tool, "model" to e.model, "kind" to e.kind.raw, "to" to e.to,
-        "text" to e.text, "full" to e.full, "who" to e.who,
-    )
-    e.fullText?.let { j["full_text"] = it }
-    return j
 }
 
 /** 一个共享（SessionShare）读成模型以后的样子 */
@@ -530,8 +507,6 @@ fun scheduleJSON(s: HostSchedule): Map<String, Any?> = mapOf(
         )
     },
 )
-
-fun turnJSON(t: SwarmTurn?): Map<String, Any?>? = t?.let { mapOf("state" to it.state.raw, "at" to it.at, "limit" to it.limit, "code" to it.code) }
 
 /** --size 列x行（没有、不对是 80x24） */
 fun sizeArg(args: List<String>): Pair<Int, Int> {
@@ -683,8 +658,8 @@ fun main(argv: Array<String>) {
                         "sid" to s.sid, "machine" to s.info.machine, "tool" to s.info.tool, "name" to s.info.name, "cwd" to s.info.cwd,
                         "online" to s.online, "busy" to s.busy, "view" to s.info.viewOnly, "viewers" to s.viewers, "aid" to s.info.aid,
                         "end" to s.info.canEnd, "topic" to s.info.topic, "alias" to s.info.alias, "rename" to s.info.canRename,
-                        "image" to s.info.canImage, "lan" to s.info.lan, "swarm" to swarmTagJSON(s.info.swarm), "turn" to turnJSON(s.info.turn),
-                        "review" to waitingJSON(s.info.review), "can_share" to s.info.canShare, "shared" to s.info.shared,
+                        "image" to s.info.canImage, "lan" to s.info.lan, "review" to waitingJSON(s.info.review), "can_share" to s.info.canShare,
+                        "shared" to s.info.shared,
                     )
                     put(jsonLine(j))
                 }
@@ -934,96 +909,11 @@ fun main(argv: Array<String>) {
             }
         }
         "manage" -> manage(client, args, ::peerOf)
-        "swarm" -> swarm(client, args, ::peerOf)
         "share" -> share(client, args, ::peerOf)
         "schedule" -> schedule(client, args, ::peerOf)
         else -> {
             say("不认识的命令 ${cmd}")
             exitProcess(64)
-        }
-    }
-}
-
-/**
- * manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | inline on|off | lan on|off | cost_line on|off | cost_review 模型 |
- *   rename 编号 别名 |
- *   team_alias 编号 Team 的编号 | team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] |
- *   exit_tz 编号 on|off | fingerprint 编号 | fp_threshold 工具 百分比 | session_limit 项 数 |
- *   reviewer 编号|off [--model 模型|default | --effort 强度|default | --fast on|off|default] | team_rm 编号 [--granted] | team_keep 编号 |
- *   team_park 编号 | browser_backup 编号 | browser_restore 编号 备份的编号 [--granted] | browser_config 编号 team|own|set [机型 系统] [--granted] |
- *   browser_kernel 编号 on|off | browser_sync [编号] on|off | browser_backup_all | browser_sync_now [编号] |
- *   relay router|local 代号|direct |
- *   relay_prefer router|local | relay_speed router|local 代号 | relay_ip router|local 代号 [IP…] | relay_test router|local
- * 远程管理（Manage.kt）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
- * consent 项<TAB>标题<TAB>问题<TAB>说明[<TAB>范围]（退出码 2）、refused 原因码 原因、fail 原因
- */
-/**
- * swarm 配对编号 board 协作编号 [--since N] [--entry N] | route [--set 类 工具:模型,…] [--reset]
- * 多账号协作的看板、判别器的偏好表（Board.kt，RemoteClient.swarm）：进那台机器的启动器要、改，它自己答。说（一行）：
- * board {latest, more, entries: [条]}、entry {条, full_text}（条：n, at, by, tool, model, kind, to, text, full, who）、
- * route {custom, default_since, judge, kinds: [{kind, text, models: [工具:模型]}], choices: [{tool, model, label}]}，
- * refused 原因码 原因、fail 原因（退出码 1）。--set 后面不给模型是不排先后
- */
-fun swarm(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): Nothing {
-    if (args.size < 3) {
-        put("fail no_peer")
-        finish(1)
-    }
-    val peer = peerOf(args[1])
-    val rest = args.drop(3)
-    val opt = { k: String -> optAfter(rest, k) }
-    val op: ManageOp? = when (args[2]) {
-        "board" -> rest.firstOrNull()?.let { ManageOp.SwarmBoard(it, opt("--since")?.toLongOrNull(), opt("--entry")?.toLongOrNull()) }
-        "route" -> {
-            val i = rest.indexOf("--set")
-            when {
-                "--reset" in rest -> ManageOp.SwarmRoute(SwarmRouteChange.Reset)
-                i >= 0 && i + 1 < rest.size -> {
-                    val models = if (i + 2 < rest.size) rest[i + 2].split(",").filter { it.isNotEmpty() } else emptyList()
-                    ManageOp.SwarmRoute(SwarmRouteChange.Set(rest[i + 1], models))
-                }
-                else -> ManageOp.SwarmRoute(SwarmRouteChange.Show)
-            }
-        }
-        else -> null
-    }
-    if (op == null) {
-        say("用法：ccaguest swarm 配对编号 board 协作编号 [--since N] [--entry N] | route [--set 类 工具:模型,…] [--reset]")
-        exitProcess(64)
-    }
-    val l = client.list().firstOrNull { it.peer.pid == peer.pid }?.launcher ?: run {
-        put("fail no_launcher")
-        finish(1)
-    }
-    when (val r = client.swarm(peer, l.sid, op)) {
-        is SwarmReply.Board -> {
-            put("board " + jsonLine(mapOf("latest" to r.board.latest, "more" to r.board.more, "entries" to r.board.entries.map(::boardEntryJSON))))
-            finish(0)
-        }
-        is SwarmReply.Entry -> {
-            put("entry " + jsonLine(boardEntryJSON(r.entry)))
-            finish(0)
-        }
-        is SwarmReply.Route -> {
-            val t = r.route
-            put(
-                "route " + jsonLine(
-                    mapOf(
-                        "custom" to t.custom, "default_since" to t.defaultSince, "judge" to t.judge,
-                        "kinds" to t.kinds.map { mapOf("kind" to it.kind, "text" to it.text, "models" to it.models.map { m -> m.spec }) },
-                        "choices" to t.choices.map { mapOf("tool" to it.tool, "model" to it.model, "label" to it.label) },
-                    ),
-                ),
-            )
-            finish(0)
-        }
-        is SwarmReply.Refused -> {
-            put("refused ${r.code} ${r.text}")
-            finish(1)
-        }
-        is SwarmReply.Failed -> {
-            put("fail ${r.failure.code}")
-            finish(1)
         }
     }
 }
@@ -1190,6 +1080,19 @@ fun schedule(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer)
     }
 }
 
+/**
+ * manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | inline on|off | lan on|off | cost_line on|off | cost_review 模型 |
+ *   rename 编号 别名 |
+ *   team_alias 编号 Team 的编号 | team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] |
+ *   exit_tz 编号 on|off | fingerprint 编号 | fp_threshold 工具 百分比 | session_limit 项 数 |
+ *   reviewer 编号|off [--model 模型|default | --effort 强度|default | --fast on|off|default] | team_rm 编号 [--granted] | team_keep 编号 |
+ *   team_park 编号 | browser_backup 编号 | browser_restore 编号 备份的编号 [--granted] | browser_config 编号 team|own|set [机型 系统] [--granted] |
+ *   browser_kernel 编号 on|off | browser_sync [编号] on|off | browser_backup_all | browser_sync_now [编号] |
+ *   relay router|local 代号|direct |
+ *   relay_prefer router|local | relay_speed router|local 代号 | relay_ip router|local 代号 [IP…] | relay_test router|local
+ * 远程管理（Manage.kt）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
+ * consent 项<TAB>标题<TAB>问题<TAB>说明[<TAB>范围]（退出码 2）、refused 原因码 原因、fail 原因
+ */
 fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): Nothing {
     if (args.size < 3) {
         put("fail no_peer")

@@ -19,7 +19,7 @@ paths:
 每个 Claude 账号触发 SafeGuard 的次数（今天、本周、本月、历史）和按次数退避的提醒。怎么算一次、停多久、在哪提醒见 docs/dev/risk.md「SafeGuard」；怎么存、怎么和别的设备合计见 docs/dev/cost.md「触发 SafeGuard 的次数」；风控的别的部分见 `risk.md`。
 
 - **不许说的**：不写「违规」「限制」「封号」，不建议换个账号接着发（官方没说过触发多了会怎样）；只提醒，不拦、不问。
-- **认哪几行**：Claude Code 写进会话记录的那几种（`guard.rs` 的 `marked`、`step`，改了规矩要改 `COST_BUILD`）↔ `risk/safeguard.rs` 的 `tail_hits`（状态栏看会话记录的末尾）↔ 多账号协作认队员被拦的 `swarm/reply.rs` ↔ `tests/kit/safeguard.rs` 造的行；类别的说法只有 `kind_text` 一份（协作也用它）。
+- **认哪几行**：Claude Code 写进会话记录的那几种（`guard.rs` 的 `marked`、`step`，改了规矩要改 `COST_BUILD`）↔ `risk/safeguard.rs` 的 `tail_hits`（状态栏看会话记录的末尾）↔ `tests/kit/safeguard.rs` 造的行；类别的说法只有 `kind_text` 一份。
 - **存的**：scan.json 的 `guard`（`row_ok`）；`cost/safeguard.json`（`Hits::doc` / `parse`；以前的一直要读得了：只增不减，会话记录删掉以后重算补不回来）↔ PROTOCOL 1 ↔ Mac 的 `CcaWatcher`（照文件名盯）↔ `cca restore` 的备份带着它；同步的 `sg`（`sent`、`sent_ok`）↔ server/README.md「折合金额的密文」。
 - **给 App 的**：`Tally::doc`、`Guards::doc` ↔ hello 的 `safeguard`（bash 的 `gui_hello`）↔ PROTOCOL 2.1、2.2 ↔ Mac `Protocol/Safeguard.swift`、`HelloDoc.safeguard` ↔ 夹具 `hello.json`、`state.json`（`Generic.swift` 查不变量）↔ `cca risk safeguard --json`；`gui.rs` 在建议停着时去掉 `use_first`。
 - **给手机的**：`status.rs` 的 `guard_of`（`sg`）、`host_of` 的 `safeguard` ↔ remote.md「手机上的账号」↔ CcaRemoteKit / `android/kit` 的 `SafeguardCounts`、`AccountSafeguard`、`HostSafeguard` ↔ 两份 `ccaguest` 的 `statusJSON`、两份 `Demo` ↔ 两份 KitTests ↔ `tests/kit/phone.rs`。

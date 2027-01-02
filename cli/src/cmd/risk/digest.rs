@@ -2,7 +2,7 @@
 //! - 落盘与跨设备同步时，具体出口 IP、网段（IPv4 `/24`、IPv6 `/48`）、Git 仓库标识与邮箱均存 16 位小写 hex 的 HMAC-SHA256 摘要；
 //! - 本机轨迹用 `~/.cca/risk/salt`（32 位 hex，0600；`CCA_RO=1` 且文件不存在时退回内存派生，绝不写盘）；
 //! - Team 跨设备同步用那个 Team 的 `salt`，确保同一 Team 内多台设备对同一公网出口 IP、同一网段、同一远程 Git 仓库算出相同的摘要；
-//! - 零子进程解析 Git 仓库：直接沿父目录查找 `.git`（支持 `cca swarm` 的 git worktree 文件指针与 `commondir`），读取 `.git/config`
+//! - 零子进程解析 Git 仓库：直接沿父目录查找 `.git`（支持 git worktree 的文件指针与 `commondir`），读取 `.git/config`
 //!   中的 `remote "origin"`（或首个 remote）URL 并规范化为 `host/owner/repo`；非 Git 目录退回 `realpath`。
 
 use crate::cmd::leak::ip_prefix;
@@ -147,7 +147,7 @@ fn parse_git_config_remote(cfg_text: &str) -> Option<String> {
 }
 
 /// 解析目录对应的 `(规范仓库标识, 人类可读的本地目录简称)`，绝不起 `git` 子进程：
-/// - 在 Git 仓库或 worktree（如 `cca swarm` 的 `.cca-swarm/<id>-<worker>`）里：顺着 `.git` 和 `commondir` 找到主仓库根与 remote URL；
+/// - 在 Git 仓库或 worktree（如定时任务每次另开的那一份）里：顺着 `.git` 和 `commondir` 找到主仓库根与 remote URL；
 /// - 普通目录：用 `realpath` 当规范标识。
 pub fn resolve_workspace(dir: &str) -> Option<(String, String)> {
     resolve_with(dir, &|_| true)

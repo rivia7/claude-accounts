@@ -1,4 +1,4 @@
-//! cca 自己的 MCP 服务（多账号协作的 swarm/mcp.rs、在 iPhone 上登录时接着做的 login/ios_agent.rs）都要的几样：工具的说明、JSON-RPC 的回话
+//! cca 自己的 MCP 服务（在 iPhone 上登录时接着做的 login/ios_agent.rs）要的几样：工具的说明、JSON-RPC 的回话
 
 use crate::dict;
 use crate::py::json;

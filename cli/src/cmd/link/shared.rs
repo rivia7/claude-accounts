@@ -95,10 +95,8 @@ fn trusted_dirs(key: &str) -> Vec<String> {
     if path::isdir(&fp) {
         dirs.push(fp);
     }
-    // 多账号协作的队员（无头的，没人答「信任这个文件夹吗」）：它的 worktree（起它的时候就在那里，swarm/mcp.rs 的 `swarm_start`）；定时任务一样：
-    // 主人给它定的文件夹（remote/schedule/run.rs）
-    let worker = crate::py::proc::getenv("CCA_SWARM_WORKER").is_some_and(|w| !w.is_empty());
-    if worker || crate::cmd::remote::scheduled_run().is_some() {
+    // 定时任务（没人答「信任这个文件夹吗」）：主人给它定的文件夹（remote/schedule/run.rs）
+    if crate::cmd::remote::scheduled_run().is_some() {
         if let Ok(cwd) = std::env::current_dir() {
             dirs.push(cwd.to_string_lossy().into_owned());
         }

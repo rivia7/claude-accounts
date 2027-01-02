@@ -71,11 +71,10 @@ pub fn hooks() -> Dict {
     d
 }
 
-/// 协作的队员、定时任务另加 StopFailure：API 出错（额度用完了也是）时 Claude Code 不发 Stop、不重试，发的是它。2.1.100 起才有，不认识的事件
-/// 会弹一个挡住启动的提示（2.1.339 实测），所以只给认得它的版本加：swarm/mcp.rs、schedule/run.rs 起会话前看过版本，`CCA_SWARM_WORKER`、
-/// `CCA_SCHEDULED` 最后一段是 `sf`
+/// 定时任务另加 StopFailure：API 出错（额度用完了也是）时 Claude Code 不发 Stop、不重试，发的是它。2.1.100 起才有，不认识的事件会弹一个挡住启动的
+/// 提示（2.1.339 实测），所以只给认得它的版本加：schedule/run.rs 起会话前看过版本，`CCA_SCHEDULED` 最后一段是 `sf`
 fn stop_failure_on() -> bool {
-    ["CCA_SWARM_WORKER", super::schedule::SCHEDULED].iter().any(|k| getenv(k).is_some_and(|w| w.rsplit(':').next() == Some("sf")))
+    getenv(super::schedule::SCHEDULED).is_some_and(|w| w.rsplit(':').next() == Some("sf"))
 }
 
 /// StopFailure 的正文：额度用完了（`error` 是 rate_limit）直说，别的照最后那条（出错的说明）的第一行
@@ -210,7 +209,7 @@ fn ask_take(file: &str, permission: bool) -> Option<(String, String)> {
     Some((title, lines.next().unwrap_or_default()))
 }
 
-/// 这一次要推的通知；不用推是 None。PermissionRequest 只记下要说的话。带着这一轮怎么样了（`Turned`：协作的队员的宿主照它记）
+/// 这一次要推的通知；不用推是 None。PermissionRequest 只记下要说的话。带着这一轮怎么样了（`Turned`：定时任务的会话的宿主照它记）
 fn note_for(d: &Dict) -> Option<Note> {
     let session = d.str("session_id").map(|s| s.to_string()).unwrap_or_default();
     let kind = match d.str("hook_event_name").as_deref() {

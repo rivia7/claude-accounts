@@ -1013,15 +1013,6 @@ for a in "$@"; do [ "$prev" = --settings ] && settings="$a"; [ "$a" = -p ] && se
 if [ -n "$settings" ]; then
 	"$CCA_T/cca-test" claude-settings "$settings" "$CCA_T" "$session" >> "$LOG"
 fi
-# 多账号协作的领队：$CCA_T/claude_swarm 在时像领队那样经 --mcp-config 里协作的 MCP 服务调工具（文件里一行一个 JSON-RPC 请求，回的一行一个
-# 写进 claude_swarm.out）。是从领队下面起的（cca swarm 的进程在它上面），MCP 服务认它是领队
-if [ -f "$CCA_T/claude_swarm" ]; then
-	mc=""; for a in "$@"; do case "$a" in --mcp-config=*) mc="${a#--mcp-config=}" ;; esac; done
-	if [ -n "$mc" ]; then
-		mcmd=$(printf '%s' "$mc" | "$CCA_T/cca-test" val -f d=- -- 'd["mcpServers"]["cca_swarm"]["args"][1]')
-		/bin/sh -c "$mcmd" < "$CCA_T/claude_swarm" > "$CCA_T/claude_swarm.out" 2>&1
-	fi
-fi
 case " $* " in *" --input-format stream-json "*) exec -a "$CCA_T/fake_usage" "$CCA_T/cca-test" fake-usage ;; esac
 case " $* " in *" --safe-mode "*" --session-id "*) exec -a "$CCA_T/fake_fp" "$CCA_T/cca-test" fp-claude "$CLAUDE_CONFIG_DIR" "$@" ;; esac
 # 带着并行评审的 mod 启动时（CCA_REVIEW_SOCK）记一行 REVIEW:；$CCA_T/review_post 在时像 mod 一样把它的每一行交给接收进程（cca-test review-mod，

@@ -29,8 +29,7 @@ pub use log::{account_keys, last, logs, map, sessions, Links, Logged};
 
 use super::kid;
 use super::mods::Area;
-use super::swarm::quota;
-use super::usage::sync::Synced;
+use super::usage::{quota, sync::Synced};
 use super::Cmd;
 use crate::core::base::{sh, Lock, CFG};
 use crate::core::ctx::{cfg_save, ctx};

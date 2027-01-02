@@ -81,7 +81,7 @@ pub fn cmd_remote_schedule(args: &[String]) -> R<()> {
 }
 
 /// 在定时任务的会话里：没有人看着，读的又可能是别人写的东西（issue、网页），不让它自己再安排以后的事：任务、任务照着启动的模板（template.rs）
-/// 都不能改。里面另起的 cca、它开的协作的队员也算。看两样：会话里的程序都带着的环境变量（`INSIDE`：放到后台、脱开了那个会话的也还带着），
+/// 都不能改。里面另起的 cca 也算。看两样：会话里的程序都带着的环境变量（`INSIDE`：放到后台、脱开了那个会话的也还带着），
 /// 和上一层层是不是这样的会话（工具没把环境变量传下来的）。拦的是模型顺手就这么做，不是安全边界：同一个用户做得了的，存心绕的拦不住
 pub fn inside() -> bool {
     if getenv(INSIDE).is_some() {
@@ -89,19 +89,12 @@ pub fn inside() -> bool {
     }
     let (up, all) = (ancestors(), local::sessions(false));
     let mine: Vec<&Status> = all.iter().filter(|s| up.contains(&s.meta.pid)).collect();
-    !mine.is_empty() && of_a_run(&mine, &all, &record::load(None))
+    !mine.is_empty() && of_a_run(&mine, &record::load(None))
 }
 
-/// mine 里有没有定时任务开的会话；协作的队员看它的领队
-fn of_a_run(mine: &[&Status], all: &[Status], runs: &[Run]) -> bool {
-    mine.iter().any(|s| {
-        let lead = s.meta.swarm.as_ref().filter(|t| t.worker).and_then(|t| {
-            all.iter().find(|x| x.meta.swarm.as_ref().is_some_and(|y| y.id == t.id && !y.worker))
-            // 队员的编号和领队的一样
-        });
-        let sid = &lead.unwrap_or(s).meta.sid;
-        runs.iter().any(|r| r.live() && r.sid == *sid)
-    })
+/// mine 里有没有定时任务开的会话
+fn of_a_run(mine: &[&Status], runs: &[Run]) -> bool {
+    mine.iter().any(|s| runs.iter().any(|r| r.live() && r.sid == s.meta.sid))
 }
 
 fn say_json(d: &Dict) -> R<()> {
@@ -1116,25 +1109,21 @@ mod tests {
 
     #[test]
     fn sessions_of_a_run() {
-        let st = |n: u8, swarm: &str| {
-            let swarm = swarm.split_once(' ').map_or(String::new(), |(id, role)| {
-                format!(r#","swarm":{{"id":"{}","role":"{role}","name":"w1"}}"#, id.repeat(16))
-            });
+        let st = |n: u8| {
             let sid = format!("{n:x}").repeat(32);
             Status::from_json(&format!(
-                r#"{{"v":1,"sid":"{sid}","pid":{n},"tool":"claude","key":"k","name":"n","cwd":"/","since":1,"cols":9,"rows":9,"viewers":0,"local":false{swarm}}}"#
+                r#"{{"v":1,"sid":"{sid}","pid":{n},"tool":"claude","key":"k","name":"n","cwd":"/","since":1,"cols":9,"rows":9,"viewers":0,"local":false}}"#
             ))
             .unwrap()
         };
-        // 1 是定时任务开的领队，2 是它的队员；3 自己开的领队，4 是它的队员；5 平常的
-        let all = [st(1, "a lead"), st(2, "a worker"), st(3, "b lead"), st(4, "b worker"), st(5, "")];
+        let all = [1, 2, 3].map(st);
         let mut run = Run::new(&task::tests::task(&[180]), None, 1.0);
         (run.state, run.sid) = ("working", "1".repeat(32));
-        let runs = |r: &Run| (0..5).filter(|i| of_a_run(&[&all[*i]], &all, std::slice::from_ref(r))).collect::<Vec<_>>();
-        assert_eq!(runs(&run), [0, 1]);
-        assert!(of_a_run(&[&all[4], &all[0]], &all, std::slice::from_ref(&run)), "里面另起的一次 cca：外面那个算");
-        run.sid = "5".repeat(32);
-        assert_eq!(runs(&run), [4]);
+        let runs = |r: &Run| (0..3).filter(|i| of_a_run(&[&all[*i]], std::slice::from_ref(r))).collect::<Vec<_>>();
+        assert_eq!(runs(&run), [0]);
+        assert!(of_a_run(&[&all[2], &all[0]], std::slice::from_ref(&run)), "里面另起的一次 cca：外面那个算");
+        run.sid = "3".repeat(32);
+        assert_eq!(runs(&run), [2]);
         run.over = Some(2.0);
         assert!(runs(&run).is_empty(), "结束了的");
     }

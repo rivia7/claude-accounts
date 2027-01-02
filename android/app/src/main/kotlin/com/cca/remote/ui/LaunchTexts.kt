@@ -10,11 +10,9 @@ import com.cca.remote.kit.HostCemetery
 import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.LaunchProjects
-import com.cca.remote.kit.LaunchSwarm
 import com.cca.remote.kit.LaunchTemplate
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.ReviewerKnob
-import com.cca.remote.kit.SwarmRouteChange
 import com.cca.remote.model.AliasResetTeam
 
 // ---- 新建会话（远程启动）
@@ -33,15 +31,6 @@ fun Texts.templateKnobs(t: LaunchTemplate): String =
         nonEmpty(t.effort)?.let { "思考强度 " + it },
         t.fast?.let { "快速模式 " + if (it) "开" else "关" },
     ).joinToString(" · ")
-
-/**
- * 模板的「协作」（和 cca 的 swarm_text、Mac App 的 Texts.templateSwarm 一样的说法）：「协作：队员用 ChatGPT 个人、Gemini 工作（最多 4 个）」；
- * 圈的账号在那台电脑上都没了时说一句
- */
-fun Texts.templateSwarm(s: LaunchSwarm): String {
-    val who = if (s.accounts.isEmpty()) "圈的账号都不在了" else "队员用 " + s.accounts.joinToString("、") { toolName(it.tool) + " " + it.name }
-    return "协作：" + who + "（最多 " + s.max + " 个）"
-}
 
 /** 能选的项目分的组（和 Mac App 的 Texts.projectGroup 一样的说法）：最近用过的、哪个授权目录里的 */
 fun Texts.projectGroup(g: LaunchProjects.Group): String = g.root?.ifEmpty { "其他" } ?: "最近用过"
@@ -121,12 +110,6 @@ fun Texts.launchFailure(code: String, text: String, picked: Boolean = false, pro
         "busy" -> "电脑上打开的会话太多，请先结束几个再试"
         "rate" -> "启动太频繁，请稍后再试"
         "spawn" -> "会话启动失败。可在电脑上运行 cca remote launcher log 查看原因"
-        "swarm" ->
-            if (picked) {
-                "模板圈给队员的账号在电脑上都已不存在，或只剩选择的这个账号（领队的账号不能当队员）。请换一个账号，或在电脑上修改这个模板"
-            } else {
-                "模板圈给队员的账号在电脑上都已不存在，或只剩模板自己的账号（领队的账号不能当队员）。请在电脑上修改这个模板"
-            }
         "no_reviewer" -> "电脑上还没选由谁评审，或选的账号已不存在，没有启动。列表已刷新：可以不打开「并行评审」再启动，或先在电脑上选好评审账号"
         "risk_blocked" -> nonEmpty(text) ?: "这个账号或它的出口涉及封号，电脑没有启动。请先换个节点或撤销封号标记"
         "risk_confirm" -> nonEmpty(text) ?: "启动前发现风险，需要确认后才能启动"
@@ -195,8 +178,6 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.RelaySpeed -> "测速"
         is ManageOp.RelayIPs -> "修改优选 IP"
         is ManageOp.RelayTest -> "测延迟"
-        is ManageOp.SwarmBoard -> "看看板"
-        is ManageOp.SwarmRoute -> if (op.change == SwarmRouteChange.Show) "看判别器的偏好表" else "改判别器的偏好表"
         is ManageOp.ShareList -> "查看共享"
         is ManageOp.Share -> "共享会话"
         is ManageOp.ShareLink -> "生成共享链接"
@@ -298,9 +279,8 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
         // cca 说的那句（换成了哪个、要等路由器下次同步才生效）；没说的照这里
         is ManageOp.RelayUse, is ManageOp.RelayPrefer, is ManageOp.RelaySpeed, is ManageOp.RelayIPs -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
         is ManageOp.RelayTest -> host + "的中转测好了延迟"
-        // 看板、偏好表、会话共享回的是数据（RemoteClient.swarm、sharing），不经这里
-        is ManageOp.SwarmBoard, is ManageOp.SwarmRoute, is ManageOp.ShareList, is ManageOp.Share, is ManageOp.ShareLink, is ManageOp.Unshare ->
-            host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
+        // 会话共享回的是数据（RemoteClient.sharing），不经这里
+        is ManageOp.ShareList, is ManageOp.Share, is ManageOp.ShareLink, is ManageOp.Unshare -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
         is ManageOp.RiskIntercept ->
             host + "：" + (nonEmpty(text) ?: (if (op.on) "启动前会检查风险，发现问题先问你" else "启动前不再检查风险（已封号的账号和它用过的出口仍然不能用）"))
         is ManageOp.RiskSafeguard ->
@@ -372,10 +352,6 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
         "host_consent" -> what + "需要在电脑上确认，请在电脑上操作"
         "spawn" -> "电脑上没能开始" + what + "。可在电脑上运行 cca remote launcher log 查看原因"
         "bad" -> "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
-        // 多账号协作的看板、偏好表（启动器自己答的，ops.rs 的 swarm_reply）
-        "no_swarm" -> "电脑上没有这次协作了（结束后清理掉了），或者这台手机看不到它的领队"
-        "no_entry" -> "看板上没有这一条了"
-        "bad_route" -> nonEmpty(text) ?: "电脑上的 cca 认不出这个模型，请把本 App 和电脑上的 cca 都更新到最新版"
         // 会话共享（启动器查过，或者电脑上的 cca 说的：ops.rs 的 share_reply、answer）
         "no_session" -> shareEnded
         "no_share" -> "这个共享已经没有了"

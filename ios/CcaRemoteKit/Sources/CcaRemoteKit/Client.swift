@@ -691,20 +691,6 @@ public final class RemoteClient: @unchecked Sendable {
         }
     }
 
-    /// 多账号协作的看板、判别器的偏好表（op 是 swarmBoard、swarmRoute，Board.swift）：和 manage 一样进启动器（票据、开场白、握手），头一帧是
-    /// MANAGE，等它回话（MANAGED：看板、一条的全文、偏好表），从要票据算起最多 30 秒。启动器自己答、不起 cca
-    public func swarm(_ peer: Peer, launcher: String, op: ManageOp) async -> SwarmReply {
-        switch op {
-        case .swarmBoard, .swarmRoute: break
-        default: return .failed(RemoteFailure("bad_ask"))
-        }
-        guard let ask = op.frame else { return .failed(RemoteFailure("bad_ask")) }
-        return await awaitReply(timeout: ManageWait.timeout(op), read: SwarmReply.parse) { events in
-            try await self.link(peer, sid: launcher, cols: 80, rows: 24, readOnly: false, first: ask,
-                                queue: DispatchQueue(label: "cca.remote.swarm"), events: events)
-        }
-    }
-
     /// 把那台机器上的一个会话共享出去、看它共享给了谁、停止一个共享（op 是 shareList、share、shareLink、unshare，Share.swift）：和 manage 一样进启动器
     /// （票据、开场白、握手），头一帧是 MANAGE，等它回话（MANAGED）。看的那一样启动器自己答，别的运行 cca 的同一条命令；从要票据算起最多等多久见 ManageWait
     public func sharing(_ peer: Peer, launcher: String, op: ManageOp) async -> ShareReply {

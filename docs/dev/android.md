@@ -72,12 +72,6 @@ Claude 提的、维护者没反对的：Kotlin + Jetpack Compose；minSdk 26（A
 - 后台（「终端」）：离开不到 30 秒回来连接一直接着，待满 30 秒断开（iPhone 是系统挂起 App 时断；这边前台服务让进程一直活着，不断开的话看不见的终端一直收着输出）；
   被系统关掉以后接回的终端记在 `onSaveInstanceState`（iPhone 的 `@SceneStorage`），从「最近任务」里划掉时前台服务开着的话进程还在、终端还在；点通知带一个只有 App 知道的记号（`noteSecret`：`MainActivity` 对外开放）
 - 会话列表、调整顺序（「App」「远程启动、远程管理」）：长按松手才弹菜单（按住拖是调整先后），左滑露出的「结束」是自己画的；排序拖每一行右边的把手（iPhone 是列表的编辑模式），读屏用「上移」「下移」。
-  多账号协作（2026-12-09，ios.md「多账号协作」）一样分组、一样的说法：一次协作在拖动里是一项（`AppModel.sessionBlocks`，队员画在领队那一项里、没有把手），队员左边那条线
-  自己画（`drawRule`），状态标签读屏时连着该做什么一起念（iPhone 是那一行的提示）；2026-12-09 在测试机上编过、测过（`box.sh test`：单元测试 198 个、拖动调整先后两台都过；`e2e`：android_kit 21 个过），
-  会话列表里协作那一块另外截图看过（标准截图滚不到 MacBook Air 那一组：照 iPad 的样子，深色也对）。2026-12-10 演示的协作挪到「工作室的 Mac mini」
-  （这台让手机远程管理，领队那一行看得了看板），标准截图（`sessions`、`dark-sessions`、`sorting`、平板的 `sessions`）里就有那一块；`drag_check` 跟着改
-  （第一台电脑是三个会话、后面一次协作的三行，api37 另拖一次领队那一行），看板、判别器另截 `swarm-board`、`swarm-route`；那天在测试机上：`box.sh test`
-  单元测试 198 个、截图 102 张、拖动调整先后两台都过，`e2e` android_kit 21 个过（跳过的一个是 `term_page`）
 - 会话共享（ios.md「会话共享」）：「共享会话」是盖在上面的一整页（iPhone 是弹出的一页）；二维码由 ZXing 算好、自己画（iPhone 是系统的 CoreImage），一样白底黑点、容错选中等；
   复制的链接标成敏感的，系统的剪贴板小窗里不显示内容（Android 13 起），到时候不会自己拿掉（iPhone 定得了；链接 10 分钟没人打开就作废）；「共享给你的」那几行左滑露出的「不再显示」是自己画的，长按弹的菜单同「会话列表」
 - 定时任务（ios.md「定时任务」）：加和改是盖在上面的一整页（iPhone 是弹出的一页），改过字以后按返回键先问一句要不要丢掉（iPhone 那一页这时往下拉关不掉，只有「取消」关得掉）；几点是点了那一行弹出来的系统的钟（iPhone 是行里的时间选择器）；
@@ -249,13 +243,13 @@ android/
   `Scanner.kt`（CameraX 取景）、`Qr.kt`（ZXing 认，正的、反色的都认；`QrCode` 算给对方扫的那一张：共享的链接）；`Guide.kt`（新手教程、更新说明的卡片，各页顶上的提示卡片：下面「新手引导」）；
   `Motion.kt`（进出全屏、平板分栏换布局的过渡动画：下面「终端」「平板、键盘快捷键」）
 - 系统的字号（最大 2 倍，`sp` 跟着放大）：里面有字的按钮、胶囊、徽章只写最低多高（`heightIn(min = …)`，字的上下留几 dp），不写死 `height`：字比它高时下沿被切掉，折下去的第二行整个看不见
-  （2026-12-31 以前 2 倍时「全部」「退出演示」「交给 ChatGPT」缺下沿，徽章「Ultra」只剩上半截，「全部备份」少一个字，看板的「收起」1.3 倍就缺）。Material 的按钮矮于 48dp 的套一层 `Snug`（`Design.kt`），不然上下多占出来；
+  （2026-12-31 以前 2 倍时「全部」「退出演示」「交给 ChatGPT」缺下沿，徽章「Ultra」只剩上半截，「全部备份」少一个字）。Material 的按钮矮于 48dp 的套一层 `Snug`（`Design.kt`），不然上下多占出来；
   统计页表头那一行照 `chartTextScale` 放大（日期隔多远也照它）；定死多高的给字的放大封顶（分段按钮 1.2 倍、终端的按键条 1.5 倍）；铺满一行、几段平分的分段按钮（总览上选工具、设置里的外观）最长的那个一段里放不下时
   几段一起收到放得下（`SegmentsFit`）。平常的字号下都和写死时一样大。iPhone 一样：`.frame(minHeight:)`、`@ScaledMetric`
 - 并排的几样，字大了放不下时改成上下排，不把名字、金额挤成「工…」「$11,…」（2026-12-31 以前 2 倍时用量统计、折合金额两页这样）；平常的字号下一律照旧并排。`RoomFor`（`Page.kt`）照这一块多宽、字大几倍定（不看写了什么，
   所以一页一起换）：用量统计、折合金额的表头和各行（`StatsRoom`：名字折行、几个数写在名字下面的 `StatsFigures`、小图占满一行，表头只剩日期），按模型的几行（名字自己一行，金额和细条在下面）。折合金额的合计一种一种试：
   表格、缓存命中率写到下面一行的、字紧一点的、一项一行（`FigureList`，再窄就名字和数都靠左）。账号页的额度一块占一行（`TileRows`），「用量」右边什么时候查的、名字下面的电脑和 Team 放不下时换到下一行。柱子下面的日期跟着隔远（`weekLabelStride`、`dayLabelStride`），挨着两头的往里挪，会碰到一起的不写（`datePlaces`）。
-  别的各页（会话列表、总览、账号风控、SafeGuard、墓碑、共享与同步、浏览器、设置、新建会话、会话与评审、看板和判别器、共享会话、教程）一样：一行里的名字、说明平常最多一两行，字大了多给几行（`oneLine`、`twoLines`、`lines`）；
+  别的各页（会话列表、总览、账号风控、SafeGuard、墓碑、共享与同步、浏览器、设置、新建会话、会话与评审、共享会话、教程）一样：一行里的名字、说明平常最多一两行，字大了多给几行（`oneLine`、`twoLines`、`lines`）；
   名字后面的标签放不下就换到下一行（`TagLine`），右边的按钮、数、「已接入」写到下面（`SideOrBelow`）；几行要一起换的照 `RoomFor`；墓碑「分组对比」的卡片放不下两张时一张占一行；教程底下的两个按钮、终端上面和下面那两排，字一行、按钮一行。
   `RoomFor`、`FirstThatFitsLazily` 里面是量的时候才组合的，不能放进 `IntrinsicSize`、`FirstThatFits`（一量就崩）；`FirstThatFits` 几种都组合一份，里面开着的菜单会弹出两个，这时用 `BelowIfTight`（`SideOrBelow` 就是它）。
   外面先问它多高、再照着排的（总览一行几张卡片一样高的 `IntrinsicSize.Min`，平板分栏换布局时的 `PaneColumn`），里面自己写的排法要另外答多高，答的和排出来的一样（`BelowIfTightPolicy`、`StripRowsPolicy`；`RowHeightTest` 一个宽度一个宽度地比）：系统默认的答法拿最宽的去试，`BelowIfTight` 总答成上下排的高；
@@ -346,9 +340,8 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
 - 结束会话：会话列表里长按一行、不动就松手弹出的菜单（接入、只看，不操作、结束会话…；读屏是这一行的自定义操作）和往左滑露出的「结束」，问过一句才结束（`AppModel.end`：
   开着它能操作的终端时用那个终端结束，不然在后台照新会话的大小接上它、结束、断开，20 秒还没结束成说一声）；在结束的那一行右边转圈、写「正在结束…」
 - 远程管理（`ui/ManageViews.kt`）：会话列表、总览里每台电脑名字右边的「⋯」（`MachineMenu`：刷新用量、统计折合金额、调整账号的顺序…、恢复默认别名…、打开 / 关闭远程会话、
-  终端里启动的会话也用普通屏幕 / 照工具自己的设置、打开 / 关闭局域网直连（这两样 4.0.2 起：账号的状态里有 `inline`、`lan` 的电脑）、打开 / 关掉状态栏里的本次金额、自动审查按哪个模型折算、
-  判别器…（2026-12-10：多账号协作的偏好表，`ui/SwarmViews.kt` 的 `SwarmRouteSheet`））；多账号协作的领队那一行长按的菜单里、右滑都有「看板」（`SwarmBoardSheet`，盖在上面的一整页，
-  返回键和「关闭」一样；ios.md「多账号协作」，`:kit` 的 `Board.kt`）；账号页的头（改别名、恢复默认别名）、用量（刷新用量、重置额度…）、折合金额（刷新）、「时区跟出口」的开关（和出口对不上时下面写着哪里对不上）；
+  终端里启动的会话也用普通屏幕 / 照工具自己的设置、打开 / 关闭局域网直连（这两样 4.0.2 起：账号的状态里有 `inline`、`lan` 的电脑）、打开 / 关掉状态栏里的本次金额、自动审查按哪个模型折算）；
+  账号页的头（改别名、恢复默认别名）、用量（刷新用量、重置额度…）、折合金额（刷新）、「时区跟出口」的开关（和出口对不上时下面写着哪里对不上）；
   折合金额页的「刷新」（请每台能管理的电脑）；关着远程会话的电脑在会话列表里多一行「打开远程会话」。「调整顺序」是盖在上面的一整页（`ReorderScreen`：拖右边的把手，和会话列表一样经 `Design.kt` 的 `DragOrder`；
   读屏用「上移」「下移」）。一台电脑一次只请一样（`AppState.managingOps`）：等着的那个按钮转圈，别的灰着、读屏说为什么（`manageBlocked`）；电脑上的 cca 要先问的（重置额度、
   一起恢复默认别名要改的那张单子）照它问的原样问（`ManageAskDialog`），一起恢复默认别名时有账号在几个 Team 里都有别名的先问用哪个 Team 的（`AliasTeamsDialog`）；
@@ -742,7 +735,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   `--es screen launch|launch-project|launch-projects|reorder|browser-pick|browsers|risk|safeguard|cemetery|manage-ask|alias-teams|alias-ask|list-manage|toast`，别的是 box.sh 经 uiautomator 找到那一处点、拖），
   api26 十四张：它的终端那两张（整页、全屏）是画不了终端的那一句说明，见「终端」，全屏那张看没有挖孔时两个小按钮放在细的那一条里；小组件那张是 Android 12 以前的画法），
   api37 另有会话共享的五张（`--es screen share|share-control|share-link|shared-only|shared-ask`，和 iPhone 的同名：挑了 Team 里的一台、让它操作前问的那一句、开好了给外面的链接、没配对过电脑只有共享来的、点了链接先问的那一句），
-  最后拖几下演示的会话（`drag_check`：uiautomator 找到那几行，`input swipe` 拖排序时的把手、连着三次；api37 再拖一次多账号协作的领队那一行（三行一起挪；api26 的屏幕矮，那一行在标签栏下面），再不点「排序」长按一行拖，
+  最后拖几下演示的会话（`drag_check`：uiautomator 找到那几行，`input swipe` 拖排序时的把手、连着三次；api37 再不点「排序」长按一行拖，
   `input motionevent` 要 Android 11 起；每次拖完 App 说出先后（TestDriver 的 `--ez order true`），不对就停）；再开平板（`tablet`：Pixel Tablet 的屏幕、Android 17；
   截图前先等任务栏换成在 App 里的样子（`taskbar_settled`：模拟器刚开机的十来秒里，桌面开着 App 也还当自己露在外面，任务栏的三个键往上挪 91 像素去对齐程序坞，
   给 App 让的地方还是任务栏的 112 像素，截出来压在分栏的下沿上，哪个 App 都一样）：

@@ -42,7 +42,6 @@ pub mod secrets;
 pub mod session;
 pub mod settings;
 pub mod shell;
-pub mod swarm;
 pub mod table;
 pub mod team;
 pub mod testflight;
@@ -101,7 +100,6 @@ const MODULES: &[&[Cmd]] = &[
     clients::CMDS,
     shell::CMDS,
     remote::CMDS,
-    swarm::CMDS,
     review::CMDS,
     risk::CMDS,
     hub::CMDS,

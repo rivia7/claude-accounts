@@ -18,4 +18,4 @@ paths:
   Swift 的 `CcaCommand.sessionLimit`、`ResultCode.sessionLimits` ↔ 回归里 `cca session-limits` 那四条；MANAGE 的 `session_limit`（`i`、`x`）：`ops.rs` 的 `Op::SessionLimit` ↔
   server/README.md「启动器」↔ `ManageOp.sessionLimit` ↔ 两份 ccaguest 的 `manage … session_limit` ↔ `kit/relay.rs` 的 `MANAGE_CCA` ↔ `tests/kit/phone.rs`、`tests/remote_launch.rs`
 - 说法：`limit.rs` 的 `describe`（改完说的那句）↔ iPhone、Android 的 `Texts.sessionLimitSaid`（电脑没说时手机照它说）；组名、一项的名字、选项：Mac 的 `Texts.sessionLimitWho`、`sessionLimitLabel`、`sessionLimitChoice` ↔
-  iPhone、Android 同名的三个（一字不差）；拦下时那几句（`SessionBlock`、`RateScope`）↔ 回归、`tests/swarm.rs` 查的字；远程启动满额（`account_busy`）的说法不写死个数（上限能调）：`launch.rs`、`start.rs` ↔ 两个手机的 `Texts.launchFailure`
+  iPhone、Android 同名的三个（一字不差）；拦下时那几句（`SessionBlock`、`RateScope`）↔ 回归查的字；远程启动满额（`account_busy`）的说法不写死个数（上限能调）：`launch.rs`、`start.rs` ↔ 两个手机的 `Texts.launchFailure`

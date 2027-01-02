@@ -35,5 +35,3 @@ paths:
 - 列表：`Far.end` ↔ `remote list --json` 的 `can_end`（`manage.rs` 的 `list_doc`、`far_entry`）↔ PROTOCOL 9.1 ↔ Swift 的 `RemoteSession.canEnd`、`AppModel.canEndRemote` ↔
   `macos/Tests/Fixtures/remote_list.json`、`RemoteTests.swift`；等多久：`CcaClient` 的 `.remoteEnd` ↔ PROTOCOL 开头的超时（`end_far` 等 `EXIT` 的 `END_GRACE` 加 15 秒比它短）
 - 问的那一句：iOS 的 `Texts.endSessionWarning` ↔ Android 的 `Texts.endSessionWarning`（一字不差）；Mac App 照 cca 的同意事件问（bash `end)` 里 `consent` 的那几句）
-- 多账号协作：结束领队就是结束整个协作（队员一起结束，docs/dev/swarm.md「手机上结束协作」）：问的那一句里说（两个手机的 `endSessionWarning`、
-  `manage.rs` 的 `swarm_tail`：这台机器上的和 `end_far` 的 `--show` 那一行都接上它）↔ `tests/swarm.rs` 的 `limits_and_asks_stop_the_turn`；别的成对修改在 `swarm.md`

@@ -662,16 +662,13 @@ fn preflight_handoff_mute_and_session_pollution_3_tools(t: &mut Ctx) {
         r.out
     };
 
-    // 1. 同仓库 5 分钟切号接力拦截 + CCA_SWARM_WORKER 队员免重复问 + `mute` 持久豁免 + `risk unmute` 清除
+    // 1. 同仓库 5 分钟切号接力拦截 + `mute` 持久豁免 + `risk unmute` 清除
     run_in(&dev, &["risk-record", "start", alice], &[]);
     run_in(&dev, &["risk-record", "end", alice], &[]);
     let pf1 = run_in(&dev, &["risk-preflight", "cli", bob, "", "", "", "", "--"], &[]);
     assert_eq!(eval_sh_var(&pf1, "RK_STATE"), "ask", "{pf1}");
     assert_eq!(eval_sh_var(&pf1, "RK_CODE"), "risk_repo_handoff", "{pf1}");
     let scope = eval_sh_var(&pf1, "RK_SCOPE");
-
-    let pf_worker = run_in(&dev, &["risk-preflight", "cli", bob, "", "", "", "", "--"], &[("CCA_SWARM_WORKER", "1")]);
-    assert_eq!(eval_sh_var(&pf_worker, "RK_STATE"), "ok", "swarm 队员不再重复弹同仓切号：{pf_worker}");
 
     let mute_grant = format!("risk_conflict.mute:{scope}");
     let pf_muted = run_in(&dev, &["risk-preflight", "cli", bob, "", "", "", &mute_grant, "--"], &[]);
@@ -1642,7 +1639,7 @@ fn remote_launch_and_manage_risk_flow(t: &mut Ctx) {
     wait_for("后台 remote-status 结束", secs(15), || relay::pgrep(&pat).is_empty().then_some(()));
 }
 
-/// 后台无头进程（并行评审 `CCA_REVIEWER`、iPhone 登录辅助 `CCA_IOS_HELPER`、多账号协作队员 `CCA_SWARM_WORKER` 及无头宿主 `CCA_REMOTE_HOSTED`）
+/// 后台无头进程（并行评审 `CCA_REVIEWER`、iPhone 登录辅助 `CCA_IOS_HELPER` 及无头宿主 `CCA_REMOTE_HOSTED`）
 /// 无交互终端应答 `consent_choose`：跳过出口撞车、跨设备在线、同仓切号等 `ask` 软询问且不向 `.err` 打 `idle` 横幅，但封号墓碑与烧毁出口硬阻断照常拦截
 fn headless_helpers_skip_soft_asks_but_keep_hard_blocks(t: &mut Ctx) {
     let d = t.tmp("cca-risk-headless-");
@@ -1758,8 +1755,8 @@ fn headless_helpers_skip_soft_asks_but_keep_hard_blocks(t: &mut Ctx) {
     assert_eq!((rc, ev.as_str()), (0, ""), "{grants:?}：{err}");
     write_json(&table, &same_ip);
 
-    // 三种后台无头辅助进程：辅助程序直接回 ok 且清空 idle 横幅，bash 退出 0、`.err` 与 `.ev` 全空
-    for flag in [("CCA_REVIEWER", "125019d4"), ("CCA_IOS_HELPER", "125019d4"), ("CCA_SWARM_WORKER", "sw:w1")] {
+    // 两种后台无头辅助进程：辅助程序直接回 ok 且清空 idle 横幅，bash 退出 0、`.err` 与 `.ev` 全空
+    for flag in [("CCA_REVIEWER", "125019d4"), ("CCA_IOS_HELPER", "125019d4")] {
         let pf = run_codex(
             &["risk-preflight", "cli", acc2, "198.51.100.73", "{\"countryCode\":\"US\"}", online_arg, "", "--", "app-server"],
             &[flag],
@@ -1780,12 +1777,7 @@ fn headless_helpers_skip_soft_asks_but_keep_hard_blocks(t: &mut Ctx) {
     assert_eq!(rc_self, 1, "err={err_self} ev={ev_self}");
     assert!(ev_self.contains("\"code\":\"risk_account_banned\""), "{ev_self}");
 
-    for flag in [
-        ("CCA_REVIEWER", "125019d4"),
-        ("CCA_IOS_HELPER", "125019d4"),
-        ("CCA_SWARM_WORKER", "sw:w1"),
-        ("CCA_REMOTE_HOSTED", "0123456789abcdef"),
-    ] {
+    for flag in [("CCA_REVIEWER", "125019d4"), ("CCA_IOS_HELPER", "125019d4"), ("CCA_REMOTE_HOSTED", "0123456789abcdef")] {
         let (rc_burn, err_burn, ev_burn) = run_bash_pf(acc2, &[flag]);
         assert_eq!(rc_burn, 1, "{flag:?} 不得绕过烧毁出口强拦：err={err_burn} ev={ev_burn}");
         assert!(ev_burn.contains("\"code\":\"risk_burned_exit\""), "{flag:?} ev={ev_burn}");
@@ -1831,7 +1823,7 @@ fn safeguard_reminders(t: &mut Ctx) {
     );
     says(&warns("gw", &[]), &format!("「gw」触发了 SafeGuard，今天第 1 次，{clock} 再用"));
     assert_eq!(warns(bob, &[]), "()", "两小时以前的那一次：建议停的 15 分钟早过了");
-    for flag in ["CCA_REVIEWER", "CCA_IOS_HELPER", "CCA_SWARM_WORKER"] {
+    for flag in ["CCA_REVIEWER", "CCA_IOS_HELPER"] {
         assert_eq!(warns(Device::KEY, &[(flag, "x")]), "()", "{flag}：没人看着");
     }
 

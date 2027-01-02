@@ -582,6 +582,28 @@ internal fun IconNote(glyph: Glyph, text: String, tint: Color = palette.secondar
     }
 }
 
+/** 一组里正在向电脑要的那一行：转圈和一句话 */
+@Composable
+internal fun Loading(text: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Spinner(16.dp)
+        Text(text, style = Type.callout, color = palette.secondary)
+    }
+}
+
+/** 一组里没要到的原因（iPhone 的 Label 带 exclamationmark.triangle，橙色） */
+@Composable
+internal fun Warning(text: String) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        GlyphIcon(Glyph.Warning, Modifier.padding(top = 2.dp), tint = palette.orange, size = 16.dp)
+        Text(text, style = Type.callout, color = palette.orange)
+    }
+}
+
 /**
  * 拖着调整先后（会话列表、调整账号顺序那一页；iPhone 是列表自带的）：拖着的是哪一行（dragging）、跟着手指挪了多远（offset）、各行多高；
  * 挪过相邻那一行的一半就和它换位置（offset 跟着减掉那一行的高）。用 remember 留住一份：手势（pointerInput）不跟着重组换新，读的写的要一直是同一份

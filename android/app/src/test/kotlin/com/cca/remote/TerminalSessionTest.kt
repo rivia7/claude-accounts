@@ -23,7 +23,6 @@ import com.cca.remote.kit.ScheduleReply
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
 import com.cca.remote.kit.ShareReply
-import com.cca.remote.kit.SwarmReply
 import com.cca.remote.model.Backend
 import com.cca.remote.model.TermUi
 import com.cca.remote.model.TerminalLink
@@ -146,8 +145,6 @@ internal class Links : Backend {
         throw AssertionError("没续接会话")
 
     override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult = throw AssertionError("没远程管理")
-
-    override fun swarm(peer: Peer, launcher: HostLauncher, op: ManageOp): SwarmReply = throw AssertionError("没要看板")
 
     override fun sharing(peer: Peer, launcher: HostLauncher, op: ManageOp): ShareReply = throw AssertionError("没共享")
 

@@ -65,20 +65,13 @@ pub const CMDS: &[Cmd] = &[
 /// 渲染模式是整个全屏的这一次改回默认的（Claude Code 的在 `py env` 的 ACC_ARGS 里：`run_args`）。
 /// `--review`：这个会话打开并行评审（bash 的 REVIEW_ON：启动时带了 `--review`）：Codex 带上评审的钩子（review/hook.rs）
 pub fn cmd_launch_args(args: &[String]) -> R<()> {
-    let (mut hosted, mut inline, mut review, mut swarm) = (false, false, false, None);
+    let (mut hosted, mut inline, mut review) = (false, false, false);
     let mut at = 1;
     loop {
         match args.get(at).map(String::as_str) {
             Some("--hosted") => hosted = true,
             Some("--inline") => inline = true,
             Some("--review") => review = true,
-            Some("--swarm") => {
-                at += 1;
-                swarm = args.get(at).and_then(|s| s.split_once(':')).map(|(id, seal)| (id.to_string(), seal.to_string()));
-                if swarm.is_none() {
-                    return Err(Fail::Die("TypeError: cmd_launch_args 的 --swarm 要写成 编号:封记".into()));
-                }
-            }
             Some("--") => break,
             _ => return Err(Fail::Die(format!("TypeError: cmd_launch_args 的参数不对（给了 {} 个）", args.len()))),
         }
@@ -103,7 +96,7 @@ pub fn cmd_launch_args(args: &[String]) -> R<()> {
         sh(&[("LAUNCH_NOTE", &note), ("LAUNCH_TMPDIR", &tmp)]);
         return Ok(());
     }
-    let (mut out, note) = match t().kind {
+    let (out, note) = match t().kind {
         Kind::Agy => super::agy::agy_launch_args(&args[0], user, inline),
         Kind::Codex => {
             let (mut out, note) = super::guard::codex_guard_args(&args[0], user);
@@ -112,10 +105,6 @@ pub fn cmd_launch_args(args: &[String]) -> R<()> {
         }
         Kind::Claude => (Vec::new(), None),
     };
-    // `--swarm 编号:封记`：多账号协作的领队（bash 的 `cmd_swarm`），注入协作的 MCP 服务（swarm/mcp.rs 的 `lead_args`）
-    if let Some((id, seal)) = &swarm {
-        out.extend(super::swarm::lead_args(t().name, id, seal));
-    }
     sh_array("LAUNCH_ARGS", &out);
     sh(&[("LAUNCH_NOTE", note.as_deref().unwrap_or(""))]);
     Ok(())
@@ -258,17 +247,13 @@ pub(crate) fn api_base_settings(key: &str, v: &Dict) -> Dict {
 
 /// 经 --settings 交给 Claude Code 的全部 hooks：session_hook，再加 cca 自己带的「做完了 / 在等你」（remote/hook.rs：Stop、
 /// PermissionRequest、Notification，回调 cca _remote-hook）——远程会话开着时（推给接着这个会话的各处），或者这台 Mac 上弹通知时
-/// （popup.rs 的 `on`：macOS 上 config.json 的 popup 不是 false），定时任务的会话总是带（宿主照它们记做得怎么样）；多账号协作的领队、队员再加看板的三个（swarm/inject.rs，接在同一个
-/// 事件已有的后面）。都没有是 None
+/// （popup.rs 的 `on`：macOS 上 config.json 的 popup 不是 false），定时任务的会话总是带（宿主照它们记做得怎么样）。都没有是 None
 pub fn claude_hooks(key: &str) -> Option<Dict> {
     let hooks = session_hook(key).unwrap_or_default();
     if super::remote::notify_hooks_on() || super::remote::popup_on() || super::remote::scheduled_run().is_some() {
         for (event, groups) in super::remote::notify_hooks().items() {
             hooks.set(event, groups);
         }
-    }
-    if let Some((id, me)) = super::swarm::inject::member() {
-        super::swarm::inject::claude_hooks(&hooks, &id, &me);
     }
     (!hooks.is_empty()).then_some(hooks)
 }
@@ -277,9 +262,8 @@ pub fn claude_hooks(key: &str) -> Option<Dict> {
 /// 映射的 deploy key 的私钥、维护者的参考节点（policy/id_ed25519、policy/nodes.json：3.6.0 升级时删掉，没删成的设备上可能还有）、
 /// 内置代理里的节点密钥、去掉了的自己的同步服务器留下的加入信息、这台设备在它上面的私钥和部署到托管平台时
 /// 还没用上的口令（hub/hub.json、hub/id_ed25519、hub-hosted.json：3.5.3 以前加入过的设备上可能还有，升级时删掉）、Team 的整个目录（根密钥、管理员的主密钥、这台设备的密钥和拿到的配置：里面有节点凭证）、Codex 的登录 token、各账号的
-/// Chrome 和桌面 App 资料目录里的 cookie，包括这个账号自己的；没有钥匙串的系统上 Claude Code 的登录凭证、cca 存的 API key；多账号协作的记录：
-/// 起队员用的环境在里面，模型改了它就能让队员带着别的环境起来，封条 `seal` 只管圈定的账号和上限——领队的 MCP 服务不归这些规则管，照样读写；
-/// 会话共享的记录：模型改了它就能让只能看的变成能操作的；定时任务：到点自己发给模型的话在里面）。
+/// Chrome 和桌面 App 资料目录里的 cookie，包括这个账号自己的；没有钥匙串的系统上 Claude Code 的登录凭证、cca 存的 API key；多账号协作留下的
+/// 记录（swarm/：这个功能去掉了，4.2.9-beta.1 及以前用过的设备上还在，里面有一起用过的账号、各个会话说过的话）；会话共享的记录：模型改了它就能让只能看的变成能操作的；定时任务：到点自己发给模型的话在里面）。
 /// ~/.cca 里新加了凭证类的文件要补进来
 pub const CCA_DIR_PRIVATE: &[&str] = &[
     "policy/id_ed25519",
@@ -891,14 +875,12 @@ fn menu_lines(rows: &[MenuRow], last: Option<&str>, width: usize) -> Vec<String>
 }
 
 /// `py set-last 账号 [--color]`：记下这次启动的账号（菜单里默认选它）。顺便打印启动横幅里的两行，启动时本来就要起这个辅助程序，不为它们再起一个：
-/// 第一行是套餐那一句，Claude Code 记的套餐过时了才有（login_plan_note）；第二行是它的 Team 是哪一档（牌子和名字，激活了浏览器服务才有）。没有的是空行。多账号协作的队员（MCP 服务起的，带着 CCA_SWARM_WORKER）不记：账号是领队点的，
-/// 不是用户这次挑的（2026-12-09 真账号试用时队员换掉了 Codex 上次用的账号）；定时任务自动挑的（CCA_SCHEDULED）、并行评审的那个进程（CCA_REVIEWER）、在 iPhone 上接着做登录的（CCA_IOS_HELPER）也不记
+/// 第一行是套餐那一句，Claude Code 记的套餐过时了才有（login_plan_note）；第二行是它的 Team 是哪一档（牌子和名字，激活了浏览器服务才有）。没有的是空行。不是用户这次挑的账号不记：定时任务自动挑的（CCA_SCHEDULED）、
+/// 并行评审的那个进程（CCA_REVIEWER）、在 iPhone 上接着做登录的（CCA_IOS_HELPER）
 pub fn cmd_set_last(args: &[String]) -> R<()> {
     arity("cmd_set_last", args, 1, 2)?;
     let key = &args[0];
-    let worker = crate::py::proc::getenv("CCA_SWARM_WORKER").is_some_and(|w| !w.is_empty());
-    if !worker && super::remote::scheduled_run().is_none() && !super::review::is_reviewer() && !super::login::ios_agent::is_helper()
-    {
+    if super::remote::scheduled_run().is_none() && !super::review::is_reviewer() && !super::login::ios_agent::is_helper() {
         let c = cfg_load()?;
         t().state(&c, true).set("last", key.as_str());
         cfg_save(&c)?;
@@ -1568,16 +1550,12 @@ impl Tool {
                 if super::remote::inline_screen() {
                     s.set("tui", "default");
                 }
-                // 没有人看着的会话（定时任务的、协作的队员），宿主照终端标题前面的记号认它在不在干活（host/ear.rs）：用户自己的设置里把标题关了
-                // 的，这一次打开。定时任务的，它自己的定时（`/loop`、CronCreate）关掉：几点做什么只由 cca 的任务定，没人看着时不让它一直开着、
-                // 自己排活。都实测过 2.1.358
-                let scheduled = super::remote::scheduled_run().is_some();
-                if scheduled || super::swarm::inject::is_worker() {
+                // 定时任务的会话：宿主照终端标题前面的记号认它在不在干活（host/ear.rs），用户自己的设置里把标题关了的，这一次打开；它自己的定时
+                // （`/loop`、CronCreate）关掉：几点做什么只由 cca 的任务定，没人看着时不让它一直开着、自己排活。都实测过 2.1.358
+                if super::remote::scheduled_run().is_some() {
                     let env = s.dict("env").unwrap_or_default();
                     env.set("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "");
-                    if scheduled {
-                        env.set("CLAUDE_CODE_DISABLE_CRON", "1");
-                    }
+                    env.set("CLAUDE_CODE_DISABLE_CRON", "1");
                     s.set("env", env);
                 }
                 if !s.is_empty() {

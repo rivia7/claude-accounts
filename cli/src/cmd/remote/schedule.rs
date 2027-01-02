@@ -7,7 +7,7 @@
 //! - [`pick`]：用哪个账号
 //! - [`preset`]：现成的几样任务
 //! - [`clock`]：到点了（后台的启动器每圈看一眼）；[`run`]：起一次
-//! - [`branch`]：在单独的分支里做（[`halfway`]：合并写到一半的退回去）；[`within`]：收拾以前看还有没有人在里面
+//! - [`branch`]：在单独的分支里做（[`git`]：怎么跑 git，[`halfway`]：合并写到一半的退回去）；[`within`]：收拾以前看还有没有人在里面
 //! - [`again`]：跑过的会话怎么续接（cmd/past.rs 用）
 //! - [`phone`]：手机上看得到什么、能做哪几样（远程管理，ops.rs）
 //! - [`cli`]：`remote-schedule …`（`cca schedule` 用的）；会话起来以后的事在宿主（host/job.rs）
@@ -16,6 +16,7 @@ pub mod again;
 pub mod branch;
 pub mod cli;
 pub mod clock;
+mod git;
 mod halfway;
 pub mod phone;
 pub mod pick;
@@ -29,11 +30,11 @@ pub mod within;
 use crate::py::obj::Dict;
 use crate::py::path;
 
-/// 会话里的程序都带着的环境变量（bash 的 `child_env`；起队员的 swarm.rs）：是哪一次运行。带着它的安排不了以后的事（cli.rs 的 `inside`）
+/// 会话里的程序都带着的环境变量（bash 的 `child_env`）：是哪一次运行。带着它的安排不了以后的事（cli.rs 的 `inside`）
 pub const INSIDE: &str = "CCA_IN_SCHEDULE";
 
-/// 起会话时带的环境变量：哪一次运行（`编号`，会用 StopFailure 的 Claude Code 是 `编号:sf`，和多账号协作的队员一样）。bash 看到它就不问话，钩子、
-/// 状态栏照它知道没人看着
+/// 起会话时带的环境变量：哪一次运行（`编号`，会用 StopFailure 的 Claude Code 是 `编号:sf`）。bash 看到它就不问话，钩子、状态栏照它知道
+/// 没人看着
 pub const SCHEDULED: &str = "CCA_SCHEDULED";
 
 /// 这个进程在定时任务的会话里：哪一次运行
@@ -60,12 +61,6 @@ fn run_in(dir: &str) -> Option<&str> {
 /// （link/shared.rs 的 `drop_gone`）。记录还在的留着：续接时在原来的地方再开一次，不用再问信不信任
 pub fn gone(dir: &str) -> bool {
     run_in(dir).is_some_and(|id| !record::kept(id)) && !path::lexists(dir)
-}
-
-/// dir 在一次运行的 worktree 里，那个 worktree 已经收拾掉了。仓库自己也不在的（在没插着的盘上）不算
-pub fn swept(dir: &str) -> bool {
-    let repo = dir.rsplit_once(&format!("/{}/", branch::NEST)).map(|(repo, _)| repo);
-    run_in(dir).is_some() && !path::lexists(dir) && repo.is_some_and(path::isdir)
 }
 
 fn text(d: &Dict, k: &str) -> String {

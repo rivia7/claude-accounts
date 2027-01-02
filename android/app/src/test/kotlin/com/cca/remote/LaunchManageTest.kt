@@ -506,6 +506,8 @@ class LaunchManageTest {
     fun launchAndManageTexts() {
         assertEquals("选择的账号在电脑上已不存在（可能已删除或改了登录）。列表已刷新，请重新选择", Texts.launchFailure("no_account", "", picked = true))
         assertEquals("模板使用的账号已不存在，请在电脑上修改这个模板", Texts.launchFailure("no_account", ""))
+        assertEquals("这个账号在电脑上打开的会话已达上限，请先结束几个或换一个账号再试", Texts.launchFailure("account_busy", "", picked = true))
+        assertEquals("模板使用的账号在电脑上打开的会话已达上限，请先结束几个再试", Texts.launchFailure("account_busy", ""))
         assertEquals("电脑写的原因照说", "磁盘满了", Texts.launchFailure("weird", "磁盘满了"))
         assertEquals("启动失败（weird）", Texts.launchFailure("weird", " "))
         assertEquals("开场白无法发送：不能只有空白，最多 500 个字", Texts.launchUnreached("bad_ask"))
@@ -667,7 +669,6 @@ class LaunchManageTest {
             val t = info().templates.first { it.name == "整理笔记" }
             assertEquals("claude", info().reviewerFor(t))
             assertEquals("每做完一轮，请电脑上选好的 Claude 账号看一遍，做很久的一轮中途也看：对话会发给它，用这个账号的额度。只对这次启动的会话生效。", Texts.reviewLaunchNote("claude"))
-            assertTrue(Texts.reviewLaunchNote("codex", lead = true).startsWith("领队每做完一轮，请电脑上选好的 ChatGPT 账号"))
             assertNull(runBlocking(main) { model.launch(t, p, info().accountsFor(t)?.single(), null, null, review = true) })
             assertEquals(listOf(true), b.reviews)
             runBlocking(main) { model.fetch() }

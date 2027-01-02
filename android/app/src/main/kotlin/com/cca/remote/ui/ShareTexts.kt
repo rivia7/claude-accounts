@@ -80,7 +80,7 @@ fun Texts.shareLinkState(s: SessionShare?, now: Double): String {
 val Texts.shareNoList: String get() = "无法获取 Team 里的设备"
 
 /** 电脑回的看不懂（两边的版本对不上） */
-val Texts.shareUnreadable: String get() = swarmUnreadable
+val Texts.shareUnreadable: String get() = "电脑回的内容无法识别，请把本 App 和电脑上的 cca 都更新到最新版"
 val Texts.shareEnded: String get() = "这个会话已经结束了"
 
 /** 复制了链接 */

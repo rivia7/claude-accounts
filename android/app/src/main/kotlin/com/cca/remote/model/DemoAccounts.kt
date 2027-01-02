@@ -102,8 +102,6 @@ object DemoAccounts {
             doc["browser_now"] = true
             doc["browser_now_one"] = true
             doc["relay"] = tweaks.relayDoc(pid, now)
-            // 能开多账号协作（「⋯」里有「判别器…」）
-            doc["swarm"] = 1
             // 有定时任务（「远程会话」页上多一个切换）：DemoSchedule
             doc["schedule"] = 1
             // 启动前风控设置与账号关联图谱、30 天封号防连坐墓碑、Claude 墓碑
@@ -1024,9 +1022,6 @@ class DemoTweaks {
 
     /** 评审用的模型、思考强度、快速模式（电脑|被评审的工具|评审的工具；没改过的照 reviewerUsual） */
     val reviewerKnobs = HashMap<String, ReviewerKnobs>()
-
-    /** 判别器的偏好表（电脑 → 类 → 「工具:模型」；没改过的是 cca 默认的） */
-    val route = HashMap<String, Map<String, List<String>>>()
 
     /** 请电脑备份、恢复过的浏览器资料（账号的编号 → 新备份的几份：手动备份的、恢复前自动备份的）：和原来的几份合起来照时间排，留最新的 keep 份 */
     val browserBackups = HashMap<String, MutableList<DemoBrowserBackup>>()

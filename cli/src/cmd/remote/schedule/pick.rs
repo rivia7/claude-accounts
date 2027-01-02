@@ -12,7 +12,7 @@ use super::super::template::Template;
 use crate::cmd::codex::subscription_until;
 use crate::cmd::past::dropped;
 use crate::cmd::session::limit::{self, SessionBlock};
-use crate::cmd::swarm::quota::{self, used};
+use crate::cmd::usage::quota::{self, used};
 use crate::cmd::usage::sync::Synced;
 use crate::cmd::usage::{span, usage_latest};
 use crate::core::base::SELF_PATH;

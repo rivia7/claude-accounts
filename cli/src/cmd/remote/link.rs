@@ -76,8 +76,6 @@ const NOTE_KEEP: f64 = 60.0;
 const TOPIC_GAP: f64 = 10.0;
 /// 会话的别名变了（人改的，改完要马上看到）：说明再说一遍，两次之间至少隔这么久（秒）。服务器不限 ANNOUNCE 的次数
 const ALIAS_GAP: f64 = 1.0;
-/// 协作的领队：隔这么久（秒）看一眼看板最新的编号（far.rs 的 `Said.board`）
-const BOARD_LOOK: f64 = 2.0;
 /// 一帧 ANNOUNCE 最多这么大（服务器的 `CTL_FRAME` 是 32 KB）：带上内容简介放不下时（配对多、名字和路径都长）不带它，别让整条说明都发不出去
 const ANNOUNCE_MAX: usize = 30 * 1024;
 
@@ -148,8 +146,7 @@ struct Fork {
     pid: String,
 }
 
-/// 这个会话在哪：宿主的 socket；它的内容简介、别名、协作的队员这一轮怎么样了（宿主记着的：起来时从状态里拿，之后宿主变了就说 `TOPIC`、
-/// `ALIAS`、`TURN`）和宿主的本事
+/// 这个会话在哪：宿主的 socket；它的内容简介、别名（宿主记着的：起来时从状态里拿，之后宿主变了就说 `TOPIC`、`ALIAS`）和宿主的本事
 struct Session {
     meta: Meta,
     dir: String,
@@ -481,15 +478,8 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
     let (mut told, mut told_at) = (far::Said::default(), f64::NEG_INFINITY);
     // 宿主不在了（会话结束了）：不是被叫停的
     let mut over = false;
-    // 协作的领队：隔 `BOARD_LOOK` 秒看一眼看板最新的编号（说明里带着，手机看到变了再要）
-    let lead_of = at.meta.swarm.as_ref().filter(|s| !s.worker).map(|s| s.id.clone());
-    let mut board_at = f64::NEG_INFINITY;
     loop {
         let now = monotonic();
-        if let Some(id) = lead_of.as_deref().filter(|_| now - board_at >= BOARD_LOOK) {
-            board_at = now;
-            at.said.board = crate::cmd::swarm::board_latest(id);
-        }
         link.reap();
         link.refresh(now, |srv| allowed_now(srv, &sid));
         // 现在共享给了几个：变了会换一条控制连接（refresh），连上时说的那一份里就是新的
@@ -525,7 +515,6 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
                     }
                     Ok(Some((local::TOPIC, p))) => at.said.topic = local::topic_text(&String::from_utf8_lossy(&p)),
                     Ok(Some((local::ALIAS, p))) => at.said.alias = local::alias_text(&String::from_utf8_lossy(&p)),
-                    Ok(Some((local::TURN, p))) => at.said.turn = local::Turn::from_json(&p),
                     Ok(Some((local::REVIEW, p))) => at.said.review = local::Review::from_json(&p),
                     Ok(Some(_)) => {}
                     Ok(None) => break,
@@ -544,15 +533,9 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
                 for (_, n) in notes.drain(..) {
                     push_note(c, &at.meta, &link.allowed, &n);
                 }
-                // 内容简介、别名、局域网的地址、协作的队员这一轮、评审等着定的意见变了：在这条控制连接上把说明再说一遍（服务器整份换掉），两次之间
-                // 至少隔 TOPIC_GAP 秒——别名是人改的、地址变了旧的就连不上了、队员做完了在等你、评审有意见等你定（别的机器、手机上要马上看到），隔得
-                // 够久了马上说（`ALIAS_GAP`）
-                let turned = |s: &far::Said| s.turn.as_ref().map(|t| (t.state, t.limit));
-                let quick = at.said.alias != told.alias
-                    || at.said.lan != told.lan
-                    || turned(&at.said) != turned(&told)
-                    || at.said.board != told.board
-                    || at.said.review != told.review;
+                // 内容简介、别名、局域网的地址、评审等着定的意见变了：在这条控制连接上把说明再说一遍（服务器整份换掉），两次之间至少隔
+                // TOPIC_GAP 秒——别名是人改的、地址变了旧的就连不上了、评审有意见等你定（别的机器、手机上要马上看到），隔得够久了马上说（`ALIAS_GAP`）
+                let quick = at.said.alias != told.alias || at.said.lan != told.lan || at.said.review != told.review;
                 let gap = if quick { ALIAS_GAP } else { TOPIC_GAP };
                 if at.said != told && now - told_at >= gap {
                     c.out.extend(announce(&at.meta, &at.said, &link.allowed));

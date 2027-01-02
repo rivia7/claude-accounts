@@ -467,7 +467,7 @@ pub fn osc_state_by(seq: &[u8], app: &str) -> Option<&'static str> {
     ["working", "blocked", "idle", "done", "error", "clear"].into_iter().find(|w| *w == state)
 }
 
-/// 屏幕上最后几行字（协作的 `swarm_peek`、定时任务停在什么上面了）：回放里的字，换行、回车、把光标挪到别的行的序列都算换一行，别的序列算一个空格；空白压成一个，空行不要
+/// 屏幕上最后几行字（定时任务停在什么上面了）：回放里的字，换行、回车、把光标挪到别的行的序列都算换一行，别的序列算一个空格；空白压成一个，空行不要
 pub fn screen_tail(bytes: &[u8], lines: usize) -> String {
     let mut text = String::new();
     let mut sc = Scanner::default();
@@ -1361,7 +1361,7 @@ mod tests {
             assert_eq!(osc_state(no), None, "{no:?}");
             assert_eq!(osc_state_word(no), None, "{no:?}");
         }
-        // 原样的词：协作的队员分得出做完了、出错了
+        // 原样的词：定时任务分得出做完了、出错了
         assert_eq!(osc_state_word(b"\x1b]7501;state=error:app=codex"), Some("error"));
         assert_eq!(osc_state_word(b"\x1b]7501;state=done:app=codex\x07"), Some("done"));
         assert_eq!(osc_state_word(b"\x1b]7501;state=blocked:app=codex:kind=permission"), Some("blocked"));

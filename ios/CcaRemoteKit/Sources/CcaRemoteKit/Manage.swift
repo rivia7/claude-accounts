@@ -3,7 +3,7 @@
 // （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、开关普通屏幕和局域网直连、开关状态栏里的本次金额、换 Codex 自动审查的等效模型、改别名、恢复默认别名
 // （一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值、改会话限制、换并行评审的账号、
 // 备份和恢复账号浏览器的资料（一个账号的、所有账号一次）、和云端自动同步、换账号浏览器的配置、给它指定机型和系统、跟不跟着自动更新内核、代理中转（换、测速、填优选 IP、测延迟：Relay.swift）；
-// 多账号协作的看板、判别器的偏好表启动器自己答（Board.swift）；把会话共享给 Team 里的设备、给 Team 外面的人一个只能看的链接（Share.swift）；定时任务（Schedule.swift）。
+// 把会话共享给 Team 里的设备、给 Team 外面的人一个只能看的链接（Share.swift）；定时任务（Schedule.swift）。
 // 格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 import Foundation
 
@@ -94,12 +94,6 @@ public enum ManageOp: Equatable, Sendable {
     case relayIPs(place: HostRelay.Place, relay: String, ips: [String])
     /// 测每个中转、经它连的节点的延迟（cca relay test）：结果是回话里的那句
     case relayTest(place: HostRelay.Place)
-    /// 多账号协作的看板（cca swarm board，只读；Board.swift）：swarm 是领队的会话说明里的协作编号（SwarmTag.id），since：只要这个编号以后的
-    /// （nil 是最新的那些），entry：只要这一条和它的全文。那台电脑的启动器自己答，回话经 RemoteClient.swarm 读
-    case swarmBoard(swarm: String, since: Int?, entry: Int?)
-    /// 判别器的偏好表（cca swarm route --show|--set|--reset）：看、改一类的先后、回到 cca 默认的；那台电脑的账号的状态里 swarm 是 1 起才有
-    /// （HostStatus.swarm），回话经 RemoteClient.swarm 读
-    case swarmRoute(SwarmRouteChange)
     /// 哪种工具的官方账号查风控（cca risk set claude|codex|agy on|off）：那台电脑的 riskSettings 里有这种工具的开关时才有
     case riskWatch(tool: String, on: Bool)
     /// Claude 账号触发 SafeGuard 以后提不提醒（cca risk set safeguard on|off）：那台电脑的 riskSettings 里有这一项时才有
@@ -316,29 +310,6 @@ public enum ManageOp: Equatable, Sendable {
             s += "\"relay_ip\",\"w\":\"\(place.rawValue)\",\"n\":\"\(relay)\",\"ips\":[" + ips.map { "\"\($0)\"" }.joined(separator: ",") + "]"
         case .relayTest(let place):
             s += "\"relay_test\",\"w\":\"\(place.rawValue)\""
-        case .swarmBoard(let swarm, let since, let entry):
-            guard lowerHex(swarm, 16) else { return nil }
-            s += "\"swarm_board\",\"w\":\"\(swarm)\""
-            if let since {
-                guard since >= 0 else { return nil }
-                s += ",\"f\":\(since)"
-            }
-            if let entry {
-                guard entry >= 1 else { return nil }
-                s += ",\"e\":\(entry)"
-            }
-        case .swarmRoute(let change):
-            s += "\"swarm_route\""
-            switch change {
-            case .show: break
-            case .set(let kind, let models):
-                guard SwarmRoute.kindIDs.contains(kind), models.count <= SwarmRoute.modelsMax, Set(models).count == models.count,
-                      models.allSatisfy({ SwarmRoute.specOK($0) })
-                else { return nil }
-                s += ",\"c\":\"\(kind)\",\"ms\":[" + models.map { LaunchAsk.quoted($0) }.joined(separator: ",") + "]"
-            case .reset:
-                s += ",\"r\":true"
-            }
         case .riskWatch(let tool, let on):
             guard HostRiskSettings.watchKeys.contains(tool) else { return nil }
             s += "\"risk_set\",\"i\":\"\(tool)\",\"on\":\(on)"

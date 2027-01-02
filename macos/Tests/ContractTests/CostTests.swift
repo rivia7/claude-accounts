@@ -1430,7 +1430,7 @@ func reviewMapTests() async {
               && ot.requests.map(\.arguments).filter { $0.contains("reviewer") } == [["reviewer", "off"]], "\(ot.requests.map(\.arguments))")
     check("选好的只管由谁评审、启动时打开了的会话才评审（hello.review_launch，4.1.28 起）；旧版 cca 选了以后新启动的会话都评审：几处的字各说各的",
           s2.reviewPerSession && !s3m.reviewPerSession && s3m.sessionReviewer(.claude) == nil && s2.sessionReviewer(.agy) == nil
-              && s2.sessionReviewer(.claude).map(Texts.reviewerName) == "ChatGPT · frank@example.com" && s2.sessionReviewer(.codex).map(Texts.reviewOpenBy) == "由 Claude · 工作 评审"
+              && s2.sessionReviewer(.claude).map(Texts.reviewOpenBy) == "由 ChatGPT · frank@example.com 评审" && s2.sessionReviewer(.codex).map(Texts.reviewOpenBy) == "由 Claude · 工作 评审"
               && Texts.reviewerCaption(perSession: true).contains("启动时加 --review") && !Texts.reviewerCaption(perSession: true).contains("新启动的会话")
               && Texts.reviewerCaption(perSession: false).contains("选了以后新启动的会话才有")
               && Texts.reviewerAllOff(perSession: true).hasPrefix("还没选由谁评审") && Texts.reviewerAllOff(perSession: false) == "并行评审关着：新启动的会话不会评审。")

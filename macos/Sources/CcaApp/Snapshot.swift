@@ -315,7 +315,7 @@ enum Snapshot {
             Scene(name: "remote-terminal-full-ended") { m in
                 m.remoteTerminal?.close()
             },
-            // 评审有意见等着定的 Codex 会话（演示数据里这台 Mac 上的那个队员）：接着它的终端上面那一排「交给 ChatGPT」「不交」；
+            // 评审有意见等着定的 Codex 会话（演示数据里这台 Mac 上的）：接着它的终端上面那一排「交给 ChatGPT」「不交」；
             // 再全屏：浮在终端上面的那一排（「按 ⌘⏎ 退出全屏」的提示接在它下面）。会话那一行底下的那一排在 remote 场景里
             Scene(name: "remote-review") { m in
                 m.closeAllRemoteTerminals()
@@ -325,7 +325,7 @@ enum Snapshot {
             Scene(name: "remote-review-full") { m in
                 m.setRemoteFullScreen(true)
             },
-            // 接着一个正共享着的会话（演示数据里这台 Mac 上的领队）：终端上面多一行共享给了谁。会话那一行底下的在 remote 场景里
+            // 接着一个正共享着的会话（演示数据里这台 Mac 上的）：终端上面多一行共享给了谁。会话那一行底下的在 remote 场景里
             Scene(name: "remote-shared") { m in
                 m.closeAllRemoteTerminals()
                 m.selection = .remoteSessions
@@ -563,60 +563,6 @@ enum Snapshot {
                 try? await Task.sleep(nanoseconds: 600_000_000)
             }
             model.remoteView = .sessions
-        }
-        // 开协作（PROTOCOL 9.6）：「开协作…」的弹层，领队是第一个账号，圈了两个登录着的账号
-        if only.isEmpty || only.contains("swarm") {
-            model.selection = .remoteSessions
-            model.newSwarm()
-            if case .swarm(let d)? = model.sheet {
-                if d.dir.isEmpty { d.dir = "/Users/me/projects/site" }
-                for a in model.swarmAccounts.filter({ !d.isLead($0) && $0.login == .loggedIn }).prefix(2) { d.setAllowed(a, true) }
-                for (label, appearance) in appearances {
-                    NSApp.appearance = NSAppearance(named: appearance)
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
-                    if let sheet = window.attachedSheet {
-                        await capture(sheet, to: dir.appendingPathComponent("swarm-\(label).png"))
-                    }
-                }
-                model.dismissSheet()
-                try? await Task.sleep(nanoseconds: 600_000_000)
-            }
-        }
-        // 协作的看板（PROTOCOL 9.6）：夹具里那次协作的「看板」，展开第一条另存了全文的
-        if only.isEmpty || only.contains("swarm-board") {
-            model.selection = .remoteSessions
-            model.openSwarmBoard("0a1b2c3d4e5f6a7b")
-            if case .swarmBoard(let b)? = model.sheet {
-                for _ in 0..<30 where b.doc == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
-                if let e = b.doc?.entries.first(where: \.full) { model.toggleSwarmBoardEntry(b, e) }
-                for (label, appearance) in appearances {
-                    NSApp.appearance = NSAppearance(named: appearance)
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
-                    if let sheet = window.attachedSheet {
-                        await capture(sheet, to: dir.appendingPathComponent("swarm-board-\(label).png"))
-                    }
-                }
-                model.dismissSheet()
-                try? await Task.sleep(nanoseconds: 600_000_000)
-            }
-        }
-        // 判别器的偏好表（PROTOCOL 9.6）：「判别器…」，在改「只读代码」那一类
-        if only.isEmpty || only.contains("swarm-route") {
-            model.selection = .remoteSessions
-            model.openSwarmRoute()
-            if case .swarmRoute(let d)? = model.sheet {
-                for _ in 0..<30 where d.doc == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
-                if let k = d.doc?.kind(.review) { d.edit(k) }
-                for (label, appearance) in appearances {
-                    NSApp.appearance = NSAppearance(named: appearance)
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
-                    if let sheet = window.attachedSheet {
-                        await capture(sheet, to: dir.appendingPathComponent("swarm-route-\(label).png"))
-                    }
-                }
-                model.dismissSheet()
-                try? await Task.sleep(nanoseconds: 600_000_000)
-            }
         }
         // 卡片教程：每一步截一张弹层（浅色、深色）
         if only.isEmpty || only.contains("tutorial") {

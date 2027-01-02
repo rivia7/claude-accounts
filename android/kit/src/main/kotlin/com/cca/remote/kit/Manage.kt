@@ -6,7 +6,7 @@
 // 重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值、改会话限制、换并行评审的账号、备份和恢复账号浏览器的资料（一个账号的、
 // 所有账号一次）、和云端自动同步、换账号浏览器的配置、给它指定机型和系统、跟不跟着自动更新内核、
 // 代理中转（换、测速、填优选 IP、测延迟：Relay.kt）；
-// 多账号协作的看板、判别器的偏好表启动器自己答（Board.kt）；把会话共享给 Team 里的设备、给 Team 外面的人一个只能看的链接（Share.kt）；定时任务（Schedule.kt）。
+// 把会话共享给 Team 里的设备、给 Team 外面的人一个只能看的链接（Share.kt）；定时任务（Schedule.kt）。
 // 格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 package com.cca.remote.kit
 
@@ -160,18 +160,6 @@ sealed class ManageOp {
 
     /** 测每个中转、经它连的节点的延迟（cca relay test）：结果是回话里的那句 */
     data class RelayTest(val place: HostRelay.Place) : ManageOp()
-
-    /**
-     * 多账号协作的看板（cca swarm board，只读；Board.kt）：swarm 是领队的会话说明里的协作编号（SwarmTag.id），since：只要这个编号以后的
-     * （null 是最新的那些），entry：只要这一条和它的全文。那台电脑的启动器自己答，回话经 RemoteClient.swarm 读
-     */
-    data class SwarmBoard(val swarm: String, val since: Long?, val entry: Long?) : ManageOp()
-
-    /**
-     * 判别器的偏好表（cca swarm route --show|--set|--reset）：看、改一类的先后、回到 cca 默认的；那台电脑的账号的状态里 swarm 是 1 起才有
-     * （HostStatus.swarm），回话经 RemoteClient.swarm 读
-     */
-    data class SwarmRoute(val change: SwarmRouteChange) : ManageOp()
 
     /** 哪种工具的官方账号查风控（cca risk set claude|codex|agy on|off）：那台电脑的 riskSettings 里有这种工具的开关时才有 */
     data class RiskWatch(val tool: String, val on: Boolean) : ManageOp()
@@ -394,34 +382,6 @@ sealed class ManageOp {
                     s.append("\"relay_ip\",\"w\":\"${place.raw}\",\"n\":\"$relay\",\"ips\":[").append(ips.joinToString(",") { "\"$it\"" }).append("]")
                 }
                 is RelayTest -> s.append("\"relay_test\",\"w\":\"${place.raw}\"")
-                is SwarmBoard -> {
-                    if (!lowerHex(swarm, 16)) return null
-                    s.append("\"swarm_board\",\"w\":\"$swarm\"")
-                    if (since != null) {
-                        if (since < 0) return null
-                        s.append(",\"f\":$since")
-                    }
-                    if (entry != null) {
-                        if (entry < 1) return null
-                        s.append(",\"e\":$entry")
-                    }
-                }
-                is SwarmRoute -> {
-                    s.append("\"swarm_route\"")
-                    when (val c = change) {
-                        SwarmRouteChange.Show -> {}
-                        is SwarmRouteChange.Set -> {
-                            val table = com.cca.remote.kit.SwarmRoute
-                            if (c.kind !in table.kindIDs || c.models.size > table.modelsMax || c.models.toSet().size != c.models.size ||
-                                !c.models.all { table.specOK(it) }
-                            ) {
-                                return null
-                            }
-                            s.append(",\"c\":\"${c.kind}\",\"ms\":[").append(c.models.joinToString(",") { LaunchAsk.quoted(it) }).append("]")
-                        }
-                        SwarmRouteChange.Reset -> s.append(",\"r\":true")
-                    }
-                }
                 is RiskWatch -> {
                     if (tool !in HostRiskSettings.watchKeys) return null
                     s.append("\"risk_set\",\"i\":\"$tool\",\"on\":$on")

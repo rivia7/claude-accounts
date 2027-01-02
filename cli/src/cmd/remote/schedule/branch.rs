@@ -3,7 +3,7 @@
 //! 要不要由你看过再定：合进来（[`merge`]）、不要了（[`discard`]），都是你点了才做。
 //!
 //! 收拾（[`clear`]）：什么都没改的，会话一结束 worktree 和分支都去掉；改了的分支留着，worktree 留到这个任务下一次开始（[`sweep`]：续接时文件夹
-//! 还在）。自己收拾时丢不了东西：有没提交的改动、有哪个分支上都没有的提交（里面别的 worktree 的也算：协作的队员的、工具自己开的）、有人正在里面
+//! 还在）。自己收拾时丢不了东西：有没提交的改动、有哪个分支上都没有的提交（里面别的 worktree 的也算：工具自己开的）、有人正在里面
 //! 开着程序（within.rs）的都留着，分支上有别处没有的提交也留着。被 git 忽略的文件（装的依赖、编译出来的）不算，和文件夹一起没。一个任务攒了
 //! [`LEFT_MAX`] 次还没处理的改动，就先不接着跑（run.rs）：没人看的分支越攒越多，后面的改的又是同样的地方。
 //!
@@ -11,12 +11,12 @@
 //!
 //! 没有人看着，这里跑的 git 不跑仓库的钩子、不起 `core.fsmonitor` 的后台程序、不签名（可能很久，可能停下来要密码）。
 
+use super::git::{self as repo_git, Ran};
 use super::halfway::{stuck, Aside};
 use super::record::{self, Run};
 use super::within;
 use crate::cmd::presence::flock;
 use crate::cmd::settings::home_tilde;
-use crate::cmd::swarm::git::{self as repo_git, Ran};
 use crate::py::proc::Cmd;
 use crate::py::time::{sleep, strftime_local, strftime_utc};
 use crate::py::{path, signal};
@@ -73,10 +73,9 @@ pub struct Saved {
 }
 
 /// 在 dir 里跑一条 git。worktree 里的 `.git` 没有了（你收掉了它，里面还开着的程序又往这里写了东西）的话，git 会接着往上找，找到的是你的仓库：
-/// 切了那里的分支、把你没提交的都提交了。不让它找过 [`NEST`]、放协作队员的那一层
+/// 切了那里的分支、把你没提交的都提交了。不让它找过 [`NEST`]
 pub(super) fn git(dir: &str, args: &[&str], wait: f64) -> Option<Ran> {
-    let nests = [NEST, repo_git::NEST].into_iter();
-    let end = nests.filter_map(|nest| dir.rfind(&format!("/{nest}/")).map(|i| i + 1 + nest.len())).max();
+    let end = dir.rfind(&format!("/{NEST}/")).map(|i| i + 1 + NEST.len());
     let top = end.map(|end| ("GIT_CEILING_DIRECTORIES", &dir[..end]));
     git_with(dir, args, top.as_slice(), wait)
 }
@@ -221,7 +220,9 @@ fn there(repo: &str) -> bool {
 /// dir 所在的仓库：(顶层, 现在的提交)。dir 要在那个提交里：还没提交过的文件夹，单独的分支里没有它（家目录是个放配置的仓库时，随便哪个文件夹
 /// 都「在仓库里」），当它不在仓库里
 pub fn repo_of(dir: &str) -> Option<(String, String)> {
-    repo_git::repo_of(dir).filter(|_| ok(dir, &["rev-parse", "--verify", "--quiet", "HEAD:./"]))
+    let top = line(dir, &["rev-parse", "--show-toplevel"])?;
+    let head = line(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
+    ok(dir, &["rev-parse", "--verify", "--quiet", "HEAD:./"]).then_some((top, head))
 }
 
 /// 上一次以来的提交：`旧的..新的`（短的编号）和一共几个。now：仓库现在的提交；head：上一次开始时的，没有（头一次、已经被 git 清掉了）的
@@ -338,7 +339,7 @@ pub fn ignored(dir: &str, files: &[&str]) -> bool {
 
 /// 这次运行开的地方不要了（会话没起来）
 pub fn undo(p: &Place, run: &str) {
-    remove(&p.repo, &worktree(&p.repo, run), &p.base);
+    remove(&p.repo, &worktree(&p.repo, run));
     let _ = ok(&p.repo, &["branch", "-D", &p.branch]);
 }
 
@@ -457,26 +458,6 @@ fn needed(repo: &str, wt: &str, since: f64, not: &[&str]) -> Option<String> {
     all.find_map(keeps).or_else(|| within::someone(wt).map(|who| format!("里面还开着 {who}")))
 }
 
-/// 协作结束以后收掉一个队员的 worktree（swarm.rs 的 `clean`），连同它的分支。还不能收的（[`needed`]）整个留着：Err 是为什么。返回上面有别处没有的
-/// 提交、留着的分支：它自己的，和它换过去的那个
-pub fn retire(repo: &str, wt: &str, branch: &str, since: f64, base: &str) -> Result<Vec<String>, String> {
-    let here = path::isdir(wt);
-    if let Some(why) = here.then(|| needed(repo, wt, since, &[base])).flatten() {
-        return Err(why);
-    }
-    let on = if here { current(wt) } else { None };
-    if !remove(repo, wt, base) {
-        return Err("worktree 没删干净".into());
-    }
-    let own = |b: &String| has(repo, &head_of(b)) != Some(false) && only_here(repo, &head_of(b), b, &[base]);
-    let both = [Some(branch.to_string()), on.filter(|b| b != branch)];
-    let left: Vec<String> = both.into_iter().flatten().filter(own).collect();
-    if !left.iter().any(|b| b == branch) {
-        let _ = ok(repo, &["branch", "-D", branch]);
-    }
-    Ok(left)
-}
-
 /// 里面的文件夹都改成能写的：有只读的（Go 的模块缓存这些），git 删到一半就停下了
 pub(super) fn writable(dir: &str) {
     let _ = crate::py::fs::chmod(dir, 0o700);
@@ -487,8 +468,8 @@ pub(super) fn writable(dir: &str) {
     }
 }
 
-/// 去掉一个 worktree，连同里面别的。不用 `git worktree prune`：放在没插着的移动硬盘上的，它也当没有了。去干净了是 true
-fn remove(repo: &str, wt: &str, base: &str) -> bool {
+/// 去掉一个 worktree，连同里面别的（它们的分支留着）。不用 `git worktree prune`：放在没插着的移动硬盘上的，它也当没有了。去干净了是 true
+fn remove(repo: &str, wt: &str) -> bool {
     let drop = |at: &str| {
         // 两个 --force：检出到一半就断了的是锁着的
         let _ = long(repo, &["worktree", "remove", "--force", "--force", at]);
@@ -497,12 +478,8 @@ fn remove(repo: &str, wt: &str, base: &str) -> bool {
             let _ = std::fs::remove_dir_all(at);
         }
     };
-    for (at, branch) in trees(repo, wt).unwrap_or_default() {
+    for (at, _) in trees(repo, wt).unwrap_or_default() {
         drop(&at);
-        // 协作的队员的：上面没有自己的提交的，分支一起去掉
-        if branch.starts_with("swarm/") && !only_here(repo, &head_of(&branch), &branch, &[base]) {
-            let _ = ok(repo, &["branch", "-D", &branch]);
-        }
     }
     drop(wt);
     unhide(repo);
@@ -521,7 +498,7 @@ fn clear(r: &Run) {
         return;
     }
     // 文件夹是你自己删的：git 还记着它，分支也算正在用着
-    if !(folder || branch) || !remove(&r.repo, &wt, &r.base) || r.waits() || !branch {
+    if !(folder || branch) || !remove(&r.repo, &wt) || r.waits() || !branch {
         return;
     }
     let told = if r.fate.is_empty() { "" } else { &r.commit };
@@ -533,8 +510,8 @@ fn clear(r: &Run) {
 
 /// 会话里换过分支的先回到它自己的分支（branch）上，文件都不动：它新开了分支、停在哪个提交上的，这一次新加的提交一起带过来，合并时才带得上。停在
 /// 别人的提交上的不碰（往你自己的分支上提交就不对了），有人接着用了的（taken）也不碰（是他让换的，下一句还要在那里接着做）：返回它停在哪。base、
-/// since：从哪个提交、什么时候开始的。协作的队员的也照它（swarm/mcp.rs 的 `swarm_commit`）
-pub fn home(wt: &str, branch: &str, base: &str, since: f64, taken: bool) -> Result<(), String> {
+/// since：从哪个提交、什么时候开始的
+fn home(wt: &str, branch: &str, base: &str, since: f64, taken: bool) -> Result<(), String> {
     let at = current(wt);
     if at.as_deref() == Some(branch) {
         return Ok(());
@@ -635,7 +612,7 @@ fn merging(wt: &str) -> bool {
 /// 改动都提交了。里面另外的 git 仓库（克隆来看的）、别的 worktree 不提交，它自己加进来了的也拿出去（文件不动）：提交进去的只是一个编号，合并以后什么
 /// 都没有。指到外面去的链接也拿出去
 fn commit(r: &Run, wt: &str, message: &str) -> Result<(), String> {
-    // 只点 git 说新加的：被忽略的（协作的队员的文件夹）点了名，git 当是要加它，整条都不做
+    // 只点 git 说新加的：点了被忽略的，git 当是要加它，整条都不做
     let new = pending(wt, &[]).ok_or("没能读出加进来了什么")?;
     let others: Vec<String> =
         new.iter().filter_map(|p| p.strip_suffix('/')).map(|p| format!(":(exclude,top,literal){p}")).collect();
@@ -709,55 +686,6 @@ fn marked(wt: &str, file: &str, size: usize) -> bool {
         let run = |c: u8| l.iter().take_while(|b| **b == c).count();
         b"<>".iter().copied().map(run).any(|n| n >= size && l.get(n) == Some(&b' '))
     })
-}
-
-/// 领队要的队员的改动（swarm/mcp.rs 的 `swarm_commit`）：提交到队员的分支，再合进这一次的，返回提交号。会话里没有人点确认，让领队自己跑 git 合并多半就停
-/// 在那里了（Codex 的沙箱里 `.git` 只读）。领队没办法 `git add`，所以只有改好文件就算解完的冲突才留给它，别的都不合进来。dir：领队的仓库，不是一次运行的
-/// worktree 的是 None；at、name：队员的 worktree、名字
-pub fn take(dir: &str, at: &str, name: &str, message: &str) -> Option<Result<String, String>> {
-    super::run_in(dir).and_then(record::read).map(|r| taken(&r, at, name, message))
-}
-
-fn taken(r: &Run, at: &str, name: &str, message: &str) -> Result<String, String> {
-    let wt = worktree(&r.repo, &r.id);
-    if clashes(at, true) > 0 {
-        return Err(format!("没有提交：{name} 那里合并到一半，还有冲突没解完。先让它解完（swarm_send）"));
-    }
-    commit(r, at, message).map_err(|e| format!("没提交成（git：{e}）"))?;
-    let id = line(at, &["rev-parse", "--short", "HEAD"]).ok_or("提交了，但读不到提交号")?;
-    let no = |why: String| format!("提交好了（{id}），没有合进你这里：{why}");
-    pushed(r, at).map_err(no)?;
-    if clashes(&wt, true) > 0 {
-        return Err(no("上一次合进来的还有冲突没解完，先改好".into()));
-    }
-    // 和会话结束时的（[`save`]）一样：自己新开了分支的带回来，停在别人的分支上的不往那里写。做完过一次的是有人接着用着
-    let at_home = home(&wt, &r.branch, &r.base, r.at, r.ok);
-    at_home.map_err(|on| no(format!("你这里换到了{on}，先切回这一次的分支 {}", r.branch)))?;
-    // 领队自己写了的先提交（上一次的冲突改好了的，那一次合并也就做完了）：不然改了同一个文件就合不了
-    let own = commit(r, &wt, &format!("定时任务 {}（合并 {name} 的改动以前）", r.name));
-    own.map_err(|e| no(format!("你这里的改动没提交成（git：{e}）")))?;
-    let say = format!("合并队员 {name} 的改动");
-    let how = ["-c", "merge.autoStash=false", "merge", "--quiet", "--no-ff", "--no-gpg-sign", "--no-verify-signatures"];
-    let Some(got) = git(&wt, &[&how[..], &["-m", &say, &id]].concat(), LONG) else {
-        let _ = ok(&wt, &["merge", "--abort"]);
-        return Err(no("太久没合完".into()));
-    };
-    if got.ok() {
-        return Ok(id);
-    }
-    let both = git(&wt, &["diff", "--name-only", "--diff-filter=U", "-z"], WAIT).map(|x| names(&x.out)).unwrap_or_default();
-    let both: BTreeSet<String> = both.into_iter().collect();
-    let files = both.iter().map(String::as_str).collect::<Vec<_>>().join("、");
-    if !both.is_empty() && both.iter().all(|f| marker(&wt, f).is_some_and(|size| marked(&wt, f, size))) {
-        return Err(format!("提交好了（{id}），也合进来了，和你这里的有冲突，写在 {files} 里：改好这几个文件就行，不用跑 git"));
-    }
-    // 写不进文件里的（二进制、一边删了一边改了）、不按文本合的，要 `git add`、`git rm` 才定得了：退回去
-    let _ = ok(&wt, &["merge", "--abort"]);
-    Err(no(if files.is_empty() {
-        format!("git：{}", why(&got))
-    } else {
-        format!("和你这里的有冲突（{files}），照 swarm_diff 自己改好")
-    }))
 }
 
 /// 它的分支上有什么：最后一个提交、改了几个文件。从和你那边分开的地方算起：后来把你那边的合进来过的，你那边改的不算它改的。分支没有了的照记着的；
@@ -839,7 +767,7 @@ pub fn save(r: &Run, gist: &str, done: bool, taken: bool) -> Option<Saved> {
             None => format!("没能读出子模块里有没有还没推送的提交，都还在 {here} 里"),
         };
     }
-    let others = apart(&wt, &inner, "没合进来，在");
+    let others = apart(&wt, &inner);
     if !others.is_empty() {
         why = [why, others].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("。");
     }
@@ -847,15 +775,14 @@ pub fn save(r: &Run, gist: &str, done: bool, taken: bool) -> Option<Saved> {
     Some(Saved { commit, files: files.max(left.len() as i64), why })
 }
 
-/// 别的 worktree（inner：协作的队员的、工具自己开的；(在哪, 分支)）做出来、wt 现在的提交里没有的，在哪里；没有是空的。它们自己的文件夹、分支都留着
-/// （[`needed`]、[`remove`]），不说的话没有人知道。how：「谁的改动」和「哪里」中间的话
-pub fn apart(wt: &str, inner: &[(String, String)], how: &str) -> String {
+/// 里面别的 worktree（inner：工具自己开的；(在哪, 分支)）做出来、wt 现在的提交里没有的，在哪里；没有是空的。它们自己的文件夹、分支都留着
+/// （[`needed`]、[`remove`]），不说的话没有人知道
+fn apart(wt: &str, inner: &[(String, String)]) -> String {
     let mut out = Vec::new();
     for (at, branch) in inner {
-        let who = branch.strip_prefix("swarm/").and_then(|b| b.split_once('/'));
-        let who = who.map_or_else(|| format!("另开的 {}", path::basename(at)), |(_, name)| format!("队员 {name}"));
+        let whose = format!("另开的 {} 的改动没合进来，在", path::basename(at));
         if path::isdir(at) && pending(at, inner).is_none_or(|p| !p.is_empty()) {
-            out.push(format!("{who} 的改动{how} {} 里（没提交）", home_tilde(at)));
+            out.push(format!("{whose} {} 里（没提交）", home_tilde(at)));
             continue;
         }
         let tip = if branch.is_empty() { line(at, &["rev-parse", "HEAD"]) } else { Some(head_of(branch)) };
@@ -866,7 +793,7 @@ pub fn apart(wt: &str, inner: &[(String, String)], how: &str) -> String {
             && none(&["cherry", "HEAD", &tip], |l| l.starts_with('+'));
         if !picked && !spent(wt, &tip, "HEAD") {
             let on = if branch.is_empty() { format!(" {} 里", home_tilde(at)) } else { format!("分支 {branch} 上") };
-            out.push(format!("{who} 的改动{how}{on}"));
+            out.push(format!("{whose}{on}"));
         }
     }
     let more = if out.len() > 3 { format!("，还有 {} 处", out.len() - 3) } else { String::new() };
@@ -932,11 +859,6 @@ pub fn sweep(task: &str) {
         if let Some(r) = over(&r.id) {
             clear(&r);
         }
-    }
-    // 它当领队的协作：队员的文件夹就在这一次的里面，收掉了的，那次协作的记录也不用留；直接在你的文件夹里做的没有这一层
-    let gone = |r: &Run| r.repo.is_empty() || there(&r.repo) && !path::exists(&worktree(&r.repo, &r.id));
-    for r in record::load(Some(task)).iter().filter(|r| !r.live() && !r.swarm.is_empty() && gone(r)) {
-        crate::cmd::swarm::tidy(&r.swarm);
     }
 }
 
@@ -1211,7 +1133,7 @@ pub fn discard(r: &Run) -> Result<(), String> {
     if let Some(who) = within::someone(&wt) {
         return Err(format!("它的文件夹里还开着 {who}：先退出它"));
     }
-    if !remove(&r.repo, &wt, &r.base) {
+    if !remove(&r.repo, &wt) {
         return Err(format!("它的文件夹没删干净：{}", home_tilde(&wt)));
     }
     let own = head_of(&r.branch);
@@ -1394,7 +1316,7 @@ mod tests {
         undo(&again, "ffff000011112222");
         assert!(!known(&repo, &head_of(&again.branch)) && !path::exists(&again.dir));
         // 收拾掉以后续接：在原来的地方照分支再开
-        assert!(remove(&repo, &worktree(&repo, &r.id), &r.base));
+        assert!(remove(&repo, &worktree(&repo, &r.id)));
         assert!(!path::isdir(&r.dir));
         assert!(restore(&r));
         assert_eq!(std::fs::read_to_string(path::join(&r.dir, "c.txt")).unwrap(), "c\n");
@@ -1436,7 +1358,7 @@ mod tests {
         let (one, two) = (made("aaaa000011112222", "1.txt"), made("bbbb000011112222", "2.txt"));
         assert_eq!((settle(&one).as_str(), here(&one)), ("", (true, true)), "还没处理");
         // 切过去看一眼：不算合进去了
-        remove(&repo, &worktree(&repo, &one.id), &one.base);
+        remove(&repo, &worktree(&repo, &one.id));
         sh(&repo, &["switch", "--quiet", &one.branch]);
         assert_eq!((settle(&one).as_str(), here(&one).1), ("", true));
         assert!(discard(&one).unwrap_err().contains("是不是正在用着它"));
@@ -1447,7 +1369,7 @@ mod tests {
         assert_eq!(settle(&one), "merged");
         // 自己删掉了分支；仓库挪走了（移动硬盘没插着）的不算
         assert_eq!(settle(&Run { repo: format!("{repo}-away"), ..two.clone() }), "");
-        assert!(remove(&repo, &two.dir, &two.base));
+        assert!(remove(&repo, &two.dir));
         sh(&repo, &["branch", "-D", &two.branch]);
         assert_eq!(settle(&two), "gone");
         // 早就说过怎么处理的、没有改动的：不看
@@ -1536,14 +1458,19 @@ mod tests {
         assert_eq!(here(&r), (false, false));
     }
 
-    /// 里面还有别的 worktree：协作的队员的、工具自己开的
+    /// 工具在 dir 里自己另开的一个 worktree（分支也叫 name），返回它在哪
+    fn aside(dir: &str, name: &str) -> String {
+        let at = path::join_all(&[dir, ".claude/worktrees", name]);
+        sh(dir, &["worktree", "add", "--quiet", "-b", name, &at, "HEAD"]);
+        at
+    }
+
+    /// 里面还有别的 worktree
     #[test]
     fn worktrees_inside() {
         let (_tmp, repo) = repo();
         let r = begun("aaaa000011112222", &repo);
-        let (one, two) = (path::join(&r.dir, ".cca-swarm/w1"), path::join(&r.dir, ".claude/worktrees/x"));
-        assert!(repo_git::add_worktree(&r.dir, &one, "swarm/a/w1", "HEAD").is_ok());
-        sh(&r.dir, &["worktree", "add", "--quiet", "-b", "worktree-x", &two, "HEAD"]);
+        let (one, two) = (aside(&r.dir, "x1"), aside(&r.dir, "x2"));
         // 它们自己的改动不算这一次的，也不提交进来：没合进来的说在哪里；去掉文件夹会丢的，就留着
         let said = |r: &Run| {
             let s = save(r, "", true, false).unwrap();
@@ -1552,46 +1479,44 @@ mod tests {
         };
         assert_eq!(said(&r), "");
         put(&one, "1.txt", "x\n");
-        assert_eq!(said(&r), format!("队员 w1 的改动没合进来，在 {} 里（没提交）", home_tilde(&one)));
+        assert_eq!(said(&r), format!("另开的 x1 的改动没合进来，在 {} 里（没提交）", home_tilde(&one)));
         clear(&r);
         assert_eq!(here(&r), (true, true));
         sh(&one, &["add", "-A"]);
-        sh(&one, &["commit", "--quiet", "-m", "队员的"]);
-        assert_eq!(said(&r), "队员 w1 的改动没合进来，在分支 swarm/a/w1 上");
+        sh(&one, &["commit", "--quiet", "-m", "它的"]);
+        let left = "另开的 x1 的改动没合进来，在分支 x1 上";
+        assert_eq!(said(&r), left);
         put(&two, "2.txt", "x\n");
         let both = said(&r);
         let parts: Vec<&str> = both.split('；').collect();
-        assert!(parts.len() == 2 && parts.contains(&"队员 w1 的改动没合进来，在分支 swarm/a/w1 上"), "{both}");
-        assert!(parts.iter().any(|p| p.starts_with("另开的 x 的改动没合进来，在 ")), "{both}");
+        assert!(parts.len() == 2 && parts.contains(&left), "{both}");
+        assert!(parts.iter().any(|p| p.starts_with("另开的 x2 的改动没合进来，在 ")), "{both}");
         std::fs::remove_file(path::join(&two, "2.txt")).unwrap();
         clear(&r);
         assert_eq!((here(&r), path::exists(&one)), ((false, false), false));
-        let (kept, free) = (known(&repo, "refs/heads/swarm/a/w1"), known(&repo, "refs/heads/worktree-x"));
-        assert!(kept && free, "有提交的、不是 cca 开的分支留着");
+        assert!(["x1", "x2"].iter().all(|b| known(&repo, &head_of(b))), "不是 cca 开的分支都留着");
         assert_eq!(sh(&repo, &["worktree", "list"]).lines().count(), 1);
-        // 队员什么都没做的：分支一起去掉
-        let r = begun("bbbb000011112222", &repo);
-        assert!(repo_git::add_worktree(&r.dir, &path::join(&r.dir, ".cca-swarm/w2"), "swarm/b/w2", "HEAD").is_ok());
-        clear(&r);
-        assert!(!known(&repo, "refs/heads/swarm/b/w2"));
-        // 领队合进来了的、照着挑过来的：不用说
+        // 合进来了的、照着挑过来的：不用说
         for how in [["merge", "--quiet", "--no-edit"], ["cherry-pick", "--no-edit", "--allow-empty"]] {
             let r = begun(&how[0].chars().cycle().filter(|c| c.is_ascii_hexdigit()).take(16).collect::<String>(), &repo);
-            let (at, branch) = (path::join(&r.dir, ".cca-swarm/w"), format!("swarm/{}/w", how[0]));
-            assert!(repo_git::add_worktree(&r.dir, &at, &branch, "HEAD").is_ok());
+            let name = format!("by-{}", how[0]);
+            let at = aside(&r.dir, &name);
             put(&at, "1.txt", how[0]);
             sh(&at, &["add", "-A"]);
-            sh(&at, &["commit", "--quiet", "-m", "队员的"]);
+            sh(&at, &["commit", "--quiet", "-m", "它的"]);
             put(&r.dir, "own.txt", "x\n");
-            assert!(save(&r, "", true, false).unwrap().why.starts_with("队员 w 的改动没合进来"));
-            sh(&r.dir, &[&how[..], &[&branch]].concat());
+            assert!(save(&r, "", true, false).unwrap().why.starts_with(&format!("另开的 {name} 的改动没合进来")));
+            sh(&r.dir, &[&how[..], &[&name]].concat());
             assert_eq!(save(&r, "", true, false).map(|s| (s.why, s.files)), Some((String::new(), 2)), "{how:?}");
         }
         // 这一次自己也改了东西的：里面开的 worktree 不跟着提交成一个编号，它自己 `git add`、提交进来了的拿出去；照规矩加的子模块留着
         let r = begun("cccc000011112222", &repo);
         sh(&r.dir, &["worktree", "add", "--quiet", "--detach", &path::join(&r.dir, "old/tree"), "HEAD"]);
-        // 被忽略的那个（协作的队员的文件夹写进了 info/exclude）：在也不碍着别的提交
-        assert!(repo_git::add_worktree(&r.dir, &path::join(&r.dir, ".cca-swarm/w3"), "swarm/c/w3", "HEAD").is_ok());
+        // 你让 git 忽略了的那个：在也不碍着别的提交
+        let skip = format!("{repo}-ignore");
+        put("", &skip, ".claude/\n");
+        sh(&repo, &["config", "core.excludesFile", &skip]);
+        aside(&r.dir, "x3");
         put(&r.dir, "1.txt", "x\n");
         let all = |r: &Run| sh(&repo, &["diff", "--name-only", &r.base, &r.branch]).replace('\n', " ");
         assert_eq!((save(&r, "", true, false).unwrap().why, all(&r)), (String::new(), "1.txt".into()));
@@ -1605,57 +1530,15 @@ mod tests {
         assert_eq!((s.why.as_str(), all(&r)), ("", ".gitmodules 1.txt libs/dep".into()));
     }
 
-    /// 在 dir 里开协作的一个队员，返回它的 worktree
-    fn member(dir: &str, name: &str) -> String {
-        let at = path::join_all(&[dir, repo_git::NEST, name]);
-        assert!(repo_git::add_worktree(dir, &at, &format!("swarm/a/{name}"), "HEAD").is_ok());
-        at
-    }
-
-    /// 领队要的队员的改动：提交好、合进这一次的分支；有冲突的写在文件里，改好就行，写不进去的退回去
+    /// 另开的那里自己合并过的：只写在合并那个提交里的也说；合进去的都是这一次的，不说
     #[test]
-    fn a_lead_takes_what_its_workers_did() {
+    fn merges_made_aside() {
         let (_tmp, repo) = repo();
         let r = begun("aaaa000011112222", &repo);
-        let text = |f: &str| std::fs::read_to_string(path::join(&r.dir, f)).unwrap();
-        let [one, two, three] = ["w1", "w2", "w3"].map(|name| member(&r.dir, name));
-        assert_eq!(take(&repo, &one, "w1", "一"), None, "不在一次运行的 worktree 里：只提交到它的分支");
-        // 领队自己也改着别的；它自己提交过的也合进来
-        put(&r.dir, "own.txt", "领队的\n");
-        put(&one, "1.txt", "队员一\n");
-        sh(&one, &["add", "-A"]);
-        sh(&one, &["commit", "--quiet", "-m", "它自己提交的"]);
-        put(&one, "a.txt", "队员一\n");
-        assert_eq!(taken(&r, &one, "w1", "一"), Ok(sh(&one, &["rev-parse", "--short", "HEAD"])));
-        assert_eq!((text("1.txt"), text("a.txt"), text("own.txt")), ("队员一\n".into(), "队员一\n".into(), "领队的\n".into()));
-        assert_eq!(pending(&r.dir, &[]), Some(Vec::new()));
-        // 改了同一行的：两边的都写在文件里，没改好以前别的先不合
-        put(&two, "a.txt", "队员二\n");
-        let why = taken(&r, &two, "w2", "二").unwrap_err();
-        assert!(why.contains("也合进来了，和你这里的有冲突，写在 a.txt 里") && text("a.txt").contains("<<<<<<< "), "{why}");
-        put(&three, "3.txt", "队员三\n");
-        std::fs::remove_file(path::join(&three, "a.txt")).unwrap();
-        assert!(taken(&r, &three, "w3", "三").unwrap_err().contains("还有冲突没解完"));
-        put(&r.dir, "a.txt", "两边的\n");
-        // 一边删了一边改了：文件里写不了，退回去，一样都不留；改好了的那一次这时候也做完了
-        let why = taken(&r, &three, "w3", "三").unwrap_err();
-        assert!(why.ends_with("没有合进你这里：和你这里的有冲突（a.txt），照 swarm_diff 自己改好"), "{why}");
-        assert_eq!((merging(&r.dir), text("a.txt"), path::exists(&path::join(&r.dir, "3.txt"))), (false, "两边的\n".into(), false));
-        let s = save(&r, "", true, false).unwrap();
-        assert_eq!((s.why.as_str(), s.files), ("队员 w3 的改动没合进来，在分支 swarm/a/w3 上", 3));
-        assert!(merge(&Run { commit: s.commit, files: s.files, ..r.clone() }).is_ok());
-        assert_eq!(std::fs::read_to_string(path::join(&repo, "a.txt")).unwrap(), "两边的\n");
-    }
-
-    /// 队员自己合并过的：只写在合并那个提交里的也说；合进来的都是领队这边的，不说
-    #[test]
-    fn merges_a_worker_made() {
-        let (_tmp, repo) = repo();
-        let r = begun("aaaa000011112222", &repo);
-        let all = ["w1", "w2"].map(|name| member(&r.dir, name));
-        put(&r.dir, "own.txt", "领队的\n");
+        let all = ["x1", "x2"].map(|name| aside(&r.dir, name));
+        put(&r.dir, "own.txt", "x\n");
         sh(&r.dir, &["add", "own.txt"]);
-        sh(&r.dir, &["commit", "--quiet", "-m", "领队的"]);
+        sh(&r.dir, &["commit", "--quiet", "-m", "这一次的"]);
         for at in &all {
             sh(at, &["merge", "--quiet", "--no-ff", "--no-commit", &r.branch]);
         }
@@ -1664,157 +1547,40 @@ mod tests {
         for at in &all {
             sh(at, &["commit", "--quiet", "-m", "合进来"]);
         }
-        let said = apart(&r.dir, &trees(&repo, &r.dir).unwrap(), "没合进来，在");
-        assert_eq!(said, "队员 w1 的改动没合进来，在分支 swarm/a/w1 上");
+        assert_eq!(apart(&r.dir, &trees(&repo, &r.dir).unwrap()), "另开的 x1 的改动没合进来，在分支 x1 上");
     }
 
-    /// 合不进来的说清楚，领队这边一个字都没动：队员那里合并到一半，照你的规矩合的文件有冲突
+    /// 冲突的记号几个字长、哪些文件里留不下；还在不在
     #[test]
-    fn what_a_lead_cannot_take() {
+    fn conflict_marks() {
         let (_tmp, repo) = repo();
-        put(&repo, ".gitattributes", "*.lock merge=mine\n");
-        put(&repo, "x.lock", "0\n");
-        sh(&repo, &["add", "-A"]);
-        sh(&repo, &["commit", "--quiet", "-m", "规矩"]);
+        put(&repo, ".gitattributes", "*.lock merge=mine\n*.big conflict-marker-size=20\n");
         sh(&repo, &["config", "merge.mine.driver", "git merge-file %A %O %B"]);
-        let r = begun("aaaa000011112222", &repo);
-        let [one, two, three] = ["w1", "w2", "w3"].map(|name| member(&r.dir, name));
-        let text = |f: &str| std::fs::read_to_string(path::join(&r.dir, f)).unwrap();
-        // 队员自己把 main 合进来、没解完：带着记号的文件不提交
-        put(&one, "a.txt", "队员一\n");
-        sh(&one, &["commit", "--quiet", "-am", "队员的"]);
-        put(&repo, "a.txt", "main 上的\n");
-        sh(&repo, &["commit", "--quiet", "-am", "main"]);
-        assert!(!ok(&one, &["merge", "--quiet", "main"]));
-        let (tip, was) = (sh(&one, &["rev-parse", "HEAD"]), text("a.txt"));
-        assert!(taken(&r, &one, "w1", "一").unwrap_err().starts_with("没有提交：w1 那里合并到一半，还有冲突没解完"));
-        assert_eq!((sh(&one, &["rev-parse", "HEAD"]), merging(&one), text("a.txt")), (tip, true, was));
-        put(&one, "a.txt", "两边的\n");
-        assert!(taken(&r, &one, "w1", "一").is_ok());
-        assert_eq!(text("a.txt"), "两边的\n");
-        // 不按文本合的：改好了文件也看不出来，领队又 `git add` 不了。不留一半，后面的才合得进来
-        put(&r.dir, "x.lock", "领队\n");
-        put(&two, "x.lock", "队员二\n");
-        let why = taken(&r, &two, "w2", "二").unwrap_err();
-        assert!(why.ends_with("没有合进你这里：和你这里的有冲突（x.lock），照 swarm_diff 自己改好"), "{why}");
-        assert_eq!((merging(&r.dir), text("x.lock").as_str()), (false, "领队\n"));
-        put(&three, "3.txt", "队员三\n");
-        assert!(taken(&r, &three, "w3", "三").is_ok());
-        assert_eq!(text("3.txt"), "队员三\n");
+        assert_eq!(["a.txt", "x.lock", "x.big"].map(|f| marker(&repo, f)), [Some(7), None, Some(20)]);
         // 没点名的文件仓库也可以另外定怎么合
-        assert_eq!((marker(&r.dir, "a.txt"), marker(&r.dir, "x.lock")), (Some(7), None));
         sh(&repo, &["config", "merge.default", "binary"]);
-        assert_eq!(marker(&r.dir, "a.txt"), None);
+        assert_eq!(marker(&repo, "a.txt"), None);
         // 记号长一点的（里面那一层）也认，短的、后面没有空格的不算
         for (line, is) in
             [("<<<<<<< a", true), (">>>>>>>> b", true), ("<<<<<< a", false), ("<<<<<<<a", false), (" <<<<<<< a", false)]
         {
-            put(&r.dir, "m.txt", &format!("x\n{line}\n"));
-            assert_eq!(marked(&r.dir, "m.txt", 7), is, "{line}");
+            put(&repo, "m.txt", &format!("x\n{line}\n"));
+            assert_eq!(marked(&repo, "m.txt", 7), is, "{line}");
         }
     }
 
-    /// 领队换了分支以后要队员的改动：自己新开的带回来，停在你的分支上的不往那里写；做完以后有人接着用的不动它
-    #[test]
-    fn taking_from_another_branch() {
-        let (_tmp, repo) = repo();
-        sh(&repo, &["switch", "--quiet", "-c", "mine"]);
-        sh(&repo, &["commit", "--quiet", "--allow-empty", "-m", "我的"]);
-        sh(&repo, &["switch", "--quiet", "main"]);
-        let now = crate::py::time::time();
-        let r = Run { at: now + 60.0, ..begun("aaaa000011112222", &repo) };
-        let one = member(&r.dir, "w1");
-        put(&one, "1.txt", "队员一\n");
-        sh(&r.dir, &["switch", "--quiet", "mine"]);
-        put(&r.dir, "own.txt", "领队的\n");
-        let why = taken(&r, &one, "w1", "一").unwrap_err();
-        let id = sh(&one, &["rev-parse", "--short", "HEAD"]);
-        let want = format!("提交好了（{id}），没有合进你这里：你这里换到了分支 mine 上，先切回这一次的分支 {}", r.branch);
-        assert_eq!(why, want);
-        assert_eq!(sh(&repo, &["log", "-1", "--format=%s", "mine"]), "我的");
-        assert_eq!(pending(&r.dir, &[]), Some(vec!["own.txt".to_string()]));
-        // 自己新开的：提交过的一起带回来
-        sh(&r.dir, &["switch", "--quiet", &r.branch]);
-        sh(&r.dir, &["switch", "--quiet", "-c", "fix/x"]);
-        sh(&r.dir, &["add", "-A"]);
-        sh(&r.dir, &["commit", "--quiet", "-m", "领队提交的"]);
-        let r = Run { at: now - 5.0, ok: true, ..r };
-        assert!(taken(&r, &one, "w1", "一").unwrap_err().contains("你这里换到了分支 fix/x 上"), "有人接着用着");
-        assert!(taken(&Run { ok: false, ..r.clone() }, &one, "w1", "一").is_ok());
-        assert_eq!(current(&r.dir), Some(r.branch.clone()));
-        assert_eq!(differ(&repo, &["main", &r.branch]).map(|all| all.len()), Some(2));
-    }
-
-    /// 协作完了收掉队员的：会丢东西的、有人在里面的整个留着，说为什么；收掉的说哪个分支上还有提交
-    #[test]
-    fn putting_a_member_away() {
-        let (_tmp, repo) = with_submodule("none");
-        let (base, since) = (sh(&repo, &["rev-parse", "HEAD"]), crate::py::time::time() - 5.0);
-        let at = |name: &str| path::join_all(&[&repo, repo_git::NEST, name]);
-        let put_away = |name: &str| retire(&repo, &at(name), &format!("swarm/a/{name}"), since, &base);
-        let there = |name: &str| (path::exists(&at(name)), known(&repo, &head_of(&format!("swarm/a/{name}"))));
-        let save = |dir: &str| {
-            sh(dir, &["add", "-A"]);
-            sh(dir, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "x"]);
-        };
-        let none = || Ok(Vec::new());
-        // 什么都没做的：整个没了。再收一次也行
-        member(&repo, "w1");
-        assert_eq!((put_away("w1"), there("w1"), put_away("w1")), (none(), (false, false), none()));
-        // 没提交的留着；提交了的收掉 worktree，分支留着；合过去了的，分支也收掉
-        let two = member(&repo, "w2");
-        put(&two, "2.txt", "x\n");
-        assert_eq!((put_away("w2"), there("w2")), (Err("worktree 里有没提交的改动".into()), (true, true)));
-        save(&two);
-        assert_eq!((put_away("w2"), there("w2")), (Ok(vec!["swarm/a/w2".into()]), (false, true)));
-        sh(&repo, &["merge", "--quiet", "--no-edit", "swarm/a/w2"]);
-        assert_eq!((put_away("w2"), there("w2")), (none(), (false, false)));
-        // 停在一个提交上又提交了的，哪个分支上都没有；换到别的分支上的，说那个分支
-        let three = member(&repo, "w3");
-        sh(&three, &["switch", "--quiet", "--detach"]);
-        put(&three, "3.txt", "x\n");
-        save(&three);
-        assert_eq!((put_away("w3"), there("w3")), (Err("worktree 停在哪个分支上都没有的提交上".into()), (true, true)));
-        sh(&three, &["switch", "--quiet", "-c", "better"]);
-        assert_eq!((put_away("w3"), there("w3")), (Ok(vec!["better".into()]), (false, false)));
-        // 有人在里面开着
-        let four = member(&repo, "w4");
-        let seat = Seat::in_dir(&four);
-        assert!(put_away("w4").unwrap_err().starts_with("里面还开着 sleep（"));
-        drop(seat);
-        // 子模块里提交了、没推送；里面自己又开了 worktree 的，那里的也看
-        submodule(&four, &["update", "--init", "libs/dep"]);
-        put(&path::join(&four, "libs/dep"), "l.txt", "改了\n");
-        save(&path::join(&four, "libs/dep"));
-        save(&four);
-        assert_eq!(put_away("w4"), Err("子模块 libs/dep 里有还没推送的提交".into()));
-        let five = member(&repo, "w5");
-        sh(&five, &["worktree", "add", "--quiet", "-b", "inner", "deep/tree"]);
-        put(&path::join(&five, "deep/tree"), "5.txt", "x\n");
-        assert!(put_away("w5").is_err() && there("w5") == (true, true));
-        // 它的 .git 没有了、又写了东西进去的：往上找到的是你的仓库，不当那里什么都没有
-        let six = member(&repo, "w6");
-        std::fs::remove_file(path::join(&six, ".git")).unwrap();
-        put(&six, "6.txt", "x\n");
-        assert_eq!((put_away("w6"), path::exists(&path::join(&six, "6.txt"))), (Err("没能读出 worktree 里还有什么".into()), true));
-    }
-
-    /// 你自己删掉了这一次的文件夹（连同上面那一层）：里面队员的，git 还记着，也去掉；有提交的分支留着
+    /// 你自己删掉了这一次的文件夹（连同上面那一层）：里面另开的，git 还记着，也去掉；它们的分支留着
     #[test]
     fn folders_deleted_by_hand() {
         for all in [false, true] {
             let (_tmp, repo) = repo();
             let r = begun("aaaa000011112222", &repo);
-            member(&r.dir, "w1");
-            let two = member(&r.dir, "w2");
-            put(&two, "2.txt", "x\n");
-            sh(&two, &["add", "-A"]);
-            sh(&two, &["commit", "--quiet", "-m", "队员的"]);
+            aside(&r.dir, "x1");
             let wt = worktree(&repo, &r.id);
             std::fs::remove_dir_all(if all { path::dirname(&wt) } else { wt }).unwrap();
             clear(&r);
             assert_eq!(sh(&repo, &["worktree", "list", "--porcelain"]).matches("worktree ").count(), 1);
-            assert_eq!(sh(&repo, &["branch", "--format=%(refname:short)"]), "main\nswarm/a/w2");
+            assert_eq!(sh(&repo, &["branch", "--format=%(refname:short)"]), "main\nx1");
         }
     }
 
@@ -1823,16 +1589,16 @@ mod tests {
     fn squashed() {
         let (_tmp, repo) = repo();
         let r = begun("aaaa000011112222", &repo);
-        let one = member(&r.dir, "w1");
+        let one = aside(&r.dir, "x1");
         for n in ["1", "2"] {
             put(&one, "1.txt", n);
             put(&one, &format!("{n}.more"), n);
             sh(&one, &["add", "-A"]);
             sh(&one, &["commit", "--quiet", "-m", n]);
         }
-        sh(&r.dir, &["merge", "--quiet", "--squash", "swarm/a/w1"]);
+        sh(&r.dir, &["merge", "--quiet", "--squash", "x1"]);
         std::fs::remove_file(path::join(&r.dir, "2.more")).unwrap();
-        assert!(save(&r, "", true, false).unwrap().why.contains("队员 w1 的改动没合进来，在分支 swarm/a/w1 上"));
+        assert!(save(&r, "", true, false).unwrap().why.contains("另开的 x1 的改动没合进来，在分支 x1 上"));
         put(&r.dir, "2.more", "2");
         let r = kept(r);
         assert_eq!((r.loose.as_str(), r.files), ("", 3));
@@ -2205,7 +1971,7 @@ mod tests {
             (Some(true), Some(false), Some(false))
         );
         // 分支没有了、那个提交也早被 git 清掉了：就是没有了，不一直等你处理
-        assert!(remove(&repo, &done.dir, &done.base));
+        assert!(remove(&repo, &done.dir));
         sh(&repo, &["branch", "-D", &done.branch]);
         assert_eq!(settle(&Run { commit: "0".repeat(40), ..done }), "gone");
     }
@@ -2753,12 +2519,11 @@ mod tests {
         sh(&repo, &["commit", "--quiet", "-m", "init"]);
         let r = begun("aaaa000011112222", &repo);
         let top = sh(&r.dir, &["rev-parse", "--show-toplevel"]);
-        let one = path::join(&top, ".cca-swarm/w1");
-        assert!(repo_git::add_worktree(&top, &one, "swarm/a/w1", "HEAD").is_ok());
+        let one = aside(&top, "x1");
         put(&one, "1.txt", "x\n");
         let said = sh(&repo, &["-c", "core.quotePath=false", "worktree", "list"]);
         assert!(said.contains("caf\u{e9}/") && said.contains("cafe\u{301}"), "两种写法都有：{said}");
-        assert!(save(&r, "", true, false).unwrap().why.starts_with("队员 w1 的改动没合进来，在 "));
+        assert!(save(&r, "", true, false).unwrap().why.starts_with("另开的 x1 的改动没合进来，在 "));
         clear(&r);
         assert!(path::exists(&path::join(&one, "1.txt")));
     }
@@ -2777,7 +2542,7 @@ mod tests {
         // 开始时的那个分支合完删掉了：就是现在这个。停在它自己的分支上的没有地方合
         sh(&repo, &["branch", "-D", "feature/x"]);
         assert_eq!(from(&r), r.base[..9]);
-        assert!(remove(&repo, &r.dir, &r.base));
+        assert!(remove(&repo, &r.dir));
         sh(&repo, &["switch", "--quiet", &r.branch]);
         assert!(merge(&r).unwrap_err().contains("现在就在这一次的分支上"));
         sh(&repo, &["switch", "--quiet", "main"]);

@@ -10,7 +10,7 @@
 //! - 适用范围：Claude Code、Codex、Antigravity 三种工具的官方账号（第三方 API 账号不限）
 //! - 能调（`KNOBS`：每组五项，单账号同时运行几个、两次至少隔几秒、单账号和这一组所有账号新建的频率，0 是不限）：`cca session-limits`、Mac App 的设置、
 //!   手机的远程管理改 config.json 的 `session_limits`（默认的不写），以后启动的会话照新的算（已经开着的不受影响）
-//! - 无头会话两阶段预占（远程启动、多账号协作队员）：宿主拉起前按 `sid` 预占名额，拉起失败立即回滚，内层 `cca` 的 `session-open --sid`
+//! - 无头会话两阶段预占（远程启动、定时任务）：宿主拉起前按 `sid` 预占名额，拉起失败立即回滚，内层 `cca` 的 `session-open --sid`
 //!   消费预占并写 `cli-<pid>.json`，不重复扣减窗口、不触发自身的间隔。
 
 use super::{cli_alive, cli_mark_pid, proc_starts, run_mark};
@@ -412,7 +412,7 @@ pub fn is_limited_account(tool: &Tool, key: &str) -> bool {
     table_quiet(tool).is_none_or(|table| is_limited_in_table(&table, tool, key))
 }
 
-/// 无头会话（远程启动、多账号协作队员）的两阶段预占记录
+/// 无头会话（远程启动、定时任务）的两阶段预占记录
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reservation {
     pub sid: String,
@@ -866,7 +866,7 @@ pub fn precheck_block(tool: &Tool, key: &str) -> Result<(), (SessionBlock, Sessi
     acquire_at(&CCA_HOME, &acct_dir, tool.name, &aid, &lim, AcquireMode::CheckOnly, || {}).map_err(|b| (b, lim))
 }
 
-/// 无头会话（远程启动、多账号协作队员）拉起前预占名额
+/// 无头会话（远程启动、定时任务）拉起前预占名额
 pub fn reserve_headless(tool: &Tool, key: &str, sid: &str) -> Result<(), (SessionBlock, SessionLimits)> {
     let Some(lim) = SessionLimits::current(Who::of(tool)) else {
         return Ok(());

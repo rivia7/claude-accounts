@@ -19,7 +19,6 @@ import com.cca.remote.kit.ScheduleAsk
 import com.cca.remote.kit.ScheduleReply
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.ShareReply
-import com.cca.remote.kit.SwarmReply
 import com.cca.remote.model.AccountRef
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppTab
@@ -40,7 +39,6 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -102,8 +100,6 @@ class AppModelTest {
             throw AssertionError("没续接会话")
 
         override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult = throw AssertionError("没远程管理")
-
-        override fun swarm(peer: Peer, launcher: HostLauncher, op: ManageOp): SwarmReply = throw AssertionError("没要看板")
 
         override fun sharing(peer: Peer, launcher: HostLauncher, op: ManageOp): ShareReply = throw AssertionError("没共享")
 
@@ -345,17 +341,6 @@ class AppModelTest {
         assertEquals(emptyList<String>(), settled(listOf("a"), emptyList()))
     }
 
-    /** 换前两个不在协作里的会话（一次协作的几行是一块，挪也是一起挪：AppModel.sessionBlocks） */
-    private fun swapSolo(all: List<RemoteSession>): List<String> {
-        val ids = all.map { it.sid }.toMutableList()
-        val solo = all.filter { it.info.swarm == null }.map { it.sid }
-        // 先记下两个的位置再换（换了一个再 indexOf 会找到刚写进去的那个，又换回来）
-        val (i, j) = ids.indexOf(solo[0]) to ids.indexOf(solo[1])
-        ids[i] = solo[1]
-        ids[j] = solo[0]
-        return ids
-    }
-
     /** 拖完记下来，重开 App 还是这个先后；没挪动的不记；演示模式的只在这一次里，不写进设置 */
     @Test
     fun movedSessionsAreKept() {
@@ -367,12 +352,10 @@ class AppModelTest {
             val s = model.state.value
             val l = s.listings.getValue(s.peers.first().pid)
             val ids = s.sessions(l).map { it.sid }
-            // 四个自己的（其中一个 Codex 的会话有评审的意见等着定：DemoReview），一次协作（领队、两个队员）
-            assertEquals(7, ids.size)
+            assertEquals(4, ids.size)
             runBlocking(main) { model.moveSessions(l, ids) }
             assertNull("没挪动的不记", prefs.get("sessionOrder"))
-            val next = swapSolo(s.sessions(l))
-            assertNotEquals(ids, next)
+            val next = listOf(ids[1], ids[0], ids[2], ids[3])
             runBlocking(main) { model.moveSessions(l, next) }
             assertEquals(next, model.state.value.sessions(l).map { it.sid })
             val again = AppModel(prefs, { Listed() }, "我的 Android 手机", main)
@@ -387,8 +370,7 @@ class AppModelTest {
             }
             val d = demo.state.value
             val dl = d.listings.getValue(d.peers.first().pid)
-            val dn = swapSolo(d.sessions(dl))
-            assertNotEquals(d.sessions(dl).map { it.sid }, dn)
+            val dn = d.sessions(dl).map { it.sid }.reversed()
             runBlocking(main) { demo.moveSessions(dl, dn) }
             assertEquals(dn, demo.state.value.sessions(dl).map { it.sid })
             assertNull("演示的不写进设置", demoPrefs.get("sessionOrder"))

@@ -73,23 +73,6 @@ final class DemoBackend: Backend {
                                   info: SessionInfo(machine: p.name, tool: "claude", name: "备用", cwd: "~/Projects/docs", since: t - 50 * 60, viewOnly: false,
                                                     aid: DemoAccounts.aid(3)),
                                   online: true, viewers: 0, busy: true),
-                    // 一次多账号协作（终端里 cca swarm 开的）：Claude 的领队，ChatGPT、Gemini 的两个队员（一个做完了，一个在等你确认），
-                    // 队员在仓库里各自的 worktree 里；这台电脑让这台手机管理它，领队那一行看得了看板（DemoSwarm.board）
-                    RemoteSession(sid: DemoSwarm.lead,
-                                  info: SessionInfo(machine: p.name, tool: "claude", name: "工作", cwd: "~/Projects/site", since: t - 40 * 60, viewOnly: false,
-                                                    aid: DemoAccounts.aid(1), canEnd: true, topic: "把登录页改成新的设计",
-                                                    swarm: SwarmTag(id: DemoSwarm.id, worker: false, board: DemoSwarm.entries(t).count)),
-                                  online: true, viewers: 0),
-                    RemoteSession(sid: DemoSwarm.workers[0],
-                                  info: SessionInfo(machine: p.name, tool: "codex", name: "个人", cwd: "~/Projects/site/.cca-swarm/5a1c2e3f-api",
-                                                    since: t - 32 * 60, viewOnly: false, aid: DemoAccounts.aid(2), canEnd: true, topic: "登录接口加上「记住我」",
-                                                    swarm: SwarmTag(id: DemoSwarm.id, worker: true, name: "api"), turn: SwarmTurn(state: .done, at: t - 3 * 60)),
-                                  online: true, viewers: 0),
-                    RemoteSession(sid: DemoSwarm.workers[1],
-                                  info: SessionInfo(machine: p.name, tool: "agy", name: "Gemini", cwd: "~/Projects/site/.cca-swarm/5a1c2e3f-copy",
-                                                    since: t - 31 * 60, viewOnly: false, canEnd: true, topic: "照新设计改登录页的文案",
-                                                    swarm: SwarmTag(id: DemoSwarm.id, worker: true, name: "copy"), turn: SwarmTurn(state: .ask, at: t - 60)),
-                                  online: true, viewers: 0),
                 ]
             case "b2":
                 sessions = [
@@ -117,11 +100,10 @@ final class DemoBackend: Backend {
             return .refused(code: "risk_blocked", text: "没有启动：这个账号已标记为封号，继续用会牵连其他账号。已经解封的话，先撤销标记")
         }
         let sid = (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
-        // 带着「协作」的模板：起的会话是领队（还没有队员）。打开了并行评审的：说谁在评（终端的菜单里有「评审从头开始」）
+        // 打开了并行评审的：说谁在评（终端的菜单里有「评审从头开始」）
         let by = review ? launcher.info.reviewer(for: template) : nil
         let info = SessionInfo(machine: peer.name, tool: template.tool, name: account?.name ?? template.account, cwd: dir ?? template.dir,
                                since: Date().timeIntervalSince1970, viewOnly: false, aid: account?.aid ?? template.aid, canEnd: true,
-                               swarm: template.swarm == nil ? nil : SwarmTag(id: String(sid.prefix(16)), worker: false),
                                review: by.flatMap { Review(to: Texts.toolName(template.tool), n: 0, items: [], by: Texts.toolName($0)) })
         launched.append((peer.pid, RemoteSession(sid: sid, info: info, online: true, viewers: 0), line))
         return .launched(sid: sid)
@@ -174,8 +156,8 @@ final class DemoBackend: Backend {
         switch op {
         case .usage, .cost:
             break
-        case .swarmBoard, .swarmRoute, .shareList, .share, .shareLink, .unshare, .schedule:
-            // 看板、偏好表、会话共享、定时任务回的是数据，经 swarm(peer:launcher:op:)、sharing(peer:launcher:op:)、schedule(peer:launcher:ask:)
+        case .shareList, .share, .shareLink, .unshare, .schedule:
+            // 会话共享、定时任务回的是数据，经 sharing(peer:launcher:op:)、schedule(peer:launcher:ask:)
             return .refused(code: "bad", text: "")
         case .remote(let on):
             tweaks.remote[peer.pid] = on
@@ -534,35 +516,6 @@ final class DemoBackend: Backend {
         }
     }
 
-    /// 多账号协作的看板、判别器的偏好表（工作室的 Mac mini 让这台手机管理它）：看板是 DemoSwarm 写好的几条，一条的全文照 DemoSwarm.full；
-    /// 偏好表照 cca 默认的那一份，改了照改（和真的 cca 一样回改完的那一份）
-    func swarm(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> SwarmReply {
-        try? await Task.sleep(for: .milliseconds(600))
-        guard launcher.usable else { return .failed(RemoteFailure("nohost")) }
-        guard launcher.info.canManage else { return .refused(code: "denied", text: "") }
-        guard op.payload != nil else { return .failed(RemoteFailure("bad_ask")) }
-        switch op {
-        case .swarmBoard(let id, let since, let entry):
-            guard id == DemoSwarm.id, !ended.contains(DemoSwarm.lead) else { return .refused(code: "no_swarm", text: "那台电脑上没有这次协作了：刷新一下") }
-            let all = DemoSwarm.entries(started)
-            if let n = entry {
-                guard let e = all.first(where: { $0.n == n }) else { return .refused(code: "no_entry", text: "看板上没有这一条了：刷新一下") }
-                return .entry(BoardEntry(n: e.n, at: e.at, by: e.by, tool: e.tool, model: e.model, kind: e.kind, to: e.to, text: e.text, full: e.full,
-                                         who: e.who, fullText: DemoSwarm.full[n] ?? e.text))
-            }
-            return .board(SwarmBoard(latest: all.count, more: 0, entries: all.filter { $0.n > (since ?? 0) }))
-        case .swarmRoute(let change):
-            switch change {
-            case .show: break
-            case .set(let k, let ms): tweaks.route[peer.pid, default: DemoSwarm.defaultRoute][k] = ms
-            case .reset: tweaks.route[peer.pid] = nil
-            }
-            return .route(DemoSwarm.route(tweaks.route[peer.pid]))
-        default:
-            return .failed(RemoteFailure("bad_ask"))
-        }
-    }
-
     /// 会话共享（工作室的 Mac mini 让这台手机管理它）：Team 里的几台设备照 DemoShares 写好的；共享、停止照着改，让对方操作、给 Team 外面的链接
     /// 先问一句（和真的 cca 问的一样），同意了才做。链接是演示的，扫了打不开
     func sharing(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ShareReply {
@@ -678,7 +631,7 @@ final class DemoBackend: Backend {
         let i = s.info
         let info = SessionInfo(machine: i.machine, tool: i.tool, name: i.name, cwd: i.cwd, since: i.since, viewOnly: i.viewOnly, aid: i.aid,
                                canEnd: i.canEnd, topic: i.topic, alias: aliases[s.sid] ?? i.alias, canRename: true, canImage: true,
-                               swarm: i.swarm, turn: i.turn, review: reviewed.contains(s.sid) ? DemoReview.decided(i.review) : i.review,
+                               review: reviewed.contains(s.sid) ? DemoReview.decided(i.review) : i.review,
                                canShare: true, shared: current(s.sid, Date().timeIntervalSince1970).count)
         return RemoteSession(sid: s.sid, info: info, online: s.online, viewers: s.viewers, busy: s.busy)
     }
@@ -696,12 +649,9 @@ final class DemoBackend: Backend {
         let mine = launched.first { $0.session.sid == session.sid }
         let l = DemoLink(session: session, readOnly: readOnly || session.info.viewOnly, launched: mine != nil, line: mine?.line)
         let sid = session.sid
-        let lead = session.info.swarm?.worker == false
         l.ended = { [weak self] in
             self?.ended.insert(sid)
             self?.schedule.end(sid, now: Date().timeIntervalSince1970)
-            // 结束领队就是结束整个协作：队员一起结束（和电脑上的 cca 一样）
-            if lead { self?.ended.formUnion(DemoSwarm.workers) }
         }
         l.decided = { [weak self] in _ = self?.reviewed.insert(sid) }
         // 定过了的不再说等着的（重新接入也一样），还说谁在评
@@ -793,66 +743,7 @@ enum DemoShares {
     }
 }
 
-/// 演示的多账号协作（工作室的 Mac mini 上的）：协作的编号、领队和两个队员（api、copy）的会话编号，看板上的几条，判别器的偏好表
-enum DemoSwarm {
-    static let id = "5a1c2e3f4b6d7e80"
-    static let lead = String(repeating: "6", count: 32)
-    static let workers = [String(repeating: "7", count: 32), String(repeating: "8", count: 32)]
-
-    /// 看板（时间照演示开始的时候 t 算，和几个会话的时间对得上）：判别器的建议、领队派的活、队员说的、api 这一轮的结果（另存了全文）
-    static func entries(_ t: Double) -> [BoardEntry] {
-        let api = "api（Codex · gpt-6.2-sol）", copy = "copy（Antigravity · gemini-4-carbon）"
-        return [
-            BoardEntry(n: 1, at: t - 33 * 60, by: "lead", tool: "claude", kind: .route,
-                       text: "api 的活归为「改代码、跑测试」（code）：建议 Claude Code · Fable，其次 Claude Code · Opus；适合 Claude Code"),
-            BoardEntry(n: 2, at: t - 32 * 60, by: "lead", tool: "claude", kind: .task, to: "api", text: "登录接口加上「记住我」：remember 参数、30 天的令牌，测试一起补"),
-            BoardEntry(n: 3, at: t - 32 * 60 + 20, by: "lead", tool: "claude", kind: .route,
-                       text: "copy 的活归为「纯文字」（text）：建议 Antigravity · Gemini 4 Carbon；不一定要 Claude Code"),
-            BoardEntry(n: 4, at: t - 31 * 60, by: "lead", tool: "claude", kind: .task, to: "copy", text: "照新设计稿改登录页的文案：标题、按钮、出错时的提示"),
-            BoardEntry(n: 5, at: t - 20 * 60, by: "copy", tool: "agy", model: "gemini-4-carbon", kind: .post, text: "文案放在 src/i18n/login.json 里了，按钮的字比以前短",
-                       who: copy),
-            BoardEntry(n: 6, at: t - 3 * 60, by: "api", tool: "codex", model: "gpt-6.2-sol", kind: .result,
-                       text: "做完了：登录接口加了 remember，令牌 30 天；改了 api/login.ts、api/token.ts，测试全过", full: true, who: api),
-            BoardEntry(n: 7, at: t - 2 * 60, by: "lead", tool: "claude", kind: .post, to: "copy", text: "出错提示照 #6 的接口说，别写死「7 天」"),
-        ]
-    }
-
-    /// 另存了全文的那几条（编号 → 全文）
-    static let full: [Int: String] = [
-        6: "摘要：登录接口加上了「记住我」\n\n改动：\n- api/login.ts：remember 为 true 时发 30 天的令牌\n- api/token.ts：令牌带上过期时间\n- tests/login.test.ts：加了 4 个用例\n\nnpm test：58 passed",
-    ]
-
-    /// 判别器能选的模型（和真的 cca 列的一样：三种工具各自的）
-    static let choices: [(String, String, String)] = [
-        ("claude", "fable", "Claude Code · Fable"), ("claude", "opus", "Claude Code · Opus"), ("claude", "sonnet", "Claude Code · Sonnet"),
-        ("claude", "haiku", "Claude Code · Haiku"), ("codex", "gpt-6.2-sol", "Codex · GPT-6.2 Sol"), ("codex", "gpt-6.2-astra", "Codex · GPT-6.2 Astra"),
-        ("codex", "gpt-6.1-terra", "Codex · GPT-6.1 Terra"), ("codex", "gpt-6.1-sol", "Codex · GPT-6.1 Sol"), ("codex", "gpt-6-astra", "Codex · GPT-6 Astra"),
-        ("codex", "gpt-6-sol", "Codex · GPT-6 Sol"), ("codex", "gpt-6-luna", "Codex · GPT-6 Luna"), ("agy", "gemini-4-neon", "Antigravity · Gemini 4 Neon"),
-        ("agy", "gemini-4-hydrogen", "Antigravity · Gemini 4 Hydrogen"), ("agy", "gemini-4-carbon", "Antigravity · Gemini 4 Carbon"),
-        ("agy", "gemini-4-argon", "Antigravity · Gemini 4 Argon"), ("agy", "claude-opus-5-5", "Antigravity · Claude Opus 5.5"),
-        ("agy", "claude-sonnet-5-5", "Antigravity · Claude Sonnet 5.5"),
-    ]
-
-    /// 几类和 cca 给的说法（route.rs 的 KINDS）
-    static let kinds: [(String, String)] = [
-        ("code", "改代码、跑测试"), ("review", "只读代码（审查、找问题）"), ("text", "纯文字（写、改、翻译、总结、抽取）"),
-        ("research", "要联网查"), ("vision", "看图、读 PDF"), ("reason", "推理、算法"),
-    ]
-
-    /// cca 默认的偏好表（2026-12-10 定的：改代码先 Fable、Opus，纯文字先 Gemini 4 Carbon）
-    static let defaultRoute: [String: [String]] = ["code": ["claude:fable", "claude:opus"], "text": ["agy:gemini-4-carbon"]]
-
-    /// 偏好表（mine：演示里改过的，nil 是 cca 默认的）
-    static func route(_ mine: [String: [String]]?) -> SwarmRoute {
-        let all = choices.compactMap { SwarmRouteChoice(tool: $0.0, model: $0.1, label: $0.2) }
-        let table = mine ?? defaultRoute
-        return SwarmRoute(custom: mine != nil, defaultSince: "2026-12-10", judge: false,
-                          kinds: kinds.map { k in SwarmRouteKind(kind: k.0, text: k.1, models: (table[k.0] ?? []).compactMap { s in all.first { $0.spec == s } }) },
-                          choices: all)
-    }
-}
-
-/// 演示的「新建会话」：工作室的 Mac mini 上写好了三个模板（两个能带开场白，第一个带着「协作」；Codex 的那个写了文件夹，另外两个起的时候选项目），
+/// 演示的「新建会话」：工作室的 Mac mini 上写好了三个模板（两个能带开场白；Codex 的那个写了文件夹，另外两个起的时候选项目），
 /// 起的时候挑账号（Claude Code 的有工作、备用、API 三个，Codex 的只有个人：替人选好），选好了由谁评审的能打开「并行评审」，MacBook Air 的启动器不在线、
 /// cca 是旧版的
 enum DemoLaunch {
@@ -880,9 +771,7 @@ enum DemoLaunch {
             let t = [
                 LaunchTemplate(id: "0a1b2c3d", digest: "0123456789abcdef", name: "修 bug", tool: "claude", account: "启动时选账号",
                                aid: "", dir: "启动时选项目", args: "--append-system-prompt '说中文'", line: true,
-                               model: "opus", effort: "high",
-                               swarm: LaunchSwarm(max: 3, accounts: [.init(tool: "codex", name: "个人"), .init(tool: "claude", name: "备用"),
-                                                                     .init(tool: "claude", name: "API")]), pick: true),
+                               model: "opus", effort: "high", pick: true),
                 LaunchTemplate(id: "1b2c3d4e", digest: "123456789abcdef0", name: "整理笔记", tool: "codex", account: "个人",
                                aid: DemoAccounts.aid(2), dir: "~/notes", args: "", line: true, fast: true),
                 LaunchTemplate(id: "2c3d4e5f", digest: "23456789abcdef01", name: "先写方案", tool: "claude", account: "启动时选账号",
@@ -975,8 +864,6 @@ enum DemoAccounts {
             doc["browser_now"] = true
             doc["browser_now_one"] = true
             doc["relay"] = tweaks.relayDoc(pid, now: now)
-            // 能开多账号协作（「⋯」里有「判别器…」）
-            doc["swarm"] = 1
             // 有定时任务（「远程会话」页上多一个切换）：DemoSchedule
             doc["schedule"] = 1
             doc["risk_settings"] = tweaks.riskSettingsDoc(pid)
@@ -1690,8 +1577,6 @@ struct DemoTweaks {
                                       String(repeating: "a1", count: 16) + "|codex": DemoAccounts.id(1)]
     /// 评审用的模型、思考强度、快速模式（电脑|被评审的工具|评审的工具；没改过的照 reviewerUsual）
     var reviewerKnobs: [String: ReviewerKnobs] = [:]
-    /// 判别器的偏好表（电脑 → 类 → 「工具:模型」；没改过的是 cca 默认的）
-    var route: [String: [String: [String]]] = [:]
     /// 请电脑备份、恢复过的浏览器资料（账号的编号 → 新备份的几份：手动备份的、恢复前自动备份的）：和原来的几份合起来照时间排，留最新的 keep 份
     var browserBackups: [String: [DemoBrowserBackup]] = [:]
     /// 账号 → 浏览器改用 Team 定的配置了（true）、换回自己的了（false）

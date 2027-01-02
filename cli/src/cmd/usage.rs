@@ -31,6 +31,7 @@ use crate::py::uni;
 use crate::py::{exit, Fail, R};
 use crate::{dict, out, re};
 
+pub mod quota;
 pub mod sync;
 
 /// 这个模块移植好的子命令

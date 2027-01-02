@@ -28,8 +28,6 @@ protocol Backend: AnyObject {
     /// 远程管理（CcaRemoteKit 的 Manage.swift）：请那台电脑的启动器做一样（马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、
     /// 重置额度：在电脑上运行 cca 的同一条命令），等它回话
     func manage(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ManageResult
-    /// 多账号协作的看板、判别器的偏好表（CcaRemoteKit 的 Board.swift，RemoteClient.swarm）：进那台电脑的启动器要、改，它自己答
-    func swarm(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> SwarmReply
     /// 会话共享（CcaRemoteKit 的 Share.swift，RemoteClient.sharing）：请那台电脑共享、停止共享，问它共享给了谁
     func sharing(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ShareReply
     /// 定时任务（CcaRemoteKit 的 Schedule.swift，RemoteClient.schedule）：问那台电脑有哪些、最近怎么样，请它加、改、开关、现在就跑、合并或者不要改动
@@ -128,10 +126,6 @@ final class LiveBackend: Backend {
 
     func manage(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ManageResult {
         await client.manage(peer, launcher: launcher.sid, op: op)
-    }
-
-    func swarm(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> SwarmReply {
-        await client.swarm(peer, launcher: launcher.sid, op: op)
     }
 
     func sharing(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ShareReply {

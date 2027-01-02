@@ -338,8 +338,18 @@ sealed class ReviewerKnob {
         /** 改回默认的写法 */
         private const val USUAL = "default"
 
-        /** 模型名能不能发：同判别器的（SwarmRouteChoice.modelOK），再加上中间没有空白（辅助程序 review.rs 的 model_ok） */
-        fun modelOK(m: String): Boolean = SwarmRouteChoice.modelOK(m) && scalars(m).none { isWhite(it) }
+        /**
+         * 模型名能不能发（辅助程序 review.rs 的 model_ok）：1～64 个字，没有空白，不以 - 开头，没有控制字符、看不见的字符（far.rs 的 clean 去掉的那些：
+         * 软连字符、零宽的、改变文字方向的、BOM、标签字符）
+         */
+        fun modelOK(m: String): Boolean {
+            val u = scalars(m)
+            if (u.size !in 1..64 || u.first() == '-'.code) return false
+            return u.none {
+                isWhite(it) || it <= 0x1F || it in 0x7F..0x9F || it == 0xAD || it == 0x61C || it in 0x200B..0x200F || it in 0x2028..0x202E ||
+                    it in 0x2060..0x2069 || it == 0xFEFF || it in 0xE0000..0xE007F
+            }
+        }
 
         /** 思考强度能不能发：小写字母、数字，1～16 个（那台电脑还会照工具有的那几档查一遍） */
         fun effortOK(e: String): Boolean = e.length in 1..16 && e.all { it in 'a'..'z' || it in '0'..'9' }

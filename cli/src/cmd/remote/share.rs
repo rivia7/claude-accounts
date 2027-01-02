@@ -1385,7 +1385,7 @@ pub fn cmd_remote_share_drop(args: &[String]) -> R<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cmd::remote::local::{Meta, Review, SwarmTag};
+    use crate::cmd::remote::local::{Meta, Review};
     use crate::py::base64::b64encode;
 
     const SID: &str = "0123456789abcdef0123456789abcdef";
@@ -1581,7 +1581,7 @@ mod tests {
         assert!(pick(&all, "书房").is_err_and(|e| e.contains(&all[0].name) && e.contains(&all[5].name)));
     }
 
-    /// 会话的说明里给共享的那一份只有这几样：文件夹、局域网的地址、改名、结束、评审、协作都不给；给 Team 外面的连账号、内容简介也没有
+    /// 会话的说明里给共享的那一份只有这几样：文件夹、局域网的地址、改名、结束、评审都不给；给 Team 外面的连账号、内容简介也没有
     #[test]
     fn what_a_share_is_told() {
         let meta = Meta {
@@ -1593,7 +1593,6 @@ mod tests {
             cwd: "/secret/place".into(),
             since: 1794000000.0,
             headless: true,
-            swarm: Some(SwarmTag { id: "00112233".into(), worker: false, name: String::new() }),
         };
         let said = far::Said {
             topic: "修登录".into(),
@@ -1601,7 +1600,6 @@ mod tests {
             rename: true,
             image: true,
             lan: vec!["192.0.2.7:4000".into()],
-            board: 3,
             review: Some(Review { to: "ChatGPT".into(), n: 1, items: vec![(1, "x".into())], by: "Claude".into() }),
             ..far::Said::default()
         };
@@ -1609,7 +1607,7 @@ mod tests {
             let a = Allowed { peer: g.peer(), secret: vec![1; 32], shared: Some(shared), until: g.until, whole: g.whole };
             let d = doc(&meta, &said, &a, Some(&"5a".repeat(16)));
             let text = json::dumps(&V::Dict(d.clone()), json::Fmt::new().utf8());
-            for never in ["secret/place", "example.com", "192.0.2.7", "board", "Claude"] {
+            for never in ["secret/place", "example.com", "192.0.2.7", "Claude"] {
                 assert!(!text.contains(never), "{never}：{text}");
             }
             d.items().into_iter().map(|(k, _)| k.to_string()).collect::<Vec<_>>()

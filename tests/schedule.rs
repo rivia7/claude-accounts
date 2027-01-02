@@ -11,7 +11,6 @@ use kit::fsx::{self, wait_for};
 use kit::harness::{self, Ctx, Module};
 use kit::json::{self, Value};
 use kit::proc::{Child, Cmd, Stdio};
-use kit::relay::Near;
 use kit::sandbox::{self, ident, Sandbox};
 use kit::term::Term;
 use kit::{case, crypto, list, obj, plist};
@@ -33,9 +32,6 @@ pub const MODULE: Module = Module {
         case!(changes_that_wait),
         case!(what_stops_a_run),
         case!(stops_nobody_reports),
-        case!(a_lead_and_its_workers),
-        case!(workers_that_wait_for_you),
-        case!(a_lead_that_ends),
         case!(going_on_after_it_is_done),
         case!(a_host_that_was_killed),
         case!(codex_and_agy_runs),
@@ -169,7 +165,7 @@ impl Fx {
 	exit 0 ;;
 esac
 "#;
-        fsx::write_script(&agent, &format!("#!/bin/sh\n{usage}exec '{}' fake-agent \"$0\" \"$@\"\n", text(&harness::tool())));
+        fsx::write_script(&agent, &format!("#!/bin/sh\n{usage}exec '{}' fake-agent \"$@\"\n", text(&harness::tool())));
         let (cca, path) = (sb.cca.clone(), format!("{}:/usr/bin:/bin", sb.bin().display()));
         sb.set_env("CCA_HOME", &cca).set_env("CCA_TOOL", "claude").set_env("PATH", path).set_env("TZ", "UTC");
         sb.set_env("CCA_SELF", &agent).set_env("CCA_HELPER", harness::helper()).set_env("LANG", "en_US.UTF-8");
@@ -178,7 +174,6 @@ esac
             .set_env("CCA_SESSION_LIMIT", "off")
             .set_env("CCA_RISK", "off");
         sb.set_env("CCA_SCHEDULE_SETTLE", "0").set_env("CCA_JOB_AFTER", "1").set_env("LAUNCHER_ONLY", "启动器的环境里才有");
-        sb.set_env("CCA_SWARM_CHECK", "1").set_env("CCA_SWARM_LINGER", "1");
         // 收尾（用例没过、超时了也做）：会话的宿主是分出去的、运行器不管：一个个结束，等它们收场
         let (home, cca) = (sb.home.clone(), sb.cca.clone());
         t.defer(move || {
@@ -343,39 +338,15 @@ esac
         log.lines().map(|l| l.trim_end_matches('|').split('|').map(str::to_string).collect()).collect()
     }
 
-    /// 「拆活」：带着协作的模板，会话是领队，最多两个队员（乙、戊）
-    fn lead_template(&self) {
-        let dir = text(&self.repo);
-        let add =
-            ["remote-template", "add", "拆活", "claude", &dir, "--swarm-allow", "claude:乙,codex:戊", "--swarm-max", "2", "--"];
-        assert_eq!(self.run(&add).code, 0);
-    }
-
-    /// 这一次当领队的那次协作：编号
-    fn swarm_of(&self, r: &Value) -> String {
-        self.stored(r["id"].str())["swarm"].str().to_string()
-    }
-
-    fn swarm_file(&self, id: &str) -> PathBuf {
-        self.sb.cca.join("swarm").join(id).join("swarm.json")
-    }
-
-    /// 它的第 n 个队员的会话
-    fn worker(&self, r: &Value, n: usize) -> String {
-        fsx::read_json(self.swarm_file(&self.swarm_of(r)))["workers"].list()[n]["sid"].str().to_string()
-    }
-
-    /// 接进这个会话：等到 seen，说几句（空的只看看），等到 then 再离开
+    /// 接进这个会话：等到 seen，说几句，等到 then 再离开
     fn attach(&self, sid: &str, seen: &str, said: &str, then: &str) {
         let mut v = Term::start(&mut self.sb.helper(["remote-attach", sid]), 30, 100);
         v.expect(seen);
-        if !said.is_empty() {
-            v.send(format!("\x1b[200~{said}\x1b[201~\r"));
-            v.expect(then);
-        }
+        v.send(format!("\x1b[200~{said}\x1b[201~\r"));
+        v.expect(then);
     }
 
-    /// 停在 `@until 名字` 上的接着做
+    /// 在 HOME 里放下这个文件：等着它出现的接着做
     fn go(&self, name: &str) {
         fsx::write(self.sb.home.join(name), "");
     }
@@ -970,137 +941,6 @@ fn stops_nobody_reports(t: &mut Ctx) {
         let told = ["开头问", "悄悄问", "打断"].map(|n| fx.told_of(n).iter().map(|p| p[0].clone()).collect::<Vec<_>>());
         assert_eq!(told, [vec!["定时任务在等你", "Claude Code 做完了"], vec!["定时任务在等你"], vec![]], "{:?}", fx.popups());
     }
-}
-
-/// 模板带着协作的，会话当领队：它派完活就停下了，队员还在做的不算做完（关了它，队员也跟着没了）；队员停下来等人就是在等你。队员的改动没合进来的
-/// 说一声，留着，领队要了的（`swarm_commit`）cca 合进这一次的分支；收拾干净了，那次协作的记录也不留
-fn a_lead_and_its_workers(t: &mut Ctx) {
-    let fx = Fx::new(t);
-    fx.lead_template();
-    let prompt = "@start codex 戊 @sleep 5；@write 队员.txt 队员写的；@reply 写好了\n@start claude 乙 @write 二.txt 要的\n@take w2\n@reply 派出去了";
-    fx.task("拆开做", "拆活", prompt, &["--account", "甲"]);
-    let r = fx.once("拆开做");
-    assert_eq!((r["state"].str(), r["said"].str(), r["files"].i64()), ("done", "派出去了", 1), "{r}");
-    assert_eq!(fx.git(&["show", &format!("{}:二.txt", r["branch"].str())]).trim(), "要的");
-    let loose = r["text"].str();
-    assert!(loose.starts_with("队员 w1 的改动没合进来，在 ") && loose.ends_with("（没提交）"), "{r}");
-    let (lead, worker) = (fx.agents()[0].clone(), fx.agents()[1].clone());
-    assert!(strs(&lead["args"]).concat().contains("它们那里也没有人看着"), "{lead}");
-    assert!(Path::new(worker["cwd"].str()).join("队员.txt").exists() && worker["key"].str() == X, "{worker}");
-    // 它做完了（看板上有它的结果）才收场的；它做完了不弹，领队的那一条说了
-    let kept = fx.swarm_of(&r);
-    let board = json::parse(&fx.run(&["swarm-board", &kept, "--json"]).out).unwrap();
-    assert!(board["entries"].list().iter().any(|e| e["by"].str() == "w1" && e.to_string().contains("写好了")), "{board}");
-    fx.told(["Claude Code 做完了", "定时任务 拆开做 · 甲", "派出去了（改了 1 个文件，没收好，看这一次的记录）", "Glass"]);
-    assert!(fx.told_of("队员").is_empty(), "{:?}", fx.popups());
-    // 队员停在确认上：领队还在做的时候不叫你（它会去管），它也停下了才说；从队员的宿主推（手机上点开就是那个会话），说清楚要接进谁的会话
-    let prompt = "@start claude 乙 @sleep 1；@ask\n@until 领队停\n@reply 在等队员";
-    fx.task("要确认的", "拆活", prompt, &["--account", "甲"]);
-    fx.json(&["run", "要确认的", "--json"]);
-    let id = fx.swarm_of(&fx.state("要确认的", "working"));
-    let sid = wait_for("派出去了", secs(20), || {
-        fsx::read_json(fx.swarm_file(&id))["workers"].list().first().map(|w| w["sid"].str().to_string())
-    });
-    let mut near = Near::new(t, &fx.sb.cca, &sid);
-    wait_for("队员停下来了", secs(20), || {
-        let d = json::parse(&fx.run(&["swarm-list", "--json"]).out).unwrap();
-        d["swarms"].list().iter().any(|s| s["id"].str() == id && s["workers"].list()[0]["state"].str() == "ask")
-    });
-    std::thread::sleep(secs(2)); // 一秒问一圈：问到过了
-    assert_eq!((fx.runs("要确认的")[0]["state"].str(), fx.told_of("要确认的").len()), ("working", 0), "领队还在做");
-    fx.go("领队停");
-    let r = fx.state("要确认的", "ask");
-    let n = near.note();
-    assert_eq!((n["title"].str(), n["subtitle"].str()), ("Claude Code 在等你", "定时任务 要确认的 · 队员 w1"), "{n}");
-    assert_eq!(r["text"].str(), format!("接进队员 w1 的会话去答：{}", n["body"].str()));
-    assert!(!n["body"].str().is_empty() && r["live"].bool(), "{r}");
-    assert_eq!(fx.stored(r["id"].str())["who"].str(), format!("claude:{B}"));
-    drop(near);
-    // 接进去答了：队员接着做，这一次就又在做了；它做完了，这一次也就做完了
-    fx.attach(&sid, "<ask 1>", "@until 队员做\n@reply 答了", "<turn 2>");
-    fx.state("要确认的", "working");
-    fx.go("队员做");
-    let r = fx.over("要确认的");
-    assert_eq!((r["state"].str(), r["said"].str(), r["text"].is_null()), ("done", "在等队员", true), "{r}");
-    // 直接在你的文件夹里做的：没有单独的分支要合，队员的改动在哪照样说清楚
-    let prompt = "@start codex 戊 @write 三.txt 三；@reply 好了\n@reply 交出去了";
-    fx.task("直接做", "拆活", prompt, &["--account", "甲", "--branch", "off"]);
-    let r = fx.once("直接做");
-    assert_eq!((r["state"].str(), r["said"].str(), r["branch"].is_null()), ("done", "交出去了", true), "{r}");
-    let at = fsx::read_json(fx.swarm_file(&fx.swarm_of(&r)))["workers"].list()[0]["dir"].str().to_string();
-    assert!(r["text"].str().starts_with("队员 w1 的改动在 ") && r["text"].str().ends_with("（没提交）"), "{r}");
-    assert!(Path::new(&at).join("三.txt").exists() && !fx.repo.join("三.txt").exists(), "{at}");
-    fx.told(["Claude Code 做完了", "定时任务 直接做 · 甲", "交出去了（改动在队员的分支上，看这一次的记录）", "Glass"]);
-    // 一共弹了四条：三次的「做完了」、队员的「在等你」。队员的「做完了」没有单独弹
-    let all: Vec<String> = fx.popups().into_iter().map(|p| p[1].clone()).collect();
-    let want = ["定时任务 拆开做 · 甲", "定时任务 要确认的 · 队员 w1", "定时任务 要确认的 · 甲", "定时任务 直接做 · 甲"];
-    assert_eq!(all, if cfg!(target_os = "macos") { want.to_vec() } else { vec![] });
-    // 收拾掉了的那一次：协作的记录也没了；还留着队员的改动的那一次不动
-    wait_for("队员的会话都收场了", secs(20), || hosts_in(&fx.sb.cca).is_empty());
-    assert!(fx.swarm_file(&id).exists());
-    fx.ok(&["rm", "要确认的"]);
-    assert!(!fx.swarm_file(&id).exists(), "{r}");
-    assert!(fx.ok(&["rm", "拆开做"]).contains("这个文件夹没有删"));
-    assert!(Path::new(worker["cwd"].str()).join("队员.txt").exists() && fx.swarm_file(&kept).exists());
-}
-
-/// 几个队员都停下来等人：一个叫一次，写清楚还有谁；接进去答了一个，另一个还在等；都答了就接着做，做完了才算完
-fn workers_that_wait_for_you(t: &mut Ctx) {
-    let fx = Fx::new(t);
-    fx.lead_template();
-    let prompt = "@start claude 乙 @ask\n@start codex 戊 @until 问二；@ask\n@reply 等它们";
-    fx.task("一起问", "拆活", prompt, &["--account", "甲"]);
-    fx.json(&["run", "一起问", "--json"]);
-    let one = fx.state("一起问", "ask")["text"].str().to_string();
-    assert!(one.starts_with("接进队员 w1 的会话去答：") && !one.contains("w2"), "{one}");
-    fx.go("问二");
-    let r = fx.until("一起问", "第二个也停下来", |r| r["text"].str() != one);
-    assert_eq!((r["state"].str(), r["text"].str()), ("ask", format!("{one}；队员 w2 也在等你").as_str()), "{r}");
-    fx.attach(&fx.worker(&r, 0), "<ask 1>", "@reply 答一", "<done 2>");
-    let r = fx.until("一起问", "只剩第二个", |r| r["text"].str().starts_with("接进队员 w2 的会话去答"));
-    assert!(r["state"].str() == "ask" && !r["text"].str().contains("w1"), "{r}");
-    fx.attach(&fx.worker(&r, 1), "<ask 1>", "@until 答二\n@reply 答二", "<turn 2>");
-    fx.state("一起问", "working");
-    fx.go("答二");
-    let r = fx.over("一起问");
-    assert_eq!((r["state"].str(), r["said"].str(), r["text"].is_null()), ("done", "等它们", true), "{r}");
-    if cfg!(target_os = "macos") {
-        assert_eq!(["队员 w1", "队员 w2"].map(|w| fx.told_of(w).len()), [1, 1], "{:?}", fx.popups());
-    }
-}
-
-/// 领队做完了、快收场时有人让它的队员接着做：收场以前再问一圈，问到了就等它。把领队的会话结束了，队员先收场，改动才收：没合进来的写清楚在哪
-fn a_lead_that_ends(t: &mut Ctx) {
-    let mut fx = Fx::new(t);
-    // 队员很久才看一次领队还在不在，领队也很久才问一圈：下面说的都不是靠它们发现的
-    fx.sb.set_env("CCA_SWARM_CHECK", "600").set_env("CCA_JOB_AFTER", "6");
-    fx.lead_template();
-    let gone = |fx: &Fx, sid: &str| !fx.sb.cca.join("remote").join(format!("{}.json", &sid[..12])).exists();
-    fx.task("接着做", "拆活", "@start codex 戊 @reply 一\n@reply 派出去了", &["--account", "甲"]);
-    fx.json(&["run", "接着做", "--json"]);
-    let r = fx.state("接着做", "done");
-    let (lead, w1) = (r["sid"].str().to_string(), fx.worker(&r, 0));
-    fx.attach(&w1, "<done 1>", "@write 补.txt 补的\n@hang", "<hang 2>");
-    fx.state("接着做", "working");
-    assert_eq!(fx.run(&["remote-end", &lead[..12]]).code, 0);
-    let r = fx.over("接着做");
-    assert!(gone(&fx, &w1), "队员先收场");
-    // 做完过一次的：还是做完了
-    assert_eq!((r["state"].str(), r["said"].str(), r["code"].is_null()), ("done", "派出去了", true), "{r}");
-    assert!(r["text"].str().starts_with("队员 w1 的改动没合进来，在 ") && r["text"].str().ends_with("（没提交）"), "{r}");
-    // 一次都没做完的：领队自己那一份做完了，它说的照样记下
-    fx.task("结束", "拆活", "@start codex 戊 @write 半.txt 一半；@hang\n@reply 交出去了", &["--account", "甲"]);
-    fx.json(&["run", "结束", "--json"]);
-    let r = fx.state("结束", "working");
-    let lead = r["sid"].str().to_string();
-    fx.attach(&lead, "<done 1>", "", "");
-    let w1 = fx.worker(&r, 0);
-    fx.attach(&w1, "<hang 1>", "", "");
-    assert_eq!(fx.run(&["remote-end", &lead[..12]]).code, 0);
-    let r = fx.over("结束");
-    assert!(gone(&fx, &w1), "队员先收场");
-    assert_eq!((r["state"].str(), r["code"].str(), r["said"].str()), ("failed", "ended", "交出去了"), "{r}");
-    assert!(r["text"].str().contains("队员 w1 的改动没合进来，在 "), "{r}");
 }
 
 /// 做完以后有人接着聊：记着的还是没人时做出来的那一份，新的改动也收进去；聊到一半没了的也还是做完了。有人开着时不能删

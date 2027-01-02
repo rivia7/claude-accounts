@@ -2585,6 +2585,12 @@ out=$(run CCA_TTY="$(ans)" cca agy gemini alice 2>&1); rc=$?
 ok "cca agy gemini（4.0.23 的 Gemini 的 App 窗口，4.0.24 去掉了）：说一声去掉了、改开网页版（账号专属的 Chrome 里普通的窗口，不带 --app=），不当成给 agy 的参数起会话；还留着的「Gemini 别名」顺手删掉" '[ $rc -eq 0 ] && grep -F "https://gemini.google.com/" open.log | grep -qF -- "--user-data-dir=$AGD/chrome" && ! grep -qF -- "--app=" open.log && printf "%s" "$out" | grep -qF "Gemini 的 App 窗口已经去掉了，改用网页版打开" && printf "%s" "$out" | grep -qF "已用 alice@example.com 的浏览器实例打开 gemini.google.com（经 http://192.0.2.10:7902 → US-A）" && [ ! -e "$GWA" ]'
 runev cca gemini alice >/dev/null 2>&1; rc=$?
 ok "cca gemini（Claude 账号）：fail 的 unsupported，说 Gemini 的网页版用 cca agy web" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"unsupported\" and \"cca agy web\" in e[\"message\"]"'
+# cca swarm（多账号协作，4.2.9-beta.1 及以前有，已经去掉了）：名字留着。那时候开的会话关掉以前还会起它的 MCP 服务、看板的钩子：什么都不做，也不报错
+n0=$(cat claude.log codex.log agy.log 2>/dev/null | grep -c "^ARGS: ")
+runev cca swarm @alice --allow codex:dave >/dev/null 2>&1; rc=$?; e1=$(evq 'e["ev"] == "fail" and e["code"] == "unsupported" and e["message"].startswith("多账号协作已经去掉了")' && echo y)
+out=$(run cca codex swarm list 2>&1); rc2=$?; out3=$(run cca agy swarm 2>&1); rc3=$?
+o1=$(printf '{}' | run cca _swarm-hook 0123456789abcdef lead claude Stop 2>&1); r1=$?; o2=$(run cca _swarm-mcp 0123456789abcdef 0123456789abcdef 2>&1 </dev/null); r2=$?
+ok "cca swarm（多账号协作，去掉了）：三种工具的都说已经去掉了、以前留下的怎么收拾（App 里是 fail 的 unsupported），不当成给工具的一句话起会话；以前开的会话里写着的 _swarm-mcp、_swarm-hook 安静地退出" '[ $rc -eq 1 ] && [ "$e1" = y ] && [ $rc2 -eq 1 ] && printf "%s" "$out" | grep -qF "git worktree remove" && [ $rc3 -eq 1 ] && printf "%s" "$out3" | grep -q "多账号协作已经去掉了" && [ "$(cat claude.log codex.log agy.log 2>/dev/null | grep -c "^ARGS: ")" = "$n0" ] && [ $r1 -eq 0 ] && [ -z "$o1" ] && [ $r2 -eq 0 ] && [ -z "$o2" ]'
 # 折合金额：假 agy 在这次运行的日志里写下用的会话，往共享的会话库里写一次 Gemini 4 Neon 的回复（100 万输入、10 万输出、2 万缓存读）
 AGC=0a9c0de0-0000-4000-8000-00000000a6c1; printf '%s' "$AGC" > "$T/agy_cost"
 out=$(run CCA_TTY="$(ans)" cca agy @alice --version 2>&1); rc=$?
@@ -3678,123 +3684,12 @@ fgb1=$(ls "$G/antigravity-cli/brain" 2>/dev/null)
 ok "（收尾）检测会话的记录都删掉了（Claude Code、Codex、Antigravity 的：后面统计折合金额、会话用量的几节从没有检测会话开始），agy.json 也删了" 'fg_clean && [ "$fgb1" = "$fgb0" ] && [ ! -e "$AGJ" ] && [ "$(cfgv "\"agy\" in c")" = False ]'
 
 fi
-if sect 10f4 after 10f.end; then
-# 10f4. 多账号协作（docs/dev/swarm.md）：cca [codex] swarm @领队 --allow 工具:账号,… 开一次协作。用户圈定队员能用的账号（终端里按编号
-# 多选，附登录、套餐和额度；App 用 --allow）、同意一次（consent swarm，范围是圈定的账号和上限的摘要），领队照常起（run_account），多带 cca 的
-# MCP 服务（Claude Code 的 --mcp-config、--allowedTools；Codex 的 -c mcp_servers.cca_swarm.*）；Antigravity 当不了领队；领队退出时记下协作
-# 结束了。cca swarm list / stop / clean。队员是 MCP 服务起的（cca [codex|agy] @账号 -- …，带着 CCA_SWARM_WORKER）：这里查它们启动时多出来的
-# （信任工作目录、Claude Code 的 StopFailure 钩子）；MCP 服务、队员的会话宿主、等结果、看改动在 tests/swarm.rs（unit 一节）。
-# 账号：Claude 的 alice（领队）、kimi（第三方 API），ChatGPT 的 kimi（第三方 API）、dave，这一节加的 Gemini 的 alice（最后删掉）
-SWR="$T/swr"; SWW="$T/swr-w1"; mkdir -p "$SWR" "$SWW"
-run git -C "$SWR" init -q -b main && run git -C "$SWR" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m 起头
-SWRP=$(cd "$SWR" && pwd -P); SWWP=$(cd "$SWW" && pwd -P)
-swd() { ls -d "$H"/.cca/swarm/*/ 2>/dev/null | sed 's:/$::'; }   # 记着的协作的目录（一个一行）
-swhooks() { local ev; for ev in SessionStart UserPromptSubmit PostToolUse; do printf "%s" "$1" | grep -qF " swarm-hook $2 $ev; exec env " || return 1; done; }   # 启动参数 $1 里有看板的三个钩子（$2 是「编号 成员 工具」）
-run CCA_TTY="$(ans alice@example.com '' 1)" cca agy add >/dev/null 2>&1
-run CCA_TTY="$(ans good-ag1)" cca agy @alice --version >/dev/null 2>&1
-AGD=$(ls -d "$H"/.cca/agy/accounts/alice-example-com-* 2>/dev/null); AG="$AGD/gemini"
-out=$(run cca help 2>&1)
-ok "cca help 有「协作」一节：cca swarm 的参数、领队和队员、list / stop / clean" 'printf "%s" "$out" | grep -q "^协作（几个账号一起做一件事）" && printf "%s" "$out" | grep -qF "cca swarm [@领队] [--allow 工具:账号,…] [--max N]" && printf "%s" "$out" | grep -qF "cca swarm list [--json] | stop <协作> [队员] | clean <协作>"'
-# 不开的：都不起领队、不记协作
-: > claude.log
-o1=$(run cca agy swarm @alice --allow claude:alice 2>&1); r1=$?
-o2=$(runev cca swarm @alice 2>&1); r2=$?; e2=$(evq 'e["ev"] == "fail" and "要圈定队员能用的账号" in e["message"]' && echo y)
-o3=$(runev cca swarm --allow codex:dave 2>&1); r3=$?
-o4=$(run CCA_TTY="$(ans)" cca swarm @alice --allow codex:dave --max 9 2>&1); r4=$?
-o5=$(run CCA_TTY="$(ans)" cca swarm @alice --allow claude:alice 2>&1); r5=$?
-o6=$(run CCA_TTY="$(ans)" cca swarm @alice --allow gpt:dave 2>&1); r6=$?
-ok "cca swarm 不开的：Antigravity 当领队（说用 Claude Code 或 Codex）、App 里没说圈哪些账号（fail 事件）、没说领队、上限不在 1 到 8、圈了领队自己的账号、不认识的工具；都不起领队、不记协作" '[ $r1 -eq 1 ] && printf "%s" "$o1" | grep -q "Antigravity 当不了领队" && [ $r2 -eq 1 ] && printf "%s" "$o2" | grep -qF "要圈定队员能用的账号：--allow 工具:账号" && [ "$e2" = y ] && [ $r3 -eq 1 ] && printf "%s" "$o3" | grep -q "要说领队用哪个账号" && [ $r4 -eq 1 ] && printf "%s" "$o4" | grep -q "队员最多几个要在 1 到 8 之间" && [ $r5 -eq 1 ] && printf "%s" "$o5" | grep -q "领队自己的账号不能当队员" && [ $r6 -eq 1 ] && printf "%s" "$o6" | grep -q "没有 gpt 这种工具" && [ ! -s claude.log ] && [ -z "$(swd)" ]'
-# 在终端里开：没给 --allow 时按编号圈（三种工具的账号，领队自己的不列；不是编号、没有的编号再问），说清能用哪几个，问一次同意（默认同意）。
-# 假的领队（claude_swarm）照 --mcp-config 里的命令起协作的 MCP 服务：往看板上贴两条（一条几行）、问一次判别器
-: > claude.log
-printf '%s\n' '{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}' \
-	'{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "swarm_post", "arguments": {"text": "大家先别动 Cargo.lock"}}}' \
-	'{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "swarm_post", "arguments": {"text": "接口：\n- parse() -> Result\n- 错误放进 src/error.rs"}}}' \
-	'{"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "swarm_route", "arguments": {"task": "把 README 翻译成英文"}}}' > "$T/claude_swarm"
-out=$(cd "$SWR" && run COLUMNS=160 CCA_TTY="$(ans x 9 '3 4' y)" cca swarm @alice -- --version 2>&1); rc=$?
-swa=$(lastline ARGS); SD=$(swd); SID=$(basename "$SD"); SID8=${SID:0:8}; rm -f "$T/claude_swarm"
-ok "在终端里开协作：没给 --allow 时列出三种工具的账号（第三方 API 账号注明，领队自己的不列）按编号圈，不是编号、没有的编号再问；说清领队、上限、能用哪几个账号，问一次同意" '[ $rc -eq 3 ] && printf "%s" "$out" | grep -q "队员能用哪几个账号" && printf "%s" "$out" | grep -qE "^ +1\. Claude：kimi +第三方 API" && printf "%s" "$out" | grep -qE "^ +2\. ChatGPT：kimi +第三方 API" && printf "%s" "$out" | grep -qE "^ +3\. ChatGPT：dave" && printf "%s" "$out" | grep -qE "^ +4\. Gemini：alice@example.com" && ! printf "%s" "$out" | grep -q "Claude：alice" && printf "%s" "$out" | grep -q "「x」不是编号" && printf "%s" "$out" | grep -q "没有编号 9" && printf "%s" "$out" | grep -q "（Claude Code），队员最多 4 个，能用：" && printf "%s" "$out" | grep -qE "^ +ChatGPT dave" && printf "%s" "$out" | grep -qE "^ +Gemini alice@example.com$" && printf "%s" "$out" | grep -q "让领队用这几个账号开队员吗"'
-ok "领队照常起（经它自己的出口、配置目录），多带 cca 的 MCP 服务：--mcp-config（内联的 JSON：sh 起 swarm-mcp 编号 封记，CCA_HOME，alwaysLoad）和免确认的 --allowedTools=mcp__cca_swarm__*，用户的参数在最后" 'printf "%s" "$swa" | grep -qF -- "--mcp-config={\"mcpServers\": {\"cca_swarm\": {\"type\": \"stdio\", \"command\": \"/bin/sh\", \"args\": [\"-c\", " && printf "%s" "$swa" | grep -qF " swarm-mcp $SID " && printf "%s" "$swa" | grep -qF "\"env\": {\"CCA_HOME\": \"$H/.cca\"}, \"alwaysLoad\": true}}}" && printf "%s" "$swa" | grep -qE " --allowedTools=mcp__cca_swarm__\* --version$"'
-ok "领队的 --settings 带着看板的三个钩子（SessionStart 给快照，UserPromptSubmit、PostToolUse 给新的；辅助程序直接起 swarm-hook 编号 lead claude 事件，不在了退回 cca _swarm-hook），和 cca 别的钩子并在一起" 'swhooks "$swa" "$SID lead claude" && printf "%s" "$swa" | grep -qF " _swarm-hook $SID lead claude PostToolUse\"" && printf "%s" "$swa" | grep -qF "\"PostToolUse\": [{\"hooks\": [{\"type\": \"command\", \"command\": "'
-ok "协作记在 ~/.cca/swarm/<编号>/swarm.json（目录 700、文件 600）：领队、仓库、圈定的账号、上限、起会话要的环境（别的不记）；领队退出时记下结束了，没有队员时什么都不说" '[ "$(printf "%s\n" "$SD" | grep -c .)" = 1 ] && [ "$(stat -f %Lp "$SD")" = 700 ] && [ "$(stat -f %Lp "$SD/swarm.json")" = 600 ] && jok "d[\"lead\"][\"tool\"] == \"claude\" and d[\"ended\"] is True and [a[\"tool\"] for a in d[\"allow\"]] == [\"codex\", \"agy\"] and d[\"max\"] == 4 and d[\"repo\"] == \"$SWRP\" and d[\"workers\"] == [] and \"HOME\" in d[\"env\"] and \"CCA_HELPER\" in d[\"env\"] and \"CCA_T\" not in d[\"env\"]" < "$SD/swarm.json" && ! printf "%s" "$out" | grep -q "队员都结束了"'
-# 注入的 MCP 服务能起（照 --mcp-config 里的命令）：不是从领队下面起的，工具都不给用
-swm=$(printf "%s" "${swa#*--mcp-config=}" | sed 's/ --allowedTools=.*//' | "$TESTBIN" val -f d=- -- 'd["mcpServers"]["cca_swarm"]["args"][1]')
-swo=$(printf '%s\n' '{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}' '{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "swarm_accounts", "arguments": {}}}' | run /bin/sh -c "$swm" 2>&1)
-ok "--mcp-config 里的命令起得来（辅助程序的 swarm-mcp）：握手说自己是 cca-swarm；不是从起领队的那个 cca 下面起的（冒充的），工具都不给用" 'printf "%s\n" "$swo" | head -n 1 | grep -qF "\"serverInfo\": {\"name\": \"cca-swarm\"" && printf "%s\n" "$swo" | sed -n 2p | grep -qF "\"isError\": true" && printf "%s\n" "$swo" | sed -n 2p | grep -q "不是这次协作的领队"'
-# 看板（PROTOCOL 9.6）：领队经它的 MCP 服务贴的记在协作的看板上；cca swarm board 只读（人在四端只看、不贴）
-swmo=$(cat "$T/claude_swarm.out" 2>/dev/null); rm -f "$T/claude_swarm.out"
-sb=$(run cca swarm board "$SID8" 2>&1); sbj=$(run cca swarm board "$SID8" --json 2>/dev/null); sbe=$(run cca swarm board "$SID8" --entry 2 --json 2>/dev/null)
-sbt=$(run cca swarm board "$SID8" --entry 2 2>&1); sb9=$(run cca swarm board "$SID8" --entry 9 2>&1); r9=$?; sbs=$(run cca swarm board "$SID8" --since 2 2>&1)
-printf '%s' "$sbj" > "$GF/swarm_board.json"; printf '%s' "$sbe" > "$GF/swarm_board_entry.json"   # App 的契约测试（10h.app）解码它们
-ok "领队经注入的 MCP 服务（领队的进程在它上面）用得了看板的工具：贴的两条是 #1、#2，判别器只给建议（不贴看板）" '[ "$(printf "%s\n" "$swmo" | grep -c .)" = 4 ] && ! printf "%s" "$swmo" | grep -qF "\"isError\": true" && printf "%s\n" "$swmo" | sed -n 4p | grep -qF "advice_only"'
-ok "cca swarm board 协作：给人看的一条一行（几点几分、#编号、谁 → 给谁；几行的压成一行，说全文另存着）；--entry N 是那一条的全文，没有的编号说清楚；--since N 以后没有新的照实说" 'printf "%s" "$sb" | grep -qE "^[0-9]{2}:[0-9]{2}  #1 lead：大家先别动 Cargo.lock$" && printf "%s" "$sb" | grep -qE "^[0-9]{2}:[0-9]{2}  #2 lead：接口： ?- parse\(\) -> Result ?- 错误放进 src/error.rs（全文 swarm_board #2）$" && [ "$(printf "%s\n" "$sb" | grep -c .)" = 2 ] && [ "$sbt" = "$(printf "接口：\n- parse() -> Result\n- 错误放进 src/error.rs")" ] && [ $r9 -eq 1 ] && printf "%s" "$sb9" | grep -q "看板上没有 #9" && [ "$sbs" = "看板上 #2 以后没有新的" ]'
-ok "cca swarm board --json 给 App（kind swarm_board、latest、entries 照先后）；--entry N --json 包着那一条和它的全文（kind swarm_board_entry）" 'printf "%s" "$sbj" | jok "d[\"kind\"] == \"swarm_board\" and d[\"id\"] == \"$SID\" and d[\"latest\"] == 2 and [e[\"n\"] for e in d[\"entries\"]] == [1, 2] and [e[\"by\"] for e in d[\"entries\"]] == [\"lead\", \"lead\"] and [e[\"full\"] for e in d[\"entries\"]] == [False, True] and d[\"entries\"][0][\"to\"] == \"\"" && printf "%s" "$sbe" | jok "d[\"kind\"] == \"swarm_board_entry\" and d[\"entry\"][\"n\"] == 2 and d[\"entry\"][\"full_text\"].startswith(\"接口：\n- parse()\")"'
-# 判别器（只读，不贴看板）、偏好表（改的不用同意：result 事件 swarm_updated）
-srh=$(run cca swarm route "把 README 翻译成英文" --swarm "$SID8" 2>&1); srj=$(run cca swarm route "修 parse() 的 bug" --kind code --swarm "$SID8" --json 2>/dev/null)
-sbl=$(run cca swarm board "$SID8" --json 2>/dev/null | "$TESTBIN" val -f d=- -- 'd["latest"]' 2>/dev/null)
-srs=$(run cca swarm route --show --json 2>/dev/null); printf '%s' "$srs" > "$GF/swarm_route.json"
-o1=$(runev cca swarm route --set text codex:gpt-6.2-sol,claude:fable 2>&1); r1=$?; e1=$(evq 'e["ev"] == "result" and e["code"] == "swarm_updated" and "（text）先 Codex · " in e["message"]' && echo y)
-srs2=$(run cca swarm route --show --json 2>/dev/null); o2=$(run cca swarm route --set poetry claude:fable 2>&1); r2=$?
-o3=$(run cca swarm route --reset 2>&1); r3=$?; srs3=$(run cca swarm route --show --json 2>/dev/null)
-ok "cca swarm route 活：照关键词归类（给人看的几行：归为哪一类、适不适合 Claude Code、圈定的账号排好的先后）；--kind 给类、--json 给 App（只是建议）；看板上什么都没贴" 'printf "%s" "$srh" | head -n 1 | grep -qF "归为「纯文字（写、改、翻译、总结、抽取）」（text） · 照关键词猜的" && printf "%s" "$srh" | grep -qE "^  1\. " && printf "%s" "$srj" | jok "d[\"kind\"] == \"code\" and d[\"kind_by\"] == \"lead\" and d[\"claude_code\"] == \"yes\" and d[\"advice_only\"] is True and d[\"judge\"] == \"builtin\" and sorted(c[\"tool\"] for c in d[\"candidates\"]) == [\"agy\", \"codex\"]" && [ "$sbl" = 2 ]'
-ok "cca swarm route --show --json：六类、cca 默认的那一份（code 先 Claude Code 的 Fable、Opus，text 先 Antigravity 的 Gemini 4 Carbon）；--set 改一类（App 里是 result 事件 swarm_updated）、认不出的类不改、--reset 回到默认的" 'printf "%s" "$srs" | jok "d[\"kind\"] == \"swarm_route\" and d[\"custom\"] is False and [k[\"kind\"] for k in d[\"kinds\"]] == [\"code\", \"review\", \"text\", \"research\", \"vision\", \"reason\"] and [m[\"model\"] for m in d[\"kinds\"][0][\"models\"]] == [\"fable\", \"opus\"] and [m[\"model\"] for m in d[\"kinds\"][2][\"models\"]] == [\"gemini-4-carbon\"]" && [ $r1 -eq 0 ] && [ "$e1" = y ] && printf "%s" "$srs2" | jok "d[\"custom\"] is True and [m[\"tool\"] for m in d[\"kinds\"][2][\"models\"]] == [\"codex\", \"claude\"]" && [ $r2 -eq 1 ] && printf "%s" "$o2" | grep -q "没有 poetry 这一类" && [ $r3 -eq 0 ] && printf "%s" "$o3" | grep -q "回到 cca 默认的了" && printf "%s" "$srs3" | jok "d[\"custom\"] is False" && [ ! -e "$H/.cca/swarm-route.json" ]'
-# App 里开（runev：不在终端里）：先回 consent 事件（范围是圈定的账号和上限的摘要），App 带着 CCA_GRANT 再来一次才起领队
-: > claude.log
-o1=$(cd "$SWR" && runev cca swarm @alice --allow codex:dave,agy:alice --max 2 -- --version 2>&1); r1=$?
-swsc=$("$TESTBIN" val -l e="$T/ev.jsonl" -- '[x["scope"] for x in e if x["ev"] == "consent" and x["item"] == "swarm"][0]' 2>/dev/null)
-e1=$(evq 'e["ev"] == "consent" and e["item"] == "swarm" and e["default"] == "yes" and "能用的账号：ChatGPT dave" in e["detail"] and "最多同时开 2 个" in e["detail"]' && echo y)
-o2=$(cd "$SWR" && runev CCA_GRANT="swarm:$swsc" cca swarm @alice --allow agy:alice,codex:dave --max 2 -- --version 2>&1); r2=$?
-ok "App 里开协作：先回 consent 事件（item swarm，范围是圈定的账号和上限的摘要，说明里列着能用的账号和上限），不起领队；带着 CCA_GRANT（圈的先后不同也是同一个范围）再来一次才起" '[ $r1 -eq 1 ] && [ "$e1" = y ] && printf "%s" "$swsc" | grep -Eqx "[0-9a-f]{16}" && [ "$(grep -c "^ARGS: " claude.log)" = 1 ] && [ $r2 -eq 3 ] && lastline ARGS | grep -qF -- "--allowedTools=mcp__cca_swarm__*" && [ "$(swd | grep -c .)" = 2 ]'
-# Codex 当领队（交互的会话，像 0.175.0：认 -c hooks={…}，带上看板的钩子和它们的信任记录；codex_nosession：只记参数、不写会话）
-: > codex.log; echo 0.175.0 > "$T/codex_version"; touch "$T/codex_nosession"; rm -f "$H/.cca/codex/probe.json"
-out=$(cd "$SWR" && run CCA_TTY="$(ans y)" cca codex swarm @dave --allow claude:kimi --max 1 -- 修一下 parse 2>&1)
-swc=$(lastline ARGS codex.log); CID=$(printf "%s" "$swc" | sed -n 's/.* swarm-mcp \([0-9a-f]\{16\}\) .*/\1/p')
-swcp=$("$TESTBIN" val -f "j=$H/.cca/codex/probe.json" 'j["hooks"]' 2>/dev/null); rm -f "$T/codex_version" "$T/codex_nosession" "$H/.cca/codex/probe.json"
-ok "Codex 当领队：一样问过同意后照常起，多带 cca 的 MCP 服务（-c mcp_servers.cca_swarm.*：sh 起 swarm-mcp、CCA_HOME、一次调用的时限比等队员最长的久、它的工具不用批准）" 'printf "%s" "$swc" | grep -qF -- "-c mcp_servers.cca_swarm.command=\"/bin/sh\" -c mcp_servers.cca_swarm.args=[\"-c\", " && printf "%s" "$swc" | grep -qF -- "-c mcp_servers.cca_swarm.env={CCA_HOME=\"$H/.cca\"} -c mcp_servers.cca_swarm.tool_timeout_sec=3700 -c mcp_servers.cca_swarm.default_tools_approval_mode=\"approve\"" && printf "%s" "$swc" | grep -q " swarm-mcp [0-9a-f]\{16\} [0-9a-f]\{16\}"'
-ok "Codex 的领队：认 -c hooks 的版本（探测时带着它问 features list，探测结果里 hooks 是 true）带上看板的三个钩子和算好的信任记录（不弹「Hooks need review」），只管这一次、不写进 config.toml" '[ -n "$CID" ] && [ "$swcp" = True ] && printf "%s" "$swc" | grep -qF -- "-c hooks={SessionStart=[{hooks=[{type=\"command\",command=\"" && swhooks "$swc" "$CID lead codex" && printf "%s" "$swc" | grep -qF ",state={\"/<session-flags>/config.toml:post_tool_use:0:0\"={trusted_hash=\"sha256:" && ! grep -q "swarm-hook" "$H/.codex/config.toml" 2>/dev/null'
-# 列出来、结束、清掉
-sl=$(run COLUMNS=200 cca swarm list 2>&1); slj=$(run cca swarm list --json 2>/dev/null)
-printf '%s' "$slj" > "$GF/swarm_list.json"   # App 的契约测试（10h.app）解码它（PROTOCOL 9.6）
-ok "cca swarm list：记着的协作（编号、已结束、领队和它的程序、文件夹）；--json 给 App（swarms 一项一次协作）" 'printf "%s" "$sl" | grep -qE "^$SID  已结束  领队 .+ · Claude Code  $SWRP$" && printf "%s" "$sl" | grep -qE "^[0-9a-f]{16}  已结束  领队 .+ · Codex  $SWRP$" && printf "%s" "$slj" | jok "len(d[\"swarms\"]) == 3 and [s[\"active\"] for s in d[\"swarms\"]] == [False, False, False] and \"$SID\" in [s[\"id\"] for s in d[\"swarms\"]]"'
-o1=$(runev cca swarm stop "$SID8" 2>&1); r1=$?; e1=$(evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"swarm_stop\" and e[\"scope\"] == \"$SID\" and e[\"default\"] == \"no\" and \"协作 ${SID8}（已结束；领队 \" in e[\"detail\"]" && echo y)
-o2=$(run CCA_TTY="$(ans '')" cca swarm stop "$SID8" 2>&1); r2=$?
-o3=$(runev CCA_GRANT="swarm_stop:$SID" cca swarm stop "$SID8" 2>&1); r3=$?; e3=$(evq 'e["ev"] == "result" and e["code"] == "swarm_updated"' && echo y)
-o4=$(run cca swarm stop zzzz 2>&1); r4=$?
-ok "cca swarm stop 协作：先问（默认不结束，App 里是 consent 事件 swarm_stop、范围是完整的编号）；同意了结束（result 事件 swarm_updated）；没有这个编号的说清楚" '[ $r1 -eq 1 ] && [ "$e1" = y ] && [ $r2 -eq 1 ] && printf "%s" "$o2" | grep -q "没有结束" && [ $r3 -eq 0 ] && [ "$e3" = y ] && [ $r4 -eq 1 ] && printf "%s" "$o4" | grep -q "没有编号以 zzzz 开头的协作"'
-o1=$(runev cca swarm clean "$SID8" 2>&1); r1=$?; e1=$(evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"swarm_clean\" and e[\"scope\"] == \"$SID\" and e[\"default\"] == \"yes\"" && echo y)
-o2=$(run CCA_TTY="$(ans y)" cca swarm clean "$SID8" 2>&1); r2=$?
-ok "cca swarm clean 协作：先问（App 里是 consent 事件 swarm_clean）；没有队员的协作清掉记录" '[ $r1 -eq 1 ] && [ "$e1" = y ] && [ $r2 -eq 0 ] && printf "%s" "$o2" | grep -q "清好了：协作 $SID 的记录也删了" && [ ! -e "$SD" ] && [ "$(swd | grep -c .)" = 2 ]'
-# 队员：MCP 服务起的 cca [codex|agy] @账号 -- …，带着 CCA_SWARM_WORKER=编号:名字[:sf]（在 worktree 里，无头的会话没人点「信任这个文件夹」）
-run CCA_TTY="$(ans)" cca @kimi --version >/dev/null 2>&1; swl0=$(cfgv 'c.get("last")')   # 用户自己上次起的是 kimi
-: > claude.log; : > agy.log
-sw0=$(trust_ok "$AJ" "$SWWP" && echo y)
-(cd "$SWW" && run CCA_REMOTE=1 CCA_SWARM_WORKER=0123456789abcdef:w1:sf CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1)
-swa=$(lastline ARGS)
-(cd "$SWW" && run CCA_REMOTE=1 CCA_SWARM_WORKER=0123456789abcdef:w1 CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1)
-swa2=$(lastline ARGS)
-# Antigravity 的队员像 MCP 服务起的那样（-- --mode accept-edits …）：干活的会话才带 --settings，--version 不算
-(cd "$SWW" && run CCA_TTY="$(ans)" cca agy @alice -- --mode accept-edits >/dev/null 2>&1); swge0=$(lastline ENV agy.log)
-(cd "$SWW" && run CCA_SWARM_WORKER=0123456789abcdef:w2 CCA_TTY="$(ans)" cca agy @alice -- --mode accept-edits >/dev/null 2>&1)
-swg=$(lastline ARGS agy.log); swge=$(lastline ENV agy.log)
-swl1=$(cfgv 'c.get("last")')
-ok "队员不记上次用的（账号是领队点的，不是用户挑的）：Claude 上次用的还是用户自己起的 kimi，队员的 alice 不算" 'printf "%s" "$swl0" | grep -q kimi && [ "$swl1" = "$swl0" ]'
-ok "Claude Code 的队员：工作目录先记上信任过（平常起会话不记）；认 StopFailure 的版本（CCA_SWARM_WORKER 最后是 :sf）多带这个钩子（额度用完时 Claude Code 发它、不发 Stop），不认的不带（不认识的事件会挡住启动）" '[ -z "$sw0" ] && trust_ok "$AJ" "$SWWP" && printf "%s" "$swa" | grep -qF "\"StopFailure\": [{\"hooks\": " && printf "%s" "$swa2" | grep -qF "\"Stop\": [{\"hooks\": " && ! printf "%s" "$swa2" | grep -q "StopFailure"'
-ok "Antigravity 的队员：--settings 的 trustedWorkspaces 里加上工作目录（不然 agy 在 worktree 里先问信任不信任）；permissions.allow 里放行 worktree 里看板插件的 MCP 服务（accept-edits 下 MCP 工具也要确认）" 'printf "%s" "$swg" | grep -qF "\"trustedWorkspaces\": [\"$SWWP\"]" && printf "%s" "$swg" | grep -qF "\"mcp(cca-swarm_cca_swarm/*)\""'
-ok "Claude Code 的队员：--settings 带着看板的三个钩子（成员是它的名字），和 StopFailure 并在一起" 'swhooks "$swa" "0123456789abcdef w1 claude" && swhooks "$swa2" "0123456789abcdef w1 claude"'
-ok "队员在终端里说在不在干活（它的会话宿主照着认，接进去答了它接着干也看得出来）：Claude Code 的终端标题打开，用户自己关掉了的也是；Antigravity 带 AGY_CLI_OSC7501=on，平常起的不带" 'printf "%s" "$swa" | grep -qF "\"env\": {\"CLAUDE_CODE_DISABLE_TERMINAL_TITLE\": \"\"}" && printf "%s" "$swge0" | grep -q " AGY_CLI_OSC7501=unset " && printf "%s" "$swge" | grep -q " AGY_CLI_OSC7501=on "'
-# 收尾：删掉加的 Gemini 账号、agy.json 和协作的记录；Claude 上次用的换回 alice（这一节以前是它）
-run CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1
-run CCA_TTY="$(ans y)" cca agy rm alice >/dev/null 2>&1
-rm -rf "$AGJ" "$H/.cca/agy" "$H/.cca/swarm" "$SWR" "$SWW"; "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c.pop("agy", None)'
-run cca ls >/dev/null 2>&1
-
-fi
 if sect 10f5 after 10f.end; then
 # 10f5. 并行评审（docs/dev/review.md）：cca reviewer 选好由哪个 ChatGPT / Gemini 账号评审，启动时加了 --review 的交互的 Claude Code 会话带上 cca 的 mod
 # （--plugin-dir）和这台机器上的接收进程（CCA_REVIEW_SOCK），每做完一轮由它经 cca codex|agy @账号 -- app-server|acp 请那个账号看。这里查真的 cca 起的两头：会话多带的
 # 参数和环境、评审的那个进程的限制（命令在沙箱里，只写得了项目的副本和它的 TMPDIR；加不上就不启动）。假的 claude 扮演 mod（$T/review_post 里一行一个请求，收到的回话记进 claude.log），假的
 # Codex、agy 照记录里写的说（tests/tool/fake/reviewer.rs，收到的记在 review.log）。接收进程自己的行为在 tests/review.rs（unit 一节）。
-# 账号：Claude 的 alice（被评审的），ChatGPT 的 dave，这一节加的 Gemini 的 alice（最后删掉，同 10f4）。
+# 账号：Claude 的 alice（被评审的），ChatGPT 的 dave，这一节加的 Gemini 的 alice（最后删掉）。
 # 评审的那个进程只带白名单里的环境（没有沙箱的 CCA_T 这些）：review-open 的 CCA_SELF 换成 $T/rvself，它补上 run 的那一份再运行 cca；$T/rv_broken 在时
 # 它的辅助程序换成 $T/rvbroken：算启动参数（限制在里面）那一步没跑成
 { echo '#!/bin/bash'; run /bin/bash -c 'export -p' | grep -Ev ' (OLDPWD|PWD|SHLVL|_)(=|$)'; echo '[ ! -f "$CCA_T/rv_broken" ] || export CCA_HELPER="$CCA_T/rvbroken"'; echo 'echo "TMPDIR=${TMPDIR-unset}" >> "$CCA_T/rvself.log"'; echo 'exec cca "$@"'; } > "$T/rvself"
@@ -3848,31 +3743,30 @@ o1=$(run CCA_HELPER="$T/rvhelper" CCA_TTY="$(ans)" cca @alice --review --version
 touch "$T/claude_nomod"; rm -f "$H/.cca/review/checked.json"; rv '甲'; o2=$rvo; r2=$rvrc; a2=$rva; rm -f "$T/claude_nomod" "$H/.cca/review/checked.json"   # 核对的结果照程序文件记着：换回认 mod 的，重新核对
 rvf=; rv '乙' CCA_REVIEW_SOCK=/elsewhere.sock CCA_REVIEW_JOB=/elsewhere.job; o4=$rvo; a4=$rva; r4=$rvrc; s4=$rvs$rvn; g4=$(grep -c "^REVIEW: " claude.log)
 ok "选好了由谁评审，启动时没带 --review 的会话也不评审：不带 mod，别的会话的 CCA_REVIEW_SOCK、CCA_REVIEW_JOB 也不带进去，什么都不说" 'cfgok "c[\"reviewer\"].startswith(\"agy:\")" && ! printf "%s" "$a4" | grep -q -- "--plugin-dir" && [ $r4 -eq 3 ] && [ -z "$s4" ] && [ "$g4" = 0 ] && ! printf "%s" "$o4" | grep -q "评审"'
-# --review 写在哪都认（@账号 的前面、后面，codex 的前面，cca swarm 的领队），不交给工具；-- 后面的是给工具的，原样交。Codex 的会话是启动参数里的两个钩子
-#（codex_version、codex_nosession 同 10f4）；协作的领队在当前文件夹里开，记的那一份最后删掉
+# --review 写在哪都认（@账号 的前面、后面，codex 的前面），不交给工具；-- 后面的是给工具的，原样交。Codex 的会话是启动参数里的两个钩子
+#（codex_version 0.175.0：像认 -c hooks={…} 的那些版本；codex_nosession：只记参数、不写会话）
 rm -f "$T/review_post"; : > claude.log; : > codex.log
 run CCA_HELPER="$T/rvhelper" CCA_TTY="$(ans)" cca --review @alice -- --review >/dev/null 2>&1; a5=$(lastline ARGS); g5=$(grep -c "^REVIEW: " claude.log)
-run CCA_HELPER="$T/rvhelper" CCA_TTY="$(ans y)" cca swarm @alice --review --allow codex:dave -- 你好 >/dev/null 2>&1; a6=$(lastline ARGS); g6=$(grep -c "^REVIEW: " claude.log)
 echo 0.175.0 > "$T/codex_version"; touch "$T/codex_nosession"; rm -f "$H/.cca/codex/probe.json"; run cca codex reviewer claude:alice >/dev/null 2>&1
 run CCA_TTY="$(ans)" cca codex @dave >/dev/null 2>&1; c0=$(lastline ARGS codex.log)
 run CCA_TTY="$(ans)" cca --review codex @dave >/dev/null 2>&1; c1=$(lastline ARGS codex.log)
 run CCA_TTY="$(ans)" cca codex @dave --review -- --review >/dev/null 2>&1; c2=$(lastline ARGS codex.log)
 rvh() { printf '%s' "$1" | grep -qF "review-hook codex UserPromptSubmit" && printf '%s' "$1" | grep -qF "review-hook codex Stop"; }   # 参数里有评审的两个钩子
-ok "--review 写在 @账号 的前面、后面都认，协作的领队也能带；不交给 Claude Code，-- 后面的那一个原样交" '[ "$g5" = 1 ] && printf "%s" "$a5" | grep -qE -- "--plugin-dir=[^ ]+\.mod .*--review$" && [ "$(printf "%s" "$a5" | grep -o -- "--review" | grep -c .)" = 1 ] && [ "$g6" = 2 ] && printf "%s" "$a6" | grep -qF -- "--plugin-dir=" && printf "%s" "$a6" | grep -qF -- "--allowedTools=mcp__cca_swarm__*" && ! printf "%s" "$a6" | grep -q -- "--review"'
+ok "--review 写在 @账号 的前面、后面都认，不交给 Claude Code，-- 后面的那一个原样交" '[ "$g5" = 1 ] && printf "%s" "$a5" | grep -qE -- "--plugin-dir=[^ ]+\.mod .*--review$" && [ "$(printf "%s" "$a5" | grep -o -- "--review" | grep -c .)" = 1 ]'
 ok "Codex 的会话一样：带了 --review（写在 codex 前面也认）的启动参数里才有评审的两个钩子，没带的没有" '[ -n "$c0" ] && ! printf "%s" "$c0" | grep -q "review-hook" && rvh "$c1" && ! printf "%s" "$c1" | grep -q -- "--review" && rvh "$c2" && [[ "$c2" == *" --review" ]]'
 run cca codex reviewer off >/dev/null 2>&1; rm -f "$T/codex_version" "$T/codex_nosession" "$H/.cca/codex/probe.json"
 # 没选由谁评审：带 --review 的不启动，说怎么选（不等登录、检测出口以后）
 o3=$(runev cca reviewer off 2>&1); r3=$?; e3=$(evq 'e["ev"] == "result" and e["code"] == "reviewer" and "不请评审了" in e["message"]' && echo y); : > claude.log; : > codex.log
 o6=$(runev cca @alice --review 2>&1); r6=$?; e6=$(evq 'e["ev"] == "fail" and e["message"].startswith("还没选 Claude Code 的会话由谁评审：先运行 cca reviewer codex[:账号]")' && echo y)
-o7=$(run CCA_TTY="$(ans)" cca codex @dave --review 2>&1); r7=$?; o8=$(run CCA_TTY="$(ans)" cca swarm @alice --review --allow codex:dave 2>&1); r8=$?
-ok "没选由谁评审时（off 以后，result 事件 reviewer）带 --review 启动：不启动，说先用哪条命令选（App 里是 fail 事件）；Codex 的会话、协作的领队一样" '[ $r3 -eq 0 ] && [ "$e3" = y ] && cfgok "\"reviewer\" not in c and \"reviewer_codex\" not in c" && [ $r6 -eq 1 ] && [ "$e6" = y ] && [ $r7 -eq 1 ] && printf "%s" "$o7" | grep -qF "还没选 Codex 的会话由谁评审：先运行 cca codex reviewer claude[:账号]" && [ $r8 -eq 1 ] && printf "%s" "$o8" | grep -qF "还没选 Claude Code 的会话由谁评审" && [ ! -s claude.log ] && ! grep -q "^ARGS: .*notify" codex.log'
+o7=$(run CCA_TTY="$(ans)" cca codex @dave --review 2>&1); r7=$?
+ok "没选由谁评审时（off 以后，result 事件 reviewer）带 --review 启动：不启动，说先用哪条命令选（App 里是 fail 事件）；Codex 的会话一样" '[ $r3 -eq 0 ] && [ "$e3" = y ] && cfgok "\"reviewer\" not in c and \"reviewer_codex\" not in c" && [ $r6 -eq 1 ] && [ "$e6" = y ] && [ $r7 -eq 1 ] && printf "%s" "$o7" | grep -qF "还没选 Codex 的会话由谁评审：先运行 cca codex reviewer claude[:账号]" && [ ! -s claude.log ] && ! grep -q "^ARGS: .*notify" codex.log'
 # 带着 CCA_REVIEWER 的是评审的那个进程（agent.rs 起的；工具的环境里 child_env 去掉了它，别的会话漏不进来）：找不到它干活的副本就是加不上限制，
 # 不启动（Claude Code 也能当评审以后，三种工具一样）
 rv '丙' CCA_REVIEWER=0a1b2c3d; o5=$rvo; r5=$rvrc; n5=$(grep -c "^ARGS: " claude.log)
 ok "带了 --review 也评审不了的会话照常启动，说一句为什么没有：--version 这类不是交互的、不支持 mod 的 Claude Code；带着 CCA_REVIEWER（评审的那个进程才有）、找不到它干活的副本的不启动，说为什么" '! printf "%s" "$a1$a2" | grep -qE -- "--plugin-dir|--review" && printf "%s" "$o1" | grep -q "这个会话没有并行评审：它不是交互的会话" && [ $r2 -eq 3 ] && printf "%s" "$o2" | grep -q "这个会话没有并行评审：这一版 Claude Code 不支持 mod" && [ $r5 -eq 1 ] && [ "$n5" = 0 ] && printf "%s" "$o5" | grep -qF "没有给它干活的文件夹"'
-# 收尾：同 10f4
+# 收尾：删掉加的 Gemini 账号、agy.json 和评审留下的；Codex 上次用的换回来
 run CCA_TTY="$(ans y)" cca agy rm alice >/dev/null 2>&1
-rm -rf "$AGJ" "$H/.cca/agy" "$H/.cca/review" "$H/.cca/swarm" "$T/rvself" "$T/rvself.log" "$T/rvhelper" "$T/rvbroken" "$T/review_post" "$T/review.log" "$T/review_talks" "$T/claude-validate.log"
+rm -rf "$AGJ" "$H/.cca/agy" "$H/.cca/review" "$T/rvself" "$T/rvself.log" "$T/rvhelper" "$T/rvbroken" "$T/review_post" "$T/review.log" "$T/review_talks" "$T/claude-validate.log"
 "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c.pop("agy", None); c["codex"]["last"] = "'"$rvl"'"'
 run cca ls >/dev/null 2>&1
 
@@ -5361,7 +5255,7 @@ bs_quit "$P2"; rm -f "$T/app_real"
 cp "$T/tbl.bak" "$H/.cca/accounts.json"; cp "$T/cfg.bak" "$H/.cca/config.json"; rm -rf "$H/.cca/teams"; run CCA_YES=1 cca router sync -y >/dev/null 2>&1 </dev/null
 rm -rf "$H/.cca/kernels" "$H/.cca/teams" "$CS" "$SF"
 fi
-if sect 10h.app after 3 with swift 3e 10f.use 10f2.app 10f2.resume 10f2.note 10f3 10f3.lim 10f3.skip 10f3.codex 10f4 10f6 10g 10g.state 10g.ev 10g.team 10g.sess 10g.cost 10h 10h.form 10h.web; then
+if sect 10h.app after 3 with swift 3e 10f.use 10f2.app 10f2.resume 10f2.note 10f3 10f3.lim 10f3.skip 10f3.codex 10f6 10g 10g.state 10g.ev 10g.team 10g.sess 10g.cost 10h 10h.form 10h.web; then
 # 10h.app. 上面各节存在 $GF 里的 cca 的真实输出交给 App 的契约测试解码；App 真正的答案管道、伪终端对真的 cca 各走一遍
 if picked all; then   # 全量时各节该存的都要在：少一份（改了名、没走到那一步），契约测试就少查一份，不会说
 	gfm=$(grep -oE '\$GF/[a-z0-9_]+\.jsonl?' "$D/regress.sh" | sed 's/.*\///' | sort -u | while IFS= read -r f; do [ -s "$GF/$f" ] || printf ' %s' "$f"; done)
@@ -6428,16 +6322,6 @@ run cca remote dirs rm "$H/work" >/dev/null 2>&1
 out=$(run cca remote template 2>&1); out2=$(run CCA_TTY="$(ans "")" cca remote template add --name 等授权 --tool codex -- 2>&1); rc2=$?
 run cca remote template rm 等授权 >/dev/null 2>&1; run cca remote dirs add "$H/work" >/dev/null 2>&1; rc3=$?
 ok "一个授权目录都没有：启动时选项目的模板用不了，cca remote template 说怎么加（写了文件夹的不受影响）；加模板时回车不授权，照样存好、说加了才起得了" 'printf "%s" "$out" | sed -n 1p | grep -q "^${LT1}  修 bug .*还没有授权目录（加一个：cca remote dirs add 文件夹）" && ! printf "%s" "$out" | sed -n 2p | grep -q "授权目录" && [ $rc2 -eq 0 ] && printf "%s" "$out2" | grep -q "加了授权目录才起得了：cca remote dirs add 文件夹" && [ $rc3 -eq 0 ]'
-# 带着「协作」的模板（docs/dev/swarm.md「从模板开」）：圈的账号存成「工具:账号的编号」、排好，摘要连协作也算；Antigravity 的模板带不了。
-# 存一份给 App 的契约测试解码，再删掉（后面照两个模板写）
-swdv=$(basename "$(ls -d "$H"/.cca/codex/accounts/dave-example-com-* 2>/dev/null | head -n 1)")
-out=$(runev cca remote template add --name 协作 --tool claude --dir "$H/work" --swarm-allow codex:dave@example.com --swarm-max 2 -- --model opus 2>&1); rc=$?
-swtl=$(run cca remote template list --json 2>/dev/null </dev/null); printf '%s' "$swtl" > "$T/guifx3/remote_templates_swarm.json"
-swtt=$(run cca remote template 2>&1)
-LT4=$(printf '%s' "$swtl" | "$TESTBIN" val -f d=- '[t["id"] for t in d["templates"] if t["name"] == "协作"][0]' 2>/dev/null)
-out2=$(runev cca remote template add --name 协作二 --tool agy --dir "$H/work" --swarm-allow codex:dave@example.com -- 2>&1); rc2=$?
-run cca remote template rm "$LT4" >/dev/null 2>&1
-ok "带着「协作」的模板（--swarm-allow、--swarm-max）：list --json 的 swarm 是圈的账号（工具:账号的编号）和上限，没带的是 null；参数一样时摘要也不一样（连协作也算）；cca remote template 那一行说协作；Antigravity 的模板带不了" '[ $rc -eq 0 ] && [ -n "$LT4" ] && [ -n "$swdv" ] && printf "%s" "$swtl" | jok "(lambda a, s: s[\"swarm\"] == {\"allow\": [\"codex:${swdv}\"], \"max\": 2} and s[\"problem\"] is None and a[\"swarm\"] is None and s[\"args\"] == a[\"args\"] and s[\"digest\"] != a[\"digest\"])(d[\"templates\"][0], [t for t in d[\"templates\"] if t[\"name\"] == \"协作\"][0])" && printf "%s" "$swtt" | grep -q "^${LT4}  协作  Claude Code  ~/work  --model opus  协作：队员用 ChatGPT .*（最多 2 个）$" && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "Antigravity 当不了协作的领队" && [ "$(run cca remote template list 2>/dev/null | grep -c "协作")" = 0 ]'
 out=$(runev cca remote allow "$DPID" launch on 2>&1); rc=$?
 ok "cca remote allow … launch on：另一台机器（dan-air）也能打开（2026-11-27 起；3.7.6 只给手机）：一样先发同意事件（对着它的配对编号），没同意不打开" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"remote_launch\" and e[\"scope\"] == \"$DPID\" and \"「dan-air」可以用这台机器上的模板新建会话\" in e[\"detail\"] and \"用它挑的账号\" in e[\"detail\"] and \"它起的会话也不问就执行命令\" in e[\"detail\"]" && lal | jok "[p[\"launch\"] for p in d[\"peers\"] if p[\"id\"] == \"$DPID\"] == [False]"'
 out=$(runev cca remote allow "$WPID" launch on 2>&1); rc=$?
@@ -7574,8 +7458,8 @@ ok "_gui state：两个 Team 各自的 prefer（现在用的是不是它的）�
 out=$(runev cca router sync 2>&1); rc=$?
 ok "不能交互的（App、后台）不问：照现在的先后，不当成选过" '! printf "%s" "$out" | grep -q "优先用哪个 Team" && [ "$(rpref "$RTM" router)" = False ] && [ "$(rpref "$RTM2" router)" = False ]'
 mkdir -p "$T/relayw"
-out=$(cd "$T/relayw" && run CCA_SWARM_WORKER=0123456789abcdef:w1 CCA_TTY="$(ans 1 y y)" cca @alice --version 2>&1); rc=$?
-ok "多账号协作的队员（没人看着它的终端）也不问：照现在的先后启动" '[ $rc -eq 3 ] && ! printf "%s" "$out" | grep -q "优先用哪个 Team" && [ "$(rpref "$RTM" router)" = False ] && [ "$(rpref "$RTM2" router)" = False ]'
+out=$(cd "$T/relayw" && run CCA_SCHEDULED=0123456789abcdef CCA_TTY="$(ans 1 y y)" cca @alice --version 2>&1); rc=$?
+ok "定时任务起的会话（没人看着它的终端）也不问：照现在的先后启动" '[ $rc -eq 3 ] && ! printf "%s" "$out" | grep -q "优先用哪个 Team" && [ "$(rpref "$RTM" router)" = False ] && [ "$(rpref "$RTM2" router)" = False ]'
 out=$(run CCA_TTY="$(ans 1 y y)" cca @alice --version 2>&1); rc=$?
 ok "启动账号：先问优先用哪个 Team 的中转（说有几个节点、各有哪些中转，默认是现在用的），选了中转组再同步：US-A 经它的，US-B 还经备用组的；内置代理那一份也照它，不问第二遍" '[ $rc -eq 3 ] && printf "%s" "$out" | grep -q "有 1 个节点（US-A）在几个 Team 里都要经中转连" && printf "%s" "$out" | grep -q "1. 中转组：中转：HK-B、SG-CF" && printf "%s" "$out" | grep -qF "选择编号 [2]" && [ "$(printf "%s" "$out" | grep -c "优先用哪个 Team 的中转？")" = 1 ] && printf "%s" "$out" | grep -q "优先用「中转组」的中转" && [ "$(rdial US-A)" = "$RG" ] && [ "$(rdial US-B)" = "$RG2" ] && [ "$(sel "$RG2")" = "$rhk2" ] && [ "$(rpref "$RTM" router)" = True ] && [ "$(rpref "$RTM" local)" = True ]'
 ok "内置代理的内核在跑：也跟着换了" '[ "$(rdial US-A "$CN/config.yaml")" = "$RG" ] && [ "$(rdial US-B "$CN/config.yaml")" = "$RG2" ]'
@@ -8232,7 +8116,6 @@ mod remote_host "远程会话：会话宿主（客户端的环境、参数、退
 mod remote_relay "远程会话经服务器中转：配对（服务器见不到配对码和密钥）、别的机器上的会话列表、接入（两头之间端到端加密：路上没有明文）、对方只能看 / 不让接入由宿主那头把关、取消配对；和照文档独立实现的另一头互通"
 mod remote_launch "远程启动：手机照模板新建会话（经服务器中转到这台机器上的启动器，起在无头的会话宿主里：账号、文件夹、参数、开场白、窗口大小照模板和手机说的，环境只带该带的），没写文件夹的模板从授权目录里挑项目（手机、另一台电脑），启动器拒绝什么（模板改过了、没有这个模板、同一台手机接得太勤、请求缺项、大小和开场白不对、文件夹没了、挑的不在授权目录里、账号删了、账号走别的服务器、参数后来过不了检查、会话已经太多、参数里已经有一句话还带开场白、只能看的手机、关掉了远程启动的手机、经会话的通道发来的），能操作的手机续接以前的会话，日志不记开场白，重启后接着用同一个编号，一台要接着的都没有了启动器自己退出"
 mod remote_share "会话共享：把一个会话给 Team 里的设备看或者操作（不用配对，接进来要拿自己的设备密钥证明），经一次性的链接给 Team 外面的人只看；接进来的那一头不守规矩——打字、改大小、贴图、改名、结束会话、远程启动和管理、冒充别的设备、要别的会话——都由宿主那台机器挡住；停止共享、到期、会话结束、从 Team 里移除时马上断开；链接只能打开一次；旧版的服务器、不让外面的人连的服务器说清楚；终端里和界面里先问再做"
-mod swarm "多账号协作：领队的 MCP 服务照用户圈定的账号开队员（无头的会话宿主里，各在自己的 worktree、分支里，参数只放行改文件、环境只带该带的）、往队员的会话里再说一句、等它停下（做完了、额度用完、在等确认，三种工具各自的路子）、读回复、看改动、替它提交；拒绝圈定以外的、没登录的、领队自己的、同一个账号第二个、超过上限的，冒充的领队和被改过的记录用不了；领队退出或被杀时队员都结束，worktree 和分支留着，清的时候有没提交的改动不删"
 mod review "并行评审：cca reviewer 选由谁评审（说清楚启动时怎么打开、对话发给谁、不认得的不改、账号没了怎么说）；带了 --review 的会话启动前放好 mod、核对 Claude Code 加载得了它（同一版只核对一次，加载不了说一句、什么都不留下）、起接收进程；每轮把新的对话给评审的那个进程看（头一次带上以前的记录，正在看的时候又做完几轮的合在一起），意见交回会话；没成的说为什么、下一轮再试；在项目的副本里干活（每次评审前和项目对齐，动不到项目；Codex 的沙箱核对过限制住了，Antigravity 在空的文件夹里、用自己的一份设置，来问的只许打开几个写文档的网站上的网页）；模型、思考强度、快速模式；/reviewer 窗口里接着问它；谁评过谁的记录；换账号、关掉、/clear、闲着的、被结束的各自怎么办；只认头一个发来的进程，会话结束后一点都不留下"
 mod team_relay "每个 Team 的会话走这个 Team 自己的服务器中转：配对记在哪台服务器上、经它只看得到走那台的会话（Team 给的账号走 Team 的服务器，这台设备自己的走加入的第一个 Team 的），数据不经别的服务器；没说在哪台上配对时在加入的第一个 Team 的服务器上配；Team 的服务器没开中转时说清楚"
 mod acme "证书助手（给网页端要 Let's Encrypt 的 IP 证书）：对着照规范核对请求的假证书机构——短期证书那一种、nonce 不对自己再发、到时候续上而私钥不换、没成时说清楚不留半截"

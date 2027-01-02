@@ -23,7 +23,6 @@ import com.cca.remote.kit.SerialQueue
 import com.cca.remote.kit.ServerPaths
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.ShareReply
-import com.cca.remote.kit.SwarmReply
 
 /**
  * 界面背后的那一头（ios/App/Model/Backend.swift）：真的（kit 的 RemoteClient，连服务器）或者演示（DemoBackend，不联网）。
@@ -86,9 +85,6 @@ interface Backend {
 
     /** 请那台电脑做一样（远程管理：刷新用量、改别名……）：在电脑上运行 cca 的同一条命令，回它做没做、为什么 */
     fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult
-
-    /** 多账号协作的看板、判别器的偏好表（远程管理的 swarm_board、swarm_route）：启动器自己答，回的是数据 */
-    fun swarm(peer: Peer, launcher: HostLauncher, op: ManageOp): SwarmReply
 
     /** 会话共享（kit 的 Share.kt，RemoteClient.sharing）：请那台电脑共享、停止共享，问它共享给了谁 */
     fun sharing(peer: Peer, launcher: HostLauncher, op: ManageOp): ShareReply
@@ -161,8 +157,6 @@ class LiveBackend(store: RemoteStore, deviceName: String) : Backend {
     ): LaunchResult = client.resume(peer, launcher.sid, session, cols, rows, account, review, grant)
 
     override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult = client.manage(peer, launcher.sid, op)
-
-    override fun swarm(peer: Peer, launcher: HostLauncher, op: ManageOp): SwarmReply = client.swarm(peer, launcher.sid, op)
 
     override fun sharing(peer: Peer, launcher: HostLauncher, op: ManageOp): ShareReply = client.sharing(peer, launcher.sid, op)
 

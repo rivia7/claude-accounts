@@ -268,10 +268,9 @@ pub struct Phone {
     seen: HashMap<(&'static str, String), (String, String)>,
 }
 
-/// 没起成的，不说是哪个账号的说法（那个账号这台手机看不到，或者话里还会说到别的账号）。没有原因码的是队员在等你
+/// 没起成的，不说是哪个账号的说法（那个账号这台手机看不到，或者话里还会说到别的账号）
 fn plain(code: &str) -> &'static str {
     match code {
-        "" => "要接进一个队员的会话去答，它用的账号不在这台手机上：到那台电脑上看",
         "quota" => "账号的额度不够",
         "limit" => "账号开着的会话已经到上限",
         "login" => "账号没登录",
@@ -338,11 +337,9 @@ impl Phone {
         record::load(None).into_iter().find(|r| r.id == id && self.sees(r))
     }
 
-    /// 没起成的、在等你的那一句。说的是它看不到的账号时换成不说是哪个的（who：账号表的键，队员的是 `工具:键`，空的是没说哪个；tool 空的是不知道
-    /// 哪种工具的）。账号风控的一律换：里面说到的另一个账号（出口被它用过、和它共用出口）没有记下是哪个，这台手机不一定看得到
+    /// 没起成的、在等你的那一句。说的是它看不到的账号时换成不说是哪个的（who：账号表的键，空的是没说哪个；tool 空的是不知道哪种工具的）。
+    /// 账号风控的一律换：里面说到的另一个账号（出口被它用过、和它共用出口）没有记下是哪个，这台手机不一定看得到
     pub fn said(&self, tool: &str, code: &str, text: &str, who: &str) -> String {
-        let worker = who.split_once(':').filter(|(t, _)| tools().iter().any(|x| x.name == *t));
-        let (tool, who) = worker.unwrap_or((tool, who));
         let mut of = tools().iter().filter(|t| tool.is_empty() || t.name == tool);
         let sees = who.is_empty() || of.any(|t| self.account(t.name, &acct_id(who, t)).is_some());
         if sees && !code.starts_with("risk_") {
@@ -721,12 +718,6 @@ mod tests {
             ["login", "exit", "gone"].map(|c| me.said("claude", c, "乙 怎么了", "乙(c@example.com)")),
             ["账号没登录", "账号的出口现在用不了", "会话没启动好"]
         );
-        // 队员在等你：照队员用的账号看，不是领队的
-        let asks = |who: &str| me.said("claude", "", "接进队员 w1 的会话去答：删掉 a.txt", who);
-        assert_eq!(asks("codex:丙(d@example.com)"), "接进队员 w1 的会话去答：删掉 a.txt");
-        for who in ["claude:乙(c@example.com)", "codex:甲(a@example.com)"] {
-            assert!(asks(who).ends_with("到那台电脑上看") && !asks(who).contains("a.txt"), "{who}：{}", asks(who));
-        }
         // 账号风控说的是看得到的账号，话里还有另一个（出口被它用过）：不照原话说
         let risk = me.said("claude", "risk_burned_exit", "「甲」：这个出口被封号的 乙 用过", "甲(a@example.com)");
         assert_eq!(risk, "账号风控没让它启动（在那台电脑上能看到为什么）");

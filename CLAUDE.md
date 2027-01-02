@@ -86,7 +86,6 @@
   - `rename-paste.md`（别名、贴图片）、`screen-lan.md`（普通屏幕、局域网直连）、`end-session.md`（结束会话）、`resume.md`（续接：`cmd_resume`）、`share*.md`（会话共享：`remote_share`）— `cmd_remote` 的 `rename)`、`inline)`、`lan)`、`end)`，`ACC_INLINE`
   - `fingerprint.md` — 模型检测（查「降智」）：`cmd_fingerprint`、`fp_data`、`fp_one`
   - `overview.md` — 总览里上次模型检测的结论：`cmd_list`、`menu` 的 `py rows`
-  - `swarm.md` — 多账号协作：`cmd_swarm`、`run_account` 的 `SWARM_ID`
   - `session-limits.md` — 会话限制：`cmd_session_limits`
   - `schedule.md` — 定时任务：`cmd_schedule`
   - `risk.md`、`cemetery.md`、`safeguard.md` — 账号风控：`cmd_risk`、`risk_preflight`、`_risk-sync`
@@ -122,7 +121,6 @@
 - `mail.md` — 邮箱助手（`cca mail`）
 - `remote.md` — 远程会话：宿主、配对、中转、加密、会话共享、网页端、手机上的账号、Codex / agy 的通知、证书助手
 - `launch.md` — 远程启动（`cca remote launch` / `template`）、后台的启动器、无头的宿主、远程管理
-- `swarm.md` — 多账号协作（`cca swarm`）：领队和队员、MCP 工具、实测
 - `review.md` — 并行评审（`cca reviewer`）：mod 和接收进程、评审的 Codex / agy
 - `ios.md` — iOS App：阶段表、和 Mac 的对照、二维码里的链接、`ccaguest`、TestFlight
 - `android.md` — Android App：阶段表、和 iPhone 的对照、测试机上的环境和版本（`android/box.sh`）、结构、版本号

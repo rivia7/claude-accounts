@@ -172,7 +172,7 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
             "reviewers": reviewersJSON(s.reviewers), "review_launch": s.reviewPerSession, "resume_launch": s.resumeLaunch, "resume": s.canResume,
             "reviews": s.reviews.map(reviewedJSON), "reviews_left_out": s.reviewsLeftOut, "browser_macs": macsJSON(s.macs), "browser_all": s.browserAll,
             "browser_now": s.browserNow, "browser_now_one": s.browserNowOne,
-            "relay": s.relays.map(relayJSON), "swarm": s.swarm, "schedule": s.hasSchedule,
+            "relay": s.relays.map(relayJSON), "schedule": s.hasSchedule,
             "risk_settings": riskSettingsJSON(s.riskSettings), "risk": hostRiskJSON(s.risk),
             "cemetery": hostCemeteryJSON(s.cemetery), "safeguard": hostSafeguardJSON(s.safeguard), "act": actualJSON(s.actualModels)]
 }
@@ -408,32 +408,13 @@ let client = RemoteClient(store: DirStore(URL(fileURLWithPath: store)), deviceNa
 func launcherJSON(_ l: HostLauncher) -> [String: Any] {
     let t: [[String: Any]] = l.info.templates.map { x in
         ["i": x.id, "h": x.digest, "n": x.name, "k": x.tool, "a": x.account, "aid": x.aid, "d": x.dir, "x": x.args, "l": x.line,
-         "mo": x.model, "ef": x.effort, "fa": x.fast.map { $0 as Any } ?? NSNull(), "sw": x.swarm.map(swarmJSON) ?? NSNull(), "p": x.pick]
+         "mo": x.model, "ef": x.effort, "fa": x.fast.map { $0 as Any } ?? NSNull(), "p": x.pick]
     }
     let accounts: Any = l.info.accounts.map { list in
         list.map { a -> [String: Any] in ["i": a.id, "k": a.tool, "n": a.name, "aid": a.aid] }
     } ?? NSNull()
     return ["sid": l.sid, "online": l.online, "busy": l.busy, "machine": l.info.machine, "more": l.info.more, "t": t, "accounts": accounts,
             "rv": l.info.reviews.map { $0 as Any } ?? NSNull(), "launch": l.info.canLaunch, "m": l.info.canManage, "rs": l.info.canResume]
-}
-
-/// 模板的「协作」：照说明里的样子（m、a 里的 k、n）
-func swarmJSON(_ s: LaunchSwarm) -> [String: Any] {
-    ["m": s.max, "a": s.accounts.map { ["k": $0.tool, "n": $0.name] }]
-}
-
-/// 会话在哪一次协作里、队员这一轮怎么样了：照说明里的样子（role 是 lead、worker，名字只有队员有；turn 的 code 没有是 null）
-func swarmTagJSON(_ t: SwarmTag?) -> Any {
-    guard let t else { return NSNull() }
-    return t.worker ? ["id": t.id, "role": "worker", "name": t.name] : ["id": t.id, "role": "lead", "board": t.board]
-}
-
-/// 看板上的一条：读成模型以后的样子（要的是这一条时带着 full_text）
-func boardEntryJSON(_ e: BoardEntry) -> [String: Any] {
-    var j: [String: Any] = ["n": e.n, "at": e.at, "by": e.by, "tool": e.tool, "model": e.model, "kind": e.kind.rawValue, "to": e.to,
-                            "text": e.text, "full": e.full, "who": e.who]
-    if let t = e.fullText { j["full_text"] = t }
-    return j
 }
 
 /// 一个共享（SessionShare）读成模型以后的样子
@@ -470,11 +451,6 @@ func scheduleJSON(_ s: HostSchedule) -> [String: Any] {
          "prompts": p.prompts, "needs": p.needs ?? NSNull()]
     }
     return ["digest": s.digest, "can_add": s.canAdd, "more": s.more, "tasks": s.tasks.map(scheduleTaskJSON), "runs": s.runs.map(scheduleRunJSON), "presets": presets]
-}
-
-func turnJSON(_ t: SwarmTurn?) -> Any {
-    guard let t else { return NSNull() }
-    return ["state": t.state.rawValue, "at": t.at, "limit": t.limit, "code": t.code.map { $0 as Any } ?? NSNull()]
 }
 
 /// --size 列x行（没有、不对是 80x24）
@@ -519,8 +495,8 @@ case "list":
                 let j = base.merging(["sid": s.sid, "machine": s.info.machine, "tool": s.info.tool, "name": s.info.name, "cwd": s.info.cwd,
                                       "online": s.online, "busy": s.busy, "view": s.info.viewOnly, "viewers": s.viewers, "aid": s.info.aid,
                                       "end": s.info.canEnd, "topic": s.info.topic, "alias": s.info.alias, "rename": s.info.canRename,
-                                      "image": s.info.canImage, "lan": s.info.lan, "swarm": swarmTagJSON(s.info.swarm), "turn": turnJSON(s.info.turn),
-                                      "review": waitingJSON(s.info.review), "can_share": s.info.canShare, "shared": s.info.shared]) { $1 }
+                                      "image": s.info.canImage, "lan": s.info.lan, "review": waitingJSON(s.info.review), "can_share": s.info.canShare,
+                                      "shared": s.info.shared]) { $1 }
                 print(String(decoding: try! JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]), as: UTF8.self))
             }
         }
@@ -868,65 +844,6 @@ case "manage":
         case .consent(let item, let title, let question, let detail, let scope):
             print("consent \(item)\t\(title)\t\(question)\t\(detail)" + (scope.isEmpty ? "" : "\t\(scope)"))
             finish(2)
-        case .refused(let code, let text):
-            print("refused \(code) \(text)")
-            finish(1)
-        case .failed(let f):
-            print("fail \(f.code)")
-            finish(1)
-        }
-    }
-case "swarm":
-    // swarm 配对编号 board 协作编号 [--since N] [--entry N] | route [--set 类 工具:模型,…] [--reset]
-    // 多账号协作的看板、判别器的偏好表（Board.swift，RemoteClient.swarm）：进那台机器的启动器要、改，它自己答。说（一行）：
-    // board {latest, more, entries: [条]}、entry {条, full_text}（条：n, at, by, tool, model, kind, to, text, full, who）、
-    // route {custom, default_since, judge, kinds: [{kind, text, models: [工具:模型]}], choices: [{tool, model, label}]}，
-    // refused 原因码 原因、fail 原因（退出码 1）。--set 后面不给模型是不排先后
-    guard args.count >= 3, let peer = client.peers().first(where: { $0.pid == args[1] }) else {
-        print("fail no_peer")
-        finish(1)
-    }
-    let rest = Array(args[3...])
-    let opt = { (k: String) -> String? in rest.firstIndex(of: k).flatMap { $0 + 1 < rest.count ? rest[$0 + 1] : nil } }
-    var op: ManageOp?
-    switch args[2] {
-    case "board":
-        op = rest.first.map { .swarmBoard(swarm: $0, since: opt("--since").flatMap { Int($0) }, entry: opt("--entry").flatMap { Int($0) }) }
-    case "route":
-        if rest.contains("--reset") {
-            op = .swarmRoute(.reset)
-        } else if let i = rest.firstIndex(of: "--set"), i + 1 < rest.count {
-            let models = i + 2 < rest.count ? rest[i + 2].split(separator: ",").map(String.init) : []
-            op = .swarmRoute(.set(kind: rest[i + 1], models: models))
-        } else {
-            op = .swarmRoute(.show)
-        }
-    default: op = nil
-    }
-    guard let op else {
-        say("用法：ccaguest swarm 配对编号 board 协作编号 [--since N] [--entry N] | route [--set 类 工具:模型,…] [--reset]")
-        exit(64)
-    }
-    Task {
-        guard let l = await client.list().first(where: { $0.peer.pid == peer.pid })?.launcher else {
-            print("fail no_launcher")
-            finish(1)
-        }
-        let line = { (head: String, j: [String: Any]) in
-            print(head + " " + String(decoding: try! JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]), as: UTF8.self))
-        }
-        switch await client.swarm(peer, launcher: l.sid, op: op) {
-        case .board(let b):
-            line("board", ["latest": b.latest, "more": b.more, "entries": b.entries.map(boardEntryJSON)])
-            finish(0)
-        case .entry(let e):
-            line("entry", boardEntryJSON(e))
-            finish(0)
-        case .route(let r):
-            line("route", ["custom": r.custom, "default_since": r.defaultSince ?? NSNull(), "judge": r.judge,
-                           "kinds": r.kinds.map { ["kind": $0.kind, "text": $0.text, "models": $0.models.map(\.spec)] },
-                           "choices": r.choices.map { ["tool": $0.tool, "model": $0.model, "label": $0.label] }])
-            finish(0)
         case .refused(let code, let text):
             print("refused \(code) \(text)")
             finish(1)

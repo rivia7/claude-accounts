@@ -565,7 +565,7 @@ extension View {
         }
     }
 
-    /// 「结束会话」前问的那一句（电脑上的程序会被关掉；协作的领队：队员一起结束）
+    /// 「结束会话」前问的那一句（电脑上的程序会被关掉）
     func endSessionDialog(_ session: TerminalSession, isPresented: Binding<Bool>) -> some View {
         confirmationDialog("结束这个会话？", isPresented: isPresented, titleVisibility: .visible) {
             Button("结束会话", role: .destructive) { session.end() }

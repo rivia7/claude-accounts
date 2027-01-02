@@ -73,7 +73,7 @@ extension Texts {
 
     static let shareNoList = "无法获取 Team 里的设备"
     /// 电脑回的看不懂（两边的版本对不上）
-    static let shareUnreadable = swarmUnreadable
+    static let shareUnreadable = "电脑回的内容无法识别，请把本 App 和电脑上的 cca 都更新到最新版"
     static let shareEnded = "这个会话已经结束了"
     /// 复制了链接
     static let shareCopied = "链接已复制：只发给要看的那个人"

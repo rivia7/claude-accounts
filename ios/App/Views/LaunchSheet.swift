@@ -111,11 +111,11 @@ struct LaunchSheet: View {
                         Text("用哪个账号")
                     }
                 }
-                if let t = template, let by = reviewer {
+                if let by = reviewer {
                     Section {
                         Toggle(Texts.reviewLaunch, isOn: $review).toggleStyle(.roomy).disabled(working)
                     } footer: {
-                        Text(Texts.reviewLaunchNote(by, lead: t.swarm != nil))
+                        Text(Texts.reviewLaunchNote(by))
                     }
                 }
                 if let t = template {
@@ -357,10 +357,6 @@ struct TemplateRow: View {
                     }
                     if let k = Texts.nonEmpty(Texts.templateKnobs(template)) {
                         Text(k).font(.caption).foregroundStyle(.secondary).oneLine()
-                    }
-                    // 带着「协作」的：起的会话当领队，队员用那台电脑上圈的账号（这里挑不了，领队自己点名）
-                    if let s = template.swarm {
-                        Label(Texts.templateSwarm(s), systemImage: "person.3").font(.caption).foregroundStyle(.secondary).lines(3, big: 8)
                     }
                 }
                 Spacer(minLength: below ? 0 : 6)

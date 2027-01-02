@@ -4,40 +4,31 @@
 //! 照什么认（[`Track`]，只照听到的算，不碰文件）：程序自己报的、它的钩子说的（ear.rs）；起来了没有另外还看 bash 要起工具时记进记录里的（session.rs 的
 //! `session_open` → `record::up`）。
 //!
-//! 模板带着协作的，这个会话是领队：它自己停下了不算完，队员可能还在干活，也可能停下来等人确认。领队停着时隔一会儿问一圈队员（[`Job::ask_crew`]），
-//! 合起来才是这一次到哪一步了（[`Track::weigh`]）。队员自己不推通知：停下来的多半领队就处理了，没人管的才由这里叫你（[`Host::crew_asks`]）。领队的会话
-//! 要结束了，队员也一起收场，等它们走了才收改动（[`Job::part`]）：还在写的话，收的时候说的就不对了。
-//!
 //! 几个时限都照醒着的时间算（`Track::pass`）：macOS 的单调时钟睡着时也在走，电脑合上一夜不能当成会话跑了一夜。
 
 use super::super::far::{clean, clean_text, short_name};
 use super::super::hook;
 use super::super::local::Note;
-use super::super::manage::notify_host;
-use super::super::popup;
-use super::super::schedule::branch::{self, Saved};
+use super::super::reply::{self, Halt, Reply, Where};
+use super::super::schedule::branch;
 use super::super::schedule::record::{self, Run};
 use super::super::vt::{osc_note_text, screen_tail, Class, Part, Seg};
 use super::ear::{sign_of, Ear, Sign};
 use super::halt::{self, Look, Pause, ON_ASK, ON_START};
-use super::{env_secs, note_kind, Host, LEAD_CHECK};
-use crate::cmd::swarm::reply::{self, Halt, Reply, Where};
-use crate::cmd::swarm::{self, Crew, Waiting};
+use super::{env_secs, note_kind, Host};
 use crate::core::tool::tools;
 use crate::py::time::{monotonic, time};
-use std::collections::HashSet;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, TryRecvError};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// 从起会话到工具起来（检查出口、登录、泄露）最多等这么久（秒，下面的都是）
 const START_MAX: f64 = 300.0;
 /// 工具起来以后这么久还没开始做，屏幕也有一半的时间没动过了：停在问信任、问更新、装东西这些上面了，叫人来看。屏幕还在动的是在做，只是它不报
 /// （0.172.0 以前的 Codex）
-pub(super) const STUCK: f64 = 120.0;
+const STUCK: f64 = 120.0;
 /// 停下来这么久，既没说做完也没在等人（Claude Code 起的后台服务一直开着时就是这样）：当它做完了
-pub(super) const QUIET: f64 = 1800.0;
+const QUIET: f64 = 1800.0;
 /// 起来了、没有人来过，这么久了还在做：结束它。停下来又自己接着做的（后台的命令跑完了、它自己定了时）一起算，不然能一直这么做下去；
 /// 有人来过的从他走了重新算。做完以后有人接着用了的不管
 const WORK_MAX: f64 = 2.0 * 3600.0;
@@ -52,7 +43,7 @@ const REF_WAIT: f64 = 5.0;
 /// 会话结束时最多等收结果的这么久
 const LAST_LOOK: f64 = 90.0;
 /// 两次看钟隔得比这久的是电脑睡过去了：只算这么多
-pub(super) const STEP_MAX: f64 = 5.0;
+const STEP_MAX: f64 = 5.0;
 /// 说「停在这一屏上」时给看的几行
 const TAIL: usize = 6;
 
@@ -95,27 +86,16 @@ enum Due {
     Unanswered,
     /// 做完了、没人接着
     Close,
-    /// 领队要结束了：先再问一圈队员（[`Track::sure`]）
-    Check,
 }
 
 /// 这次运行到哪一步了
 struct Track {
-    /// `record::STATES` 之一（没有 skipped）：程序自己的；领队的连队员一起算（[`Track::weigh`]）
+    /// `record::STATES` 之一（没有 skipped）
     state: &'static str,
     /// 变一次加一：写记录时后来的为准
     seq: i64,
-    /// 在等你的那一句、出错的说明；说的是哪个队员的账号（`工具:键`，没说是空的）
+    /// 在等你的那一句、出错的说明
     why: String,
-    who: String,
-    /// 程序自己到哪一步了、那一句
-    own: (&'static str, String),
-    /// 听到它变了几次：以前问的队员怎么样都过时了
-    heard: i64,
-    /// 领队的队员：上一次问到的，和什么时候问的（[`Track::now`]）。不是领队的是 None
-    crew: Option<(Crew, Asked)>,
-    /// 到了要结束它的时候，和从什么时候起（`clock`）问到的队员才算数
-    due: Option<(Due, f64)>,
     /// 会话记录的编号（钩子带来的）
     reference: String,
     /// 程序报的、它的钩子说的
@@ -128,33 +108,20 @@ struct Track {
     /// 醒着的时间走了多久；上一次看钟的时候（monotonic）
     clock: f64,
     last: f64,
-    /// 现在这个状态、程序上一次停下来、连队员也停下来、最近一次有人在，各是什么时候（`clock`）
+    /// 现在这个状态、程序上一次停下来、最近一次有人在，各是什么时候（`clock`）
     since: f64,
     rest: f64,
-    quiet: f64,
     seen: f64,
     /// 起来以后、没有人在的时间一共多久（停下来等人的不算；有人来过就从头算）
     lone: f64,
 }
 
-/// 问队员的时候：`Track::heard` 是几、`clock` 走到哪
-#[derive(Clone, Copy)]
-struct Asked {
-    heard: i64,
-    clock: f64,
-}
-
 impl Track {
-    fn new(now: f64, lead: bool) -> Track {
+    fn new(now: f64) -> Track {
         Track {
             state: "starting",
             seq: 0,
             why: String::new(),
-            who: String::new(),
-            own: ("starting", String::new()),
-            heard: 0,
-            crew: lead.then(|| (Crew::default(), Asked { heard: -1, clock: 0.0 })),
-            due: None,
             reference: String::new(),
             ear: Ear::default(),
             began: false,
@@ -164,77 +131,22 @@ impl Track {
             last: now,
             since: 0.0,
             rest: 0.0,
-            quiet: 0.0,
             seen: 0.0,
             lone: 0.0,
         }
     }
 
-    /// 程序自己到了哪一步
     fn set(&mut self, state: &'static str, why: String) {
-        if self.own.0 != state {
-            (self.own, self.heard) = ((state, why), self.heard + 1);
-        } else if self.own.1.is_empty() {
-            self.own.1 = why; // 先报停下来等你，那一句随后才到
-        }
-        self.weigh();
-    }
-
-    /// 程序自己停下了：做完了、出错了，或者只是停着（Claude Code 有东西在后台跑着时不说做完）
-    fn halted(&self) -> bool {
-        matches!(self.own.0, "done" | "failed") || self.own.0 == "working" && self.began && self.ear.idle()
-    }
-
-    /// 现在问队员的话，是什么时候问的
-    fn now(&self) -> Asked {
-        Asked { heard: self.heard, clock: self.clock }
-    }
-
-    /// 领队停下来了，队员怎么样还没问到
-    fn stale(&self) -> bool {
-        self.halted() && self.crew.as_ref().is_some_and(|(_, at)| at.heard < self.heard)
-    }
-
-    /// 停着的领队，队员还在干活
-    fn busy(&self) -> bool {
-        self.halted() && self.crew.as_ref().is_some_and(|(c, _)| c.busy)
-    }
-
-    /// 这一次算到哪一步了：照程序自己的。领队停下来以后还看队员：有停下来等人的就是在等你（领队出错了的不算：答了也没人接着做），还有在干活的就是
-    /// 还在做；还没问到的先照原来的
-    fn weigh(&mut self) {
-        if self.stale() {
-            return;
-        }
-        let crew = self.crew.as_ref().map(|(c, _)| c).filter(|_| self.halted());
-        let (state, why, who) = match crew {
-            Some(c) if !c.asks.is_empty() && self.own.0 != "failed" => ("ask", asks_text(&c.asks), c.asks[0].who.clone()),
-            Some(c) if c.busy => ("working", String::new(), String::new()),
-            _ => (self.own.0, self.own.1.clone(), String::new()),
-        };
         if self.state != state {
-            (self.state, self.seq, self.since) = (state, self.seq + 1, self.clock);
-            (self.why, self.who) = (why, who);
-        } else if !why.is_empty() && self.why != why {
-            (self.why, self.who, self.seq) = (why, who, self.seq + 1);
+            (self.state, self.seq, self.since, self.why) = (state, self.seq + 1, self.clock, why);
+        } else if self.why.is_empty() && !why.is_empty() {
+            (self.why, self.seq) = (why, self.seq + 1); // 先报停下来等你，那一句随后才到
         }
-    }
-
-    /// 问到队员怎么样了。at：什么时候问的
-    fn crew(&mut self, c: Crew, at: Asked) {
-        if c.busy {
-            self.quiet = self.clock;
-        }
-        if c.seen {
-            (self.seen, self.lone) = (self.clock, 0.0);
-        }
-        self.crew = Some((c, at));
-        self.weigh();
     }
 
     /// 工具起来了
     fn up(&mut self) {
-        if self.own.0 == "starting" {
+        if self.state == "starting" {
             self.set("working", String::new());
         }
     }
@@ -251,7 +163,7 @@ impl Track {
         let (new, now) = self.ear.sign(s);
         match s {
             Sign::Busy if new => self.begin(),
-            Sign::Idle if new => (self.rest, self.quiet, self.heard) = (self.clock, self.clock, self.heard + 1),
+            Sign::Idle if new => self.rest = self.clock,
             _ => {}
         }
         if let Some((state, why)) = now {
@@ -279,57 +191,28 @@ impl Track {
         let step = (now - self.last).clamp(0.0, STEP_MAX);
         self.clock += step;
         self.last = now;
-        let busy = self.busy();
-        // 在等你；有队员在等你、别的还在干活的不算
-        let waits = self.state == "ask" && !busy;
         if attached {
             (self.seen, self.lone) = (self.clock, 0.0);
-        } else if self.state != "starting" && !waits {
+        } else if !matches!(self.state, "starting" | "ask") {
             self.lone += step;
         }
         let here = self.clock - self.since;
         let alone = self.clock - self.since.max(self.seen);
-        let due = match self.state {
+        match self.state {
             "starting" if here >= l.start => Due::NotUp,
             "working" if !self.began && here >= l.stuck && self.clock - self.moved >= l.stuck / 2.0 => Due::Stuck,
-            "working" if self.ear.idle() && self.began && !busy && self.clock - self.quiet >= l.quiet => Due::Quiet,
-            "working" | "ask" if !waits && !self.taken && self.lone >= l.work => Due::Long,
-            "ask" if waits && alone >= l.ask => Due::Unanswered,
+            "working" if self.ear.idle() && self.began && self.clock - self.rest >= l.quiet => Due::Quiet,
+            "working" if !self.taken && self.lone >= l.work => Due::Long,
+            "ask" if alone >= l.ask => Due::Unanswered,
             "done" | "failed" if !self.taken && alone >= l.after => Due::Close,
             _ => Due::Nothing,
-        };
-        self.sure(due)
-    }
-
-    /// 还在干活：它自己，或者它的队员
-    fn works(&self) -> bool {
-        matches!(self.state, "starting" | "working") || self.busy()
-    }
-
-    /// 领队停着、到了要结束它的时候：上一次问队员是一会儿以前了，你可能刚让哪个接着做。再问一圈，问到的还是这样才算
-    fn sure(&mut self, due: Due) -> Due {
-        let asked = self.crew.as_ref().filter(|_| self.halted()).map(|(_, at)| at.clock);
-        let Some(asked) = asked.filter(|_| matches!(due, Due::Long | Due::Unanswered | Due::Close)) else {
-            self.due = None;
-            return due;
-        };
-        let from = self.due.filter(|(was, _)| *was == due).map(|(_, from)| from);
-        self.due = Some((due, from.unwrap_or(self.clock)));
-        if from.is_some_and(|from| asked >= from) {
-            due
-        } else {
-            Due::Check
         }
     }
-}
 
-/// 队员停下来等人的那一句：在它自己的会话里才答得了
-fn asks_text(all: &[Waiting]) -> String {
-    let Some((first, more)) = all.split_first() else { return String::new() };
-    let why = if first.why.is_empty() { String::new() } else { format!("：{}", first.why) };
-    let more = more.iter().map(|w| w.name.as_str()).collect::<Vec<_>>().join("、");
-    let more = if more.is_empty() { more } else { format!("；队员 {more} 也在等你") };
-    format!("接进队员 {} 的会话去答{why}{more}", first.name)
+    /// 还在干活
+    fn works(&self) -> bool {
+        matches!(self.state, "starting" | "working")
+    }
 }
 
 /// 干活时不让这台 Mac 自己睡着（合上盖子照样睡）：开着 `caffeinate -i`，-w：宿主没了它自己退出
@@ -384,15 +267,6 @@ pub(super) struct Job {
     /// 任务的名字、用的账号：通知的副标题「定时任务 整理代码 · work」
     name: String,
     account: String,
-    /// 它当领队的那次协作（编号）
-    lead: Option<String>,
-    /// 下一次问队员的时候；正在问的：(回话, 什么时候问的)
-    crew_at: f64,
-    asking: Option<(Receiver<Crew>, Asked)>,
-    /// 叫过你去看的队员：(会话, 它的第几次变化)
-    told: HashSet<(String, i64)>,
-    /// 会话要结束了：正在叫队员收场的那个线程（[`Job::part`]）
-    parting: Option<JoinHandle<Crew>>,
     track: Track,
     limits: Limits,
     /// 写进记录的是第几次变化
@@ -407,27 +281,15 @@ pub(super) struct Job {
 }
 
 impl Job {
-    /// 记录里没有这一次的是 None（当普通的无头会话）。lead：它当领队的那次协作
-    pub(super) fn new(run: &str, now: f64, lead: Option<&str>) -> Option<Job> {
+    /// 记录里没有这一次的是 None（当普通的无头会话）
+    pub(super) fn new(run: &str, now: f64) -> Option<Job> {
         let r = record::read(run)?;
-        if let Some(id) = lead {
-            swarm::tidy(&r.swarm); // 前一个账号没起来、换了这一个的：那一次协作什么都没做过
-            record::change(run, |r| {
-                r.swarm = id.to_string();
-                true
-            });
-        }
         Some(Job {
             run: run.to_string(),
             look: Look::default(),
             name: r.name,
             account: short_name(&r.account).to_string(),
-            lead: lead.map(str::to_string),
-            crew_at: now,
-            asking: None,
-            told: HashSet::new(),
-            parting: None,
-            track: Track::new(now, lead.is_some()),
+            track: Track::new(now),
             limits: Limits::get(),
             saved: 0,
             look_at: now,
@@ -441,39 +303,9 @@ impl Job {
         self.track.typed();
     }
 
-    /// 有结果在收、在问队员：常看一眼
+    /// 有结果在收：常看一眼
     pub(super) fn waiting(&self) -> bool {
-        self.reading.is_some() || self.asking.is_some()
-    }
-
-    /// 领队停着的时候隔一会儿问一圈队员，做完以后也问：你接进哪个队员那里让它接着做的，就还没完。在另一个线程里问：没答的一个要等半秒
-    fn ask_crew(&mut self, now: f64) {
-        let Some(id) = self.lead.clone() else { return };
-        if let Some((rx, at)) = self.asking.take() {
-            match rx.try_recv() {
-                Ok(c) => self.track.crew(c, at),
-                Err(TryRecvError::Empty) => self.asking = Some((rx, at)),
-                Err(TryRecvError::Disconnected) => {}
-            }
-        }
-        let due = self.track.halted() && (self.track.stale() || now >= self.crew_at);
-        if self.asking.is_some() || !due {
-            return;
-        }
-        let (tx, rx) = channel();
-        let go = move || {
-            let _ = tx.send(swarm::crew(&id));
-        };
-        if std::thread::Builder::new().name("job-crew".into()).spawn(go).is_ok() {
-            self.asking = Some((rx, self.track.now()));
-            self.crew_at = now + env_secs("CCA_SWARM_CHECK", LEAD_CHECK);
-        }
-    }
-
-    /// 要结束它了，它是领队：先问清楚队员怎么样，叫它们也收场、等它们走（swarm.rs 的 `part`）。在另一个线程里，会话结束时等它（[`Host::job_over`]）
-    pub(super) fn part(&mut self) {
-        let Some(id) = self.lead.clone() else { return };
-        self.parting = std::thread::Builder::new().name("job-part".into()).spawn(move || swarm::part(&id)).ok();
+        self.reading.is_some()
     }
 }
 
@@ -515,12 +347,6 @@ fn last_said(r: &Run, reference: &str, wait: f64) -> (Reply, String) {
     (said.unwrap_or_default(), session)
 }
 
-/// 收好改动（branch.rs 的 `save`）。领队直接在你的文件夹里做的没有单独的分支要收，说清楚队员各自的分支上还有什么
-fn keep(r: &Run, gist: &str, done: bool, taken: bool) -> Option<Saved> {
-    branch::save(r, gist, done, taken)
-        .or_else(|| (r.repo.is_empty() && !r.swarm.is_empty()).then(|| Saved { why: swarm::left(&r.swarm), ..Saved::default() }))
-}
-
 /// 读最后那条回复，改动提交到单独的分支，写进记录。记录里已经是另一个会话的（这一个没起来，换了一个账号再起的）不碰：那一个的改动、结果归它的
 /// 宿主。做完过一次、有人接着用的，记着的还是没人时做出来的那一份（做完了、它说的），只加上新的改动
 fn collect(run: &str, sid: &str, s: &Stop) -> Told {
@@ -530,7 +356,7 @@ fn collect(run: &str, sid: &str, s: &Stop) -> Told {
     let (said, session) = last_said(&r, &s.reference, LOOK);
     let failed = s.failed || said.failed.is_some();
     let gist = hook::gist(&said.text);
-    let saved = keep(&r, &gist, !failed, s.taken);
+    let saved = branch::save(&r, &gist, !failed, s.taken);
     let (code, text) = match (failed, said.limit) {
         (false, _) => ("", String::new()),
         (true, true) => ("quota", "做到一半额度用完了".to_string()),
@@ -547,17 +373,12 @@ fn collect(run: &str, sid: &str, s: &Stop) -> Told {
         body = "这一次做完了".into();
     }
     if let Some(x) = &saved {
-        let loose = match (x.why.is_empty(), r.repo.is_empty()) {
-            (true, _) => "",
-            (false, false) => "没收好，看这一次的记录",
-            (false, true) => "在队员的分支上，看这一次的记录", // 直接在你的文件夹里做的领队：本来就这样（`keep`）
-        };
-        match x.files {
-            0 if loose.is_empty() => {}
-            0 => body.push_str(&format!("（改动{loose}）")),
-            n if loose.is_empty() => body.push_str(&format!("（改了 {n} 个文件）")),
-            n => body.push_str(&format!("（改了 {n} 个文件，{loose}）")),
-        }
+        body.push_str(&match (x.files, x.why.is_empty()) {
+            (0, true) => String::new(),
+            (0, false) => "（改动没收好，看这一次的记录）".into(),
+            (n, true) => format!("（改了 {n} 个文件）"),
+            (n, false) => format!("（改了 {n} 个文件，没收好，看这一次的记录）"),
+        });
     }
     record::change(run, |x| {
         // 收的时候又有人接着用了：做到哪一步了照后来的，没人时做出来的这一份照样记下
@@ -634,26 +455,8 @@ impl Host {
         }
     }
 
-    /// 有队员停下来等人，领队也停着，没人管了：叫你，一个队员停下来一次叫一次。从那个队员的宿主推（手机上点开就是它的会话），这台 Mac 上弹的自己弹
-    fn crew_asks(&mut self) {
-        let Some(j) = self.job.as_mut().filter(|j| j.track.state == "ask" && !j.track.who.is_empty()) else { return };
-        let asks = j.track.crew.iter().flat_map(|(c, _)| &c.asks);
-        let new: Vec<Waiting> = asks.filter(|w| j.told.insert((w.sid.clone(), w.seq))).cloned().collect();
-        let task = j.name.clone();
-        for w in new {
-            let tool = w.who.split(':').next().unwrap_or("");
-            let product = tools().iter().find(|t| t.name == tool).map_or("", |t| t.product);
-            let why = if w.why.is_empty() { "要你确认一个操作" } else { &w.why };
-            let n = Note::new(format!("{product} 在等你"), format!("定时任务 {task} · 队员 {}", w.name), why);
-            if popup::on() {
-                self.pop(&n);
-            }
-            let _ = std::thread::Builder::new().name("job-note".into()).spawn(move || notify_host(&w.sid, &n));
-        }
-    }
-
     /// 屏幕上最后几行（停在什么上面了、cca 说了什么）
-    pub(super) fn last_lines(&self) -> String {
+    fn last_lines(&self) -> String {
         clean_lines(&screen_tail(&self.replay(), TAIL))
     }
 
@@ -664,7 +467,7 @@ impl Host {
         let p = Pause {
             tool: &self.meta.tool,
             ear: &t.ear,
-            state: t.own.0,
+            state: t.state,
             began: t.began,
             idle: t.clock - t.rest,
             still: t.clock - t.moved,
@@ -689,16 +492,11 @@ impl Host {
                 j.track.up();
             }
         }
-        j.ask_crew(now);
         let due = j.track.pass(now, attached, &j.limits);
         if running {
             self.job_halt(now);
-        }
-        let Some(j) = self.job.as_mut() else { return };
-        if running {
             match due {
                 Due::Nothing => {}
-                Due::Check => j.crew_at = now,
                 Due::Stuck => self.job_stuck(ON_START),
                 Due::Quiet => self.job_set("done"),
                 Due::Close => self.end(),
@@ -709,9 +507,6 @@ impl Host {
         }
         self.job_save(false);
         self.job_result(false);
-        if running {
-            self.crew_asks();
-        }
         if let Some(j) = self.job.as_mut() {
             // 还在收结果的也先别睡：提交到一半睡着了，醒来 git 多半已经到时间了
             j.awake.set(j.reading.is_some() || running && j.track.works());
@@ -772,8 +567,9 @@ impl Host {
             if r.sid != sid || r.seq > t.seq {
                 return false;
             }
-            (r.seq, r.state, r.text, r.who) = (t.seq, t.state, t.why.clone(), t.who.clone());
+            (r.seq, r.state, r.text) = (t.seq, t.state, t.why.clone());
             r.code.clear();
+            r.who.clear();
             if r.up == 0.0 {
                 r.up = time();
             }
@@ -818,15 +614,8 @@ impl Host {
     /// 会话结束了：记录写完，分支里没改动的收掉。没起来的写清楚屏幕上最后说了什么、状态留在「在启动」：起它的进程（run.rs）照它换下一个
     /// 账号，或者说没开始；它已经不看着了的就是没做完，说一声。做完过一次、有人接着用到一半才结束的，还是做完了
     pub(super) fn job_over(&mut self, code: i32) {
-        let Some(j) = self.job.as_mut() else { return };
-        if let Some(id) = j.lead.clone() {
-            let parted = j.parting.take().and_then(|t| t.join().ok());
-            // 程序自己退出的：bash 可能已经叫队员收场了，这时候问到的说不准，以前问到过的照以前的
-            let known = parted.is_none() && !j.track.stale();
-            let c = parted.unwrap_or_else(|| swarm::part(&id));
-            if !known {
-                j.track.crew(c, j.track.now());
-            }
+        if self.job.is_none() {
+            return;
         }
         let mut got = self.job_result(true); // 上一轮的
         if got {
@@ -836,7 +625,6 @@ impl Host {
         let (sid, by_hand) = (self.meta.sid.clone(), self.kill_at.is_some());
         let Some(j) = self.job.as_mut() else { return };
         let (run, state, taken) = (j.run.clone(), j.track.state, j.track.taken);
-        let (own_done, reference) = (j.track.own.0 == "done", j.track.reference.clone());
         if !got {
             // 做得怎么样先记下；不写会话什么时候没的：下一次收拾时（branch.rs 的 sweep）照中途断了的接着收
             record::change(&run, |r| {
@@ -873,9 +661,8 @@ impl Host {
             (None, _) if by_hand => ("ended".into(), "还没做完，会话就被结束了".to_string()),
             (None, _) => ("exited".into(), format!("还没做完，它自己退出了（退出码 {code}）")),
         };
-        // 做到一半就结束了的：改动也留到分支里；领队自己那一份做完了、队员还在做的，它最后说的也记下
-        let saved = (!why.is_empty() && !early).then(|| keep(&r, "", r.ok, taken)).flatten();
-        let said = (own_done && !why.is_empty() && !r.ok).then(|| last_said(&r, &reference, 0.0));
+        // 做到一半就结束了的：改动也留到分支里
+        let saved = (!why.is_empty() && !early).then(|| branch::save(&r, "", r.ok, taken)).flatten();
         let lost = !watched && !r.ok && (own || early || why == "exited");
         let note = lost.then(|| Note::new("定时任务没做完", "", hook::gist(&text.replace('\n', " "))));
         record::change(&run, |r| {
@@ -893,9 +680,6 @@ impl Host {
             }
             if let Some(b) = saved {
                 r.gained(&b);
-            }
-            if let Some((said, session)) = said.filter(|(said, _)| !said.text.trim().is_empty()) {
-                (r.said, r.session) = (clean_text(said.text.trim(), record::SAID_MAX), session);
             }
             true
         });
@@ -934,7 +718,7 @@ mod tests {
 
     #[test]
     fn a_claude_run() {
-        let mut t = Track::new(100.0, false);
+        let mut t = Track::new(100.0);
         assert_eq!(run(&mut t, 299, false), Due::Nothing);
         t.sign(Sign::Idle); // 标题出来了：起来了
         assert_eq!((t.state, t.seq, t.began), ("working", 1, false));
@@ -961,7 +745,7 @@ mod tests {
         t.sign(Sign::Idle);
         assert_eq!((t.state, t.why.as_str()), ("done", "又改好了"));
         // 停着的记号换了不认识的样子：照钩子说的；在不在干活不知道，不算停了很久
-        let mut t = Track::new(0.0, false);
+        let mut t = Track::new(0.0);
         t.sign(Sign::Busy);
         t.sign(Sign::Other);
         assert_eq!((run(&mut t, 7199, false), t.state), (Due::Nothing, "working"));
@@ -972,21 +756,21 @@ mod tests {
     #[test]
     fn a_stop_that_goes_on() {
         // Stop 钩子让它接着做：头一次的「做完了」不算
-        let mut t = Track::new(0.0, false);
+        let mut t = Track::new(0.0);
         t.sign(Sign::Busy);
         t.told("done", "一".into());
         t.told("done", "二".into());
         t.sign(Sign::Idle);
         assert_eq!((t.state, t.why.as_str(), t.seq), ("done", "二", 3));
         // 没有记号的（终端标题关了）：当场算
-        let mut t = Track::new(0.0, false);
+        let mut t = Track::new(0.0);
         t.told("done", "好了".into());
         assert_eq!((t.state, t.began), ("done", true));
     }
 
     #[test]
     fn a_codex_run() {
-        let mut t = Track::new(0.0, false);
+        let mut t = Track::new(0.0);
         t.sign(Sign::Idle);
         t.sign(Sign::Busy);
         // 要确认的那一句和 blocked 在同一帧里，哪个在前都行
@@ -1013,23 +797,23 @@ mod tests {
 
     #[test]
     fn what_is_due() {
-        let mut t = Track::new(0.0, false);
+        let mut t = Track::new(0.0);
         assert_eq!(run(&mut t, 400, false), Due::NotUp);
         // 起来了、一直没开始，屏幕也停住了
-        let mut t = Track::new(0.0, false);
+        let mut t = Track::new(0.0);
         t.up();
         assert_eq!(run(&mut t, 119, false), Due::Nothing);
         t.moved = t.clock;
         assert_eq!(run(&mut t, 59, false), Due::Nothing);
         assert_eq!(run(&mut t, 2, false), Due::Stuck);
         // 屏幕还在动的是在做，只是它不报（0.172.0 以前的 Codex）：照做了多久算
-        let mut t = Track::new(0.0, false);
+        let mut t = Track::new(0.0);
         t.up();
         let due =
             (0..8000).map(|_| (std::mem::replace(&mut t.moved, t.clock), run(&mut t, 1, false)).1).find(|d| *d != Due::Nothing);
         assert_eq!((due, t.clock), (Some(Due::Long), 7200.0));
         // 停下来很久，没说做完（后台开着东西）；一直在干活的不算
-        let mut t = Track::new(0.0, false);
+        let mut t = Track::new(0.0);
         t.sign(Sign::Busy);
         assert_eq!(run(&mut t, 5000, false), Due::Nothing);
         t.sign(Sign::Idle);
@@ -1043,7 +827,7 @@ mod tests {
         t.taken = true;
         assert_eq!(run(&mut t, 20000, false), Due::Nothing);
         // 停下来又自己接着做的（定了时、等后台的命令）一起算：不然一直关不掉
-        let mut t = Track::new(0.0, false);
+        let mut t = Track::new(0.0);
         let rounds = (0..100).take_while(|_| {
             t.sign(Sign::Busy);
             let long = run(&mut t, 120, false) == Due::Long;
@@ -1053,7 +837,7 @@ mod tests {
         });
         assert_eq!(rounds.count(), 24);
         // 停下来等人的那段不算
-        let mut t = Track::new(0.0, false);
+        let mut t = Track::new(0.0);
         t.sign(Sign::Busy);
         assert_eq!(run(&mut t, 3600, false), Due::Nothing);
         t.sign(Sign::Idle);
@@ -1066,7 +850,7 @@ mod tests {
 
     #[test]
     fn when_it_closes() {
-        let mut t = Track::new(0.0, false);
+        let mut t = Track::new(0.0);
         t.sign(Sign::Busy);
         t.typed();
         t.sign(Sign::Done);
@@ -1082,152 +866,9 @@ mod tests {
         assert_eq!(run(&mut t, 2, false), Due::Unanswered);
     }
 
-    /// 停下来了的领队（说的是「派出去了」）
-    fn lead(kind: &'static str) -> Track {
-        let mut t = Track::new(0.0, true);
-        t.sign(Sign::Busy);
-        t.told(kind, "派出去了".into());
-        t.sign(Sign::Idle);
-        t
-    }
-
-    /// 现在问到队员是这样
-    fn asked(t: &mut Track, c: &Crew) {
-        t.crew(c.clone(), t.now());
-    }
-
-    fn busy() -> Crew {
-        Crew { busy: true, ..Crew::default() }
-    }
-
-    fn waiting(name: &str, why: &str) -> Waiting {
-        Waiting { name: name.into(), who: "codex:乙(b@example.com)".into(), sid: name.into(), seq: 1, why: why.into() }
-    }
-
-    /// w1 停下来等你，别的都停着
-    fn waits(why: &str) -> Crew {
-        Crew { asks: vec![waiting("w1", why)], ..Crew::default() }
-    }
-
-    #[test]
-    fn a_lead_waits_for_its_workers() {
-        let mut t = lead("done");
-        assert_eq!((t.state, t.stale()), ("working", true), "队员怎么样还没问到：先不说做完了");
-        // 有停下来等人的就是在等你，哪怕别的还在干活；一样的不再记一次
-        asked(&mut t, &Crew { busy: true, ..waits("运行：cargo test") });
-        assert_eq!((t.state, t.why.as_str()), ("ask", "接进队员 w1 的会话去答：运行：cargo test"));
-        assert_eq!((t.who.as_str(), t.stale()), ("codex:乙(b@example.com)", false));
-        let seq = t.seq;
-        asked(&mut t, &waits("运行：cargo test"));
-        assert_eq!(t.seq, seq);
-        asked(&mut t, &waits("改文件：a.rs"));
-        assert_eq!((t.why.as_str(), t.seq), ("接进队员 w1 的会话去答：改文件：a.rs", seq + 1));
-        // 答了、还在干活，都停下了
-        asked(&mut t, &busy());
-        assert_eq!((t.state, t.why.as_str(), t.who.as_str()), ("working", "", ""));
-        asked(&mut t, &Crew::default());
-        assert_eq!((t.state, t.why.as_str(), t.seq), ("done", "派出去了", seq + 3));
-        // 做完以后你接进哪个队员那里看着：不关；让它接着做了，就还没完
-        assert_eq!(run(&mut t, 590, false), Due::Nothing);
-        asked(&mut t, &Crew { seen: true, ..Crew::default() });
-        assert_eq!(run(&mut t, 590, false), Due::Nothing);
-        asked(&mut t, &busy());
-        assert_eq!((t.state, run(&mut t, 1000, false)), ("working", Due::Nothing));
-        asked(&mut t, &Crew::default());
-        assert_eq!((t.state, run(&mut t, 599, false)), ("done", Due::Nothing));
-        // 问出去以后它又做了一轮：回来的是那以前的，不算
-        let mut t = lead("done");
-        let then = t.now();
-        t.sign(Sign::Busy);
-        t.told("done", "又一轮".into());
-        t.sign(Sign::Idle);
-        t.crew(Crew::default(), then);
-        assert_eq!((t.state, t.stale()), ("working", true));
-        asked(&mut t, &Crew::default());
-        assert_eq!((t.state, t.why.as_str()), ("done", "又一轮"));
-    }
-
-    #[test]
-    fn a_lead_asks_again_before_it_ends() {
-        let mut t = lead("done");
-        asked(&mut t, &Crew::default());
-        assert_eq!(run(&mut t, 599, false), Due::Nothing);
-        let before = t.now();
-        assert_eq!(run(&mut t, 2, false), Due::Check, "上一次问是十分钟以前的事了");
-        assert_eq!(run(&mut t, 1, false), Due::Check, "还没问到");
-        t.crew(Crew::default(), before);
-        assert_eq!(run(&mut t, 1, false), Due::Check, "到点以前问出去的");
-        // 你刚让哪个队员接着做：不结束它，又停下了从头算
-        asked(&mut t, &busy());
-        assert_eq!((t.state, run(&mut t, 500, false)), ("working", Due::Nothing));
-        asked(&mut t, &Crew::default());
-        assert_eq!((t.state, run(&mut t, 599, false)), ("done", Due::Nothing));
-        assert_eq!(run(&mut t, 2, false), Due::Check);
-        asked(&mut t, &Crew::default());
-        assert_eq!(run(&mut t, 1, false), Due::Close);
-    }
-
-    #[test]
-    fn several_workers_wait() {
-        assert_eq!(asks_text(&[waiting("w1", "运行：cargo test")]), "接进队员 w1 的会话去答：运行：cargo test");
-        let all = [waiting("w1", ""), waiting("w2", "x"), waiting("w3", "")];
-        assert_eq!(asks_text(&all), "接进队员 w1 的会话去答；队员 w2、w3 也在等你");
-        // 有的在等你、有的还在干活：还是在做，照做了多久算
-        let some = Crew { busy: true, ..waits("x") };
-        let mut t = lead("done");
-        asked(&mut t, &some);
-        assert_eq!((t.state, t.works(), run(&mut t, 7199, false)), ("ask", true, Due::Nothing));
-        assert_eq!(run(&mut t, 2, false), Due::Check);
-        asked(&mut t, &some);
-        assert_eq!(run(&mut t, 1, false), Due::Long);
-        // 都停着、只等你的那段不算做了多久；没人来就结束
-        let mut t = lead("done");
-        asked(&mut t, &waits("x"));
-        assert_eq!((t.works(), run(&mut t, 43199, false)), (false, Due::Nothing));
-        assert_eq!(run(&mut t, 2, false), Due::Check);
-        asked(&mut t, &waits("x"));
-        assert_eq!(run(&mut t, 1, false), Due::Unanswered);
-    }
-
-    #[test]
-    fn a_lead_that_is_not_done() {
-        // 自己在干活的、自己停在确认上的：照它自己的，队员的事它会去管
-        let mut t = lead("done");
-        t.sign(Sign::Busy);
-        asked(&mut t, &waits("x"));
-        assert_eq!(t.state, "working");
-        t.told("ask", "运行：rm -rf build".into());
-        t.sign(Sign::Idle);
-        asked(&mut t, &busy());
-        assert_eq!((t.state, t.why.as_str()), ("ask", "运行：rm -rf build"));
-        // 出错了的：队员等着你答的没有人接着做，不算在等你；还在干活的等它做完
-        let mut t = lead("failed");
-        asked(&mut t, &Crew { busy: true, ..waits("x") });
-        assert_eq!(t.state, "working");
-        asked(&mut t, &waits("x"));
-        assert_eq!((t.state, t.why.as_str()), ("failed", "派出去了"));
-        // 停着、没说做完（等队员的那一句放到后台去了）：队员还在干活的不算停了很久，都停下以后再过这么久才当它做完了
-        let mut t = Track::new(0.0, true);
-        t.sign(Sign::Busy);
-        t.sign(Sign::Idle);
-        for _ in 0..3 {
-            asked(&mut t, &busy());
-            assert_eq!(run(&mut t, 1799, false), Due::Nothing);
-        }
-        assert_eq!(run(&mut t, 100, false), Due::Nothing, "还在干活：多久都不算停了很久");
-        asked(&mut t, &busy());
-        asked(&mut t, &Crew::default());
-        assert_eq!(run(&mut t, 1600, false), Due::Nothing);
-        assert_eq!(run(&mut t, 150, false), Due::Check);
-        asked(&mut t, &Crew::default());
-        assert_eq!(run(&mut t, 1, false), Due::Long, "没有人在的时候做了多久，连队员的一起算");
-        t.typed();
-        assert_eq!(run(&mut t, 100, false), Due::Quiet);
-    }
-
     #[test]
     fn sleeping_does_not_count() {
-        let mut t = Track::new(0.0, false);
+        let mut t = Track::new(0.0);
         t.sign(Sign::Busy);
         // 合上盖子一夜：钟跳了八个小时，只算一步
         assert_eq!(t.pass(8.0 * 3600.0, false, &L), Due::Nothing);

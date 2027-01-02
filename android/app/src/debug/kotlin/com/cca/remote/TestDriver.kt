@@ -158,7 +158,7 @@ import kotlin.math.roundToLong
  *   （cemetery 可以再给 --es axis source 按来源分、--es group max 只看一组、--es scroll compare|tombs|end 滚到哪一节）；launch-project：「新建会话」里选了一个
  *   没写文件夹的模板（多出「在哪个项目里启动」），launch-projects：点进去的「选择项目」；manage-ask：重置额度前电脑上的 cca 问的那几句（在那个 ChatGPT 账号的页上问）；
  *   alias-teams：一起恢复默认别名，先问优先用哪个 Team 给的；alias-ask：选了 Team 以后要改的那张单子；list-manage：请它关掉「远程会话」，
- *   会话列表里那台电脑一组多一行「打开远程会话」；toast：结束会话没成的那一句；swarm-board、swarm-route：多账号协作的看板、判别器的偏好表
+ *   会话列表里那台电脑一组多一行「打开远程会话」；toast：结束会话没成的那一句
  * - 会话共享（演示模式，照 iPhone 的 -screen）→ screen ready：--es screen share：「共享会话」那一页，挑了 Team 里的一台；share-control：再请电脑让它操作，
  *   停在电脑上的 cca 问的那一句；share-link：给 Team 外面的人开好了链接（问的那一句答了同意）；shared-only：没配对过电脑，只有别人共享来的会话；
  *   shared-ask：点了别人给的链接，先问一句
@@ -251,7 +251,7 @@ object TestDriver {
                 accountPage(model, e, screen)
             "terminal", "terminal-full", "terminal-view", "terminal-keys", "terminal-review" -> demoTerminal(model, e.getString("screen") ?: "")
             "deck", "deck-full", "deck-keys" -> demoDeck(model, screen)
-            "launch", "launch-project", "launch-projects", "reorder", "browser-pick", "browsers", "risk", "safeguard", "cemetery", "list-manage", "toast", "swarm-board", "swarm-route",
+            "launch", "launch-project", "launch-projects", "reorder", "browser-pick", "browsers", "risk", "safeguard", "cemetery", "list-manage", "toast",
             "share", "share-control", "share-link", "shared-only", "shared-ask",
             "schedule", "schedule-task", "schedule-new", "schedule-run" -> remotePage(model, e, screen)
             "widgets", "widgets-more" -> widgets(model, screen)
@@ -533,8 +533,8 @@ object TestDriver {
     }
 
     /**
-     * 截图用（演示模式）：新建会话、调整顺序、给账号的浏览器选机型和系统、所有账号的浏览器、账号风控（风险检测、Claude 墓碑）、关掉远程会话以后的会话列表、结束会话没成的那一句、多账号协作的看板（展开另存了全文的那一条）、
-     * 判别器的偏好表（在改「只读代码」那一类）、会话共享的几张、定时任务的几张（见最上面）→ screen ready
+     * 截图用（演示模式）：新建会话、调整顺序、给账号的浏览器选机型和系统、所有账号的浏览器、账号风控（风险检测、Claude 墓碑）、关掉远程会话以后的会话列表、结束会话没成的那一句、
+     * 会话共享的几张、定时任务的几张（见最上面）→ screen ready
      */
     private suspend fun remotePage(model: AppModel, e: Bundle, screen: String) {
         if (!waitFor { model.state.value.fetchedAt != null }) return say("screen fail no_list")
@@ -602,28 +602,6 @@ object TestDriver {
                 model.manage(ManageOp.Remote(false), p)
                 if (!waitFor { model.state.value.managingOp(p) == null }) return say("screen fail busy")
                 model.fetch()
-            }
-            "swarm-board" -> {
-                // 演示的那次协作（头一台能管理的电脑上的领队）的看板，展开另存了全文的那一条（再进一次启动器：隔 3.2 秒）
-                model.setTab(AppTab.Sessions)
-                model.setSorting(false)
-                val p = s.peers.firstOrNull { s.manageable(it) } ?: return say("screen fail no_manage")
-                val x = s.listing(p)?.sessions?.firstOrNull { s.canOpenBoard(it, p) } ?: return say("screen fail no_swarm")
-                model.openBoard(x, p)
-                if (!waitFor { model.state.value.boardFor?.board != null }) return say("screen fail no_board")
-                val page = model.state.value.boardFor ?: return say("screen fail no_board")
-                page.board?.entries?.firstOrNull { it.full }?.let { model.toggleBoardEntry(page.key, it) }
-                if (!waitFor(10_000) { model.state.value.boardFor?.opened?.isNotEmpty() == true }) return say("screen fail no_full")
-            }
-            "swarm-route" -> {
-                // 判别器的偏好表（头一台能管理的电脑上的），在改「只读代码」那一类、加了一个模型
-                model.setTab(AppTab.Sessions)
-                val p = s.peers.firstOrNull { s.canOpenRoute(it) } ?: return say("screen fail no_route")
-                model.openRoute(p)
-                if (!waitFor { model.state.value.routeFor?.route != null }) return say("screen fail no_route")
-                val page = model.state.value.routeFor ?: return say("screen fail no_route")
-                page.route?.kind("review")?.let { k -> model.updateRoute(page.key) { it.edit(k) } }
-                page.route?.choices?.firstOrNull { it.spec == "codex:gpt-6.2-sol" }?.let { c -> model.updateRoute(page.key) { it.add(c) } }
             }
             "share", "share-control", "share-link" -> {
                 // 头一台能管理的电脑上头一个能共享的会话（「部署排查」）：等设备要到了挑第一台；share-control 再请电脑让它操作（停在问的那一句），

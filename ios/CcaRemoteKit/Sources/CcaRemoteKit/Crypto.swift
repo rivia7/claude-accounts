@@ -272,6 +272,21 @@ public func clean(_ s: Any?, _ max: Int) -> String {
     return String(out).trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
+/// 对方写的、能有几行的文字（定时任务交给会话的话、会话最后的回复）：和 clean 一样去掉控制字符、双向控制字符，只留下换行（\r\n、\r 当 \n）和 tab；
+/// 按字数截，去掉两头的空白
+func cleanLines(_ s: Any?, _ max: Int) -> String {
+    guard let s = s as? String else { return "" }
+    let kept = s.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").unicodeScalars.filter { u in
+        let v = u.value
+        if v == 0x0A || v == 0x09 { return true }
+        return !(v <= 0x1F || (0x7F...0x9F).contains(v) || v == 0x200E || v == 0x200F || (0x202A...0x202E).contains(v)
+            || (0x2066...0x2069).contains(v))
+    }
+    var out = String.UnicodeScalarView()
+    out.append(contentsOf: kept.prefix(max))
+    return String(out).trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
 /// 会话的说明（宿主封给这个配对的）
 public struct SessionInfo: Sendable, Equatable {
     public let machine: String
@@ -314,17 +329,13 @@ public struct SessionInfo: Sendable, Equatable {
     public let lan: [String]
     /// 说明里最多几个地址（辅助程序 lan.rs 的 MAX_ADDRS）
     public static let lanMax = 4
-    /// 在哪一次多账号协作里（说明里的 swarm）：领队，还是哪个队员。列表照它把队员放到领队下面；不在协作里、旧版的宿主不给是 nil
-    public let swarm: SwarmTag?
-    /// 协作的队员这一轮怎么样了（说明里的 turn，只有队员有）：旧版的宿主不给、状态认不出是 nil（当在干活）
-    public let turn: SwarmTurn?
     /// 并行评审有等着定交不交给会话里的模型的意见（说明里的 review：只给能操作的配对，只有 Codex、Antigravity 的会话有；Review.swift）：会话列表里
     /// 说一句。没有、只让看的、旧版的宿主不给是 nil；接着的终端照宿主说的 REVIEW 帧（Attachment.onReview）
     public let review: Review?
 
     public init(machine: String, tool: String, name: String, cwd: String, since: Double, viewOnly: Bool, aid: String = "", canEnd: Bool = false,
                 topic: String = "", alias: String = "", canRename: Bool = false, canImage: Bool = false, lan: [String] = [],
-                swarm: SwarmTag? = nil, turn: SwarmTurn? = nil, review: Review? = nil, canShare: Bool = false, shared: Int = 0) {
+                review: Review? = nil, canShare: Bool = false, shared: Int = 0) {
         self.machine = machine
         self.tool = tool
         self.name = name
@@ -340,84 +351,12 @@ public struct SessionInfo: Sendable, Equatable {
         self.canShare = canShare && !viewOnly
         self.shared = viewOnly ? 0 : max(shared, 0)
         self.lan = Array(lan.filter { Lan.parse($0) != nil }.prefix(Self.lanMax))
-        self.swarm = swarm
-        self.turn = turn
         self.review = viewOnly ? nil : review
     }
 
     /// 别人只共享给这台手机看的那个会话的说明：是哪个程序、哪台机器、别名、什么时候起的，别的都不要（宿主本来就不写，也不认）
     var watched: SessionInfo {
         SessionInfo(machine: machine, tool: tool, name: "", cwd: "", since: since, viewOnly: true, alias: alias)
-    }
-}
-
-/// 会话在哪一次多账号协作里（说明里的 swarm：`{"id":协作的编号,"role":"lead"|"worker","name":队员的名字,"board":看板的编号}`，名字只有队员有，
-/// 看板的编号只有领队有）。编号不是
-/// 16 个小写的十六进制字符、队员的名字样子不对、role 认不出的不认：这个会话当不在协作里（和辅助程序 local.rs 的 SwarmTag::from_dict 一样）
-public struct SwarmTag: Sendable, Equatable {
-    /// 协作的编号：同一次协作的领队、队员一样
-    public let id: String
-    /// 是队员（不是就是领队）
-    public let worker: Bool
-    /// 队员的名字（1～nameMax 个小写字母、数字、-，不以 - 开头；它的分支名、文件夹名里也用它）；领队的是空的
-    public let name: String
-    /// 领队的：这次协作的看板最新一条的编号（说明里的 board，正整数；还没有、队员的、旧版的宿主不给是 0）。变了再经远程管理要看板
-    /// （ManageOp.swarmBoard）
-    public let board: Int
-    /// 队员的名字最多几个字（辅助程序的 SwarmTag::name_ok）
-    public static let nameMax = 24
-
-    public init?(id: String, worker: Bool, name: String = "", board: Int = 0) {
-        guard lowerHex(id, 16) else { return nil }
-        if worker {
-            let b = Array(name.utf8)
-            guard (1...Self.nameMax).contains(b.count), b[0] != 0x2D,
-                  b.allSatisfy({ (0x61...0x7A).contains($0) || (0x30...0x39).contains($0) || $0 == 0x2D }) else { return nil }
-        }
-        self.id = id
-        self.worker = worker
-        self.name = worker ? name : ""
-        self.board = worker ? 0 : max(board, 0)
-    }
-
-    /// 说明里的那一项
-    init?(json j: Any?) {
-        guard let d = j as? [String: Any], let id = d["id"] as? String else { return nil }
-        switch d["role"] as? String {
-        case "lead": self.init(id: id, worker: false, board: jsonInt(d["board"]) ?? 0)
-        case "worker": self.init(id: id, worker: true, name: d["name"] as? String ?? "")
-        default: return nil
-        }
-    }
-}
-
-/// 协作的队员这一轮怎么样了（说明里的 turn：`{"state":…,"at":Unix 时间,"limit":true,"code":退出码}`，limit、code 只在有的时候写）。
-/// 状态认不出的不认（和辅助程序 local.rs 的 Turn::from_dict 一样）
-public struct SwarmTurn: Sendable, Equatable {
-    public enum State: String, Sendable, CaseIterable {
-        /// 刚起来（还没交过话）、在干活、做完了、在等用户（确认、回答）、出错停下了（额度用完、登录失效……）、程序已经退出了
-        case starting, working, done, ask, failed, ended
-    }
-    public let state: State
-    /// 什么时候变成这样的（Unix 时间，秒）；不是数、不在 0～1e11 里的是 0
-    public let at: Double
-    /// failed：是额度用完了（只认 true）
-    public let limit: Bool
-    /// ended：程序的退出码
-    public let code: Int?
-
-    public init(state: State, at: Double = 0, limit: Bool = false, code: Int? = nil) {
-        self.state = state
-        self.at = at
-        self.limit = limit
-        self.code = code
-    }
-
-    /// 说明里的那一项
-    init?(json j: Any?) {
-        guard let d = j as? [String: Any], let state = (d["state"] as? String).flatMap(State.init(rawValue:)) else { return nil }
-        let at = jsonNumber(d["at"]).flatMap { $0.isFinite && $0 > 0 && $0 < 1e11 ? $0 : nil } ?? 0
-        self.init(state: state, at: at, limit: jsonBool(d["limit"]) == true, code: jsonInt(d["code"]))
     }
 }
 
@@ -444,6 +383,5 @@ func dirInfo(_ j: [String: Any]) -> SessionInfo? {
                        topic: clean(topic, SessionInfo.topicMax), alias: clean(line(j["alias"]), SessionInfo.aliasMax),
                        canRename: jsonBool(j["rename"]) == true, canImage: jsonBool(j["image"]) == true,
                        lan: (j["lan"] as? [Any] ?? []).compactMap { $0 as? String },
-                       swarm: SwarmTag(json: j["swarm"]), turn: SwarmTurn(json: j["turn"]), review: Review(json: j["review"]),
-                       canShare: jsonBool(j["share"]) == true, shared: jsonInt(j["shared"]) ?? 0)
+                       review: Review(json: j["review"]), canShare: jsonBool(j["share"]) == true, shared: jsonInt(j["shared"]) ?? 0)
 }

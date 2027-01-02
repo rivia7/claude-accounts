@@ -14,7 +14,7 @@
 #                         每一页；api37 浅色的每一页、深色的几页、系统字号 2 倍的几张、终端（整页、全屏、只看）、照小组件的尺寸画的小组件、系统画的图标，
 #                         api26 浅色的几页（小组件是 Android 12 以前的画法）和终端（整页、全屏：没有挖孔，全屏的两个小按钮在细的那一条里；
 #                         这台的系统里没有能用的 WebView，是画不了终端的那一句说明），放进 android/build/shots/；
-#                         最后在演示的会话列表里拖几下（排序时拖把手；api37 再拖协作的那一块、试长按一行拖），App 说的先后不对就停；api37 开着动画
+#                         最后在演示的会话列表里拖几下（排序时拖把手，api37 再试长按一行拖），App 说的先后不对就停；api37 开着动画
 #                         进出一次全屏（motion_check：终端只改一次大小）。
 #                         tablet（Pixel Tablet 的屏幕、Android 17；先等任务栏换成在 App 里的样子：taskbar_settled）：横着竖着的分栏（会话列表和几格终端、全屏）、总览，再按一遍快捷键
 #                         （Ctrl+Alt 加一个键），App 说的不对就停；开着动画进出一次全屏，每一格的终端只改一次大小。
@@ -534,16 +534,6 @@ drag_up() { # drag_up：往上拖 1600 像素，停住一秒再松手（input sw
 	sleep 1
 }
 
-nudge_up() { # nudge_up 像素：把页面往上推这么多（照 drag_up：按住，停住一秒再松手，不甩；按在屏幕中间那一列，排序时那里不是把手）
-	local y=1600 to=$((1600 - $1))
-	emu shell input motionevent DOWN 540 "$y"
-	emu shell input motionevent MOVE 540 $(((y + to) / 2))
-	emu shell input motionevent MOVE 540 "$to"
-	sleep 1
-	emu shell input motionevent UP 540 "$to"
-	sleep 1
-}
-
 ui_find() { # ui_find 属性 开头：uiautomator 看到的、这个属性（text、content-desc）以它开头的头一个的「左 上 右 下」；还没出来时等一会儿（最多 5 秒），找不到回 1。
 	# UI_WINDOWS=1：所有的窗口都看（--windows：不抢焦点的弹窗，像终端的菜单，是另一个窗口，默认只看拿着焦点的那一个）
 	local i b
@@ -678,15 +668,12 @@ menu_check() { # menu_check 设备：终端右上角的菜单（TerminalMenu 只
 }
 
 drag_check() { # drag_check 设备：演示的会话拖动调整先后，App 说出拖完的先后（TestDriver 的 --ez order true），不对就停
-	local d=$1 o dpi s0 s1 s2 s3 w0 w1 w2 more sw
+	local d=$1 o dpi s0 s1 s2 s3 more
 	app --ez demo true --es screen sorting --ez order true
 	o=$(said 'order ' 20) || die "${d}：App 没说会话的先后"
 	o=${o#order }
-	# 演示的第一台电脑：四个会话（第三个是评审有意见等着定的 Codex 会话，DemoReview），后面是一次多账号协作的三行（领队、两个队员：是一块，
-	# 只拖得动领队那一行，整块跟着挪）
-	IFS=, read -r s0 s1 s2 s3 w0 w1 w2 more <<<"$o"
-	[ -n "$w2" ] && [ -z "$more" ] || die "${d}：演示的第一台电脑应该是四个会话、后面一次协作的三行（${o}）"
-	sw="$w0,$w1,$w2"
+	IFS=, read -r s0 s1 s2 s3 more <<<"$o"
+	[ -n "$s3" ] && [ -z "$more" ] || die "${d}：演示的第一台电脑应该正好四个会话（${o}）"
 	dpi=$(emu shell wm density | tr -d '\r' | awk '{ v = $NF } END { print v }')
 	# 列表最上面有「会话」「定时任务」的切换：api26 的屏幕矮，第三行有一半在底下的标签栏下面。先把页面慢慢往上推一点（它没有 input motionevent；推完
 	# 各行在哪照 uiautomator 看到的，推得准不准没关系）
@@ -696,21 +683,16 @@ drag_check() { # drag_check 设备：演示的会话拖动调整先后，App 说
 	fi
 	# 排序时拖把手，连着三次（审查时找到过：列表重组以后，手势还读写组里旧的那一份状态）：第一个往下一格，第三个往上一格，再把第三个往上一格
 	drag_rows "$d" "$dpi" handle 0 1
-	expect_order "$d" "$s1,$s0,$s2,$s3,$sw"
+	expect_order "$d" "$s1,$s0,$s2,$s3"
 	drag_rows "$d" "$dpi" handle 2 -1
-	expect_order "$d" "$s1,$s2,$s0,$s3,$sw"
+	expect_order "$d" "$s1,$s2,$s0,$s3"
 	drag_rows "$d" "$dpi" handle 2 -1
-	expect_order "$d" "$s1,$s0,$s2,$s3,$sw"
+	expect_order "$d" "$s1,$s0,$s2,$s3"
 	if [ "$d" = api37 ]; then
-		# 协作的那一块：拖领队那一行（第五行）的把手往上一格，三行一起挪到第四个会话上面。多了有评审意见的那个会话以后，领队那一行
-		# 在底下的标签栏下面，先把页面往上推 500 像素（api26 的屏幕更矮，又没有 input motionevent、推不稳，不拖这一块）
-		nudge_up 500
-		drag_rows "$d" "$dpi" handle 4 -1
-		expect_order "$d" "$s1,$s0,$s2,$sw,$s3"
 		# 不点「排序」，长按一行拖（和 iPhone 一样）：第二个拖回最上面
 		again --es screen sessions
 		drag_rows "$d" "$dpi" press 1 -1
-		expect_order "$d" "$s0,$s1,$s2,$sw,$s3"
+		expect_order "$d" "$s0,$s1,$s2,$s3"
 	fi
 	say "${d}：拖动调整先后试过了"
 }
@@ -892,11 +874,11 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		shot "$d-widgets-more"
 		# 远程启动、远程管理（照 iPhone 的 ios/test.sh；演示里工作室的 Mac mini 让这台手机远程启动、远程管理）：新建会话、选好了项目的、选项目的那一页、账号页上管理的
 		# 按钮（第二个账号）、重置额度前电脑上的 cca 问的那几句、一起恢复默认别名先选 Team、选了以后要改的那张单子、调整顺序、给账号的浏览器选机型和系统、所有账号的浏览器、账号风控的三样（风险检测、SafeGuard、Claude 墓碑）、关掉远程会话
-		# 以后会话列表里的「打开远程会话」、结束会话没成的那一句；多账号协作的看板（展开另存了全文的那一条）、判别器的偏好表（在改「只读代码」）；
+		# 以后会话列表里的「打开远程会话」、结束会话没成的那一句；
 		# 会话共享：给 Team 里的设备（挑了一台；另一台已经共享着）、让它操作前问的那一句、给 Team 外面的人开好的链接；别人共享来的：没配对过电脑只有它的
 		# 那一页、点了别人给的链接先问的那一句；会话的长按菜单、左滑露出的「结束」、点了问的那一句
 		for s in launch launch-project launch-projects manage-ask alias-teams alias-ask reorder browser-pick browsers risk safeguard cemetery toast \
-			swarm-board swarm-route share share-control share-link shared-only shared-ask; do
+			share share-control share-link shared-only shared-ask; do
 			page "$d" "$s" --es tips off
 			shot "$d-$s"
 		done

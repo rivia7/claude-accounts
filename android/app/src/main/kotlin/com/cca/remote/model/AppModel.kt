@@ -3,7 +3,6 @@ package com.cca.remote.model
 import com.cca.remote.BuildConfig
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.Attachment
-import com.cca.remote.kit.BoardEntry
 import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.FramePacer
 import com.cca.remote.kit.HostCemetery
@@ -40,9 +39,6 @@ import com.cca.remote.kit.SessionInfo
 import com.cca.remote.kit.SessionOrder
 import com.cca.remote.kit.SessionShare
 import com.cca.remote.kit.ShareReply
-import com.cca.remote.kit.SwarmReply
-import com.cca.remote.kit.SwarmRoute
-import com.cca.remote.kit.SwarmRouteChange
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.ui.Texts
 import com.cca.remote.ui.aliasTeamsMessage
@@ -295,10 +291,6 @@ data class AppState(
     val reorderFor: ReorderTarget? = null,
     /** 「机型和系统」那一页（null 是没开） */
     val browserPickFor: BrowserPickTarget? = null,
-    /** 「看板」那一页（多账号协作的看板，null 是没开；Swarm.kt） */
-    val boardFor: SwarmBoardPage? = null,
-    /** 「判别器」那一页（偏好表，null 是没开） */
-    val routeFor: SwarmRoutePage? = null,
     /** 「共享会话」那一页（null 是没开；Share.kt） */
     val shareFor: SharePage? = null,
     /**
@@ -416,17 +408,11 @@ data class AppState(
         return if (op != null && (op.account == null || op.account == a.id)) op.on else s.on
     }
 
-    /** 能看这次协作的看板（iPhone 的 AppModel.canOpenBoard）：领队的会话（说明里的 swarm）、电脑让这台手机管理它（看板经远程管理要，启动器自己答） */
-    fun canOpenBoard(s: RemoteSession, p: Peer): Boolean = s.info.swarm?.worker == false && manageable(p)
-
     /**
      * 能把这个会话共享给别人（iPhone 的 AppModel.canOpenShare）：电脑说它能共享（会话的说明里的 share，只给能操作的配对），那台电脑让这台手机
      * 管理它（共享经远程管理请它做）
      */
     fun canOpenShare(s: RemoteSession, p: Peer): Boolean = s.info.canShare && manageable(p)
-
-    /** 能看、改判别器的偏好表：电脑让这台手机管理它，那台电脑上的 cca 能开协作（账号的状态里的 swarm） */
-    fun canOpenRoute(p: Peer): Boolean = manageable(p) && (status(p)?.swarm ?: 0) >= 1
 
     /** 那台电脑上的 cca 有定时任务（账号的状态里的 schedule） */
     fun hasSchedule(p: Peer): Boolean = status(p)?.hasSchedule == true
@@ -511,11 +497,8 @@ data class AppState(
     /** 会话列表上面的提示条「App 有新版本」：有新版本、没点过「以后再说」 */
     val appUpdateBanner: String? get() = appUpdate?.takeIf { it != appUpdateSeen }
 
-    /**
-     * 一台电脑的会话，照拖动排过的先后（排过的在前，新起的照列表原来的先后接在后面）；同一次多账号协作的放在一起
-     * （SessionOrder.swarmed：领队在前、队员接在后面）
-     */
-    fun sessions(l: PeerListing): List<RemoteSession> = SessionOrder.swarmed(SessionOrder(order).sorted(l.sessions) { it.sid }) { it.info.swarm }
+    /** 一台电脑的会话，照拖动排过的先后（排过的在前，新起的照列表原来的先后接在后面） */
+    fun sessions(l: PeerListing): List<RemoteSession> = SessionOrder(order).sorted(l.sessions) { it.sid }
 
     /** 有一台电脑上不止一个会话时才排得了 */
     val sortable: Boolean get() = peers.any { (listings[it.pid]?.sessions?.size ?: 0) > 1 }
@@ -533,22 +516,23 @@ data class AppState(
     val terminalFullScreenShown: Boolean get() = terminalFullScreen && viewingTerminal
 
     /**
-     * 盖在最上面的一整页（配对、新建会话、调整顺序、浏览器的机型和系统、看板、判别器、共享会话、定时任务的两页、新手引导）：下面的终端不收按键（TermView.covered：实体键盘打的字
-     * 不进被盖住的会话）
+     * 盖在最上面的一整页（配对、新建会话、调整顺序、浏览器的机型和系统、共享会话、定时任务的两页、新手引导）：下面的终端不收按键（TermView.covered：
+     * 实体键盘打的字不进被盖住的会话）
      */
     val overlaid: Boolean
-        get() = pairing != null || launchFor != null || reorderFor != null || browserPickFor != null || boardFor != null || routeFor != null ||
-            shareFor != null || scheduleDraft != null || scheduleRunFor != null || guideOpen
+        get() = pairing != null || launchFor != null || reorderFor != null || browserPickFor != null || shareFor != null || scheduleDraft != null ||
+            scheduleRunFor != null || guideOpen
 
     /**
-     * 盖在底下那几页上面的（手机上的终端、配对、新建会话、调整顺序、浏览器的机型和系统、看板、判别器、共享会话、定时任务的两页、新手引导那一整页）：底下那几页摸不到（Root），设置、新手教程的快捷键
-     * 不管用（KeyCommand）
+     * 盖在底下那几页上面的（手机上的终端、配对、新建会话、调整顺序、浏览器的机型和系统、共享会话、定时任务的两页、新手引导那一整页）：底下那几页摸不到
+     * （Root），设置、新手教程的快捷键不管用（KeyCommand）
      */
     val covered: Boolean get() = (!wide && terminal != null) || overlaid
 
     /**
      * 能自己弹新手教程、更新了什么了（iPhone RootView 的 guideReady）：底下那几页出来了（配对过；home：不在设置那一页），上面没盖着别的
-     * （配对、新建会话、调整顺序、浏览器的机型和系统、看板、判别器、共享会话、定时任务的两页、已经弹着的引导），没在问电脑上的 cca 要先问的，没在看终端（点了通知进来的先看会话）
+     * （配对、新建会话、调整顺序、浏览器的机型和系统、共享会话、定时任务的两页、已经弹着的引导），没在问电脑上的 cca 要先问的，没在看终端
+     * （点了通知进来的先看会话）
      */
     fun guideReady(home: Boolean): Boolean =
         peers.isNotEmpty() && home && !overlaid && manageAsk == null && aliasResetAsk == null && launchRiskAsk == null && !viewingTerminal
@@ -618,7 +602,7 @@ class AppModel(
     /** 同一台手机进同一个启动器的上一次（配对编号 → System.nanoTime；排着的是轮到它进的时候）：两次要隔 3 秒（joinGap） */
     private val launcherJoined = HashMap<String, Long>()
 
-    /** 看板、判别器、共享会话那几页打开过几次（SwarmBoardPage.key、SwarmRoutePage.key、SharePage.key） */
+    /** 共享会话、定时任务的那几页打开过几次（SharePage.key、ScheduleDraft.key、ScheduleRunPage.key） */
     private var pageSeq = 0L
 
     /** 远程启动的新会话照多大起 */
@@ -801,11 +785,6 @@ class AppModel(
             // 开着的终端照新查到的说明更新（像能不能结束：刚远程启动的会话起的时候还不知道）
             val s = state.value
             for (t in s.terminals) s.listings[t.peer.pid]?.sessions?.firstOrNull { it.sid == t.session.sid }?.let { t.adopt(it) }
-            // 开着的「看板」：领队的说明里看板的编号比看到的新了，再要一次
-            s.boardFor?.let { page ->
-                val n = boardMark(s, page)
-                if (n != null && n > (page.board?.latest ?: 0L)) loadBoard(page.key)
-            }
             s.shareFor?.let { followShare(it) }
             followSchedules()
             updateGlance()
@@ -1806,7 +1785,7 @@ class AppModel(
 
     /** 同一台手机两次进同一个启动器要隔 3 秒（启动器的 JOIN_GAP）：不够就先等一会儿（远程启动、远程管理都经它） */
     private suspend fun joinGap(p: Peer) {
-        // 先占下自己进的时候再等：几样一起请（看板、远程管理）时一个接一个隔开，不会等完了同时进
+        // 先占下自己进的时候再等：几样一起请（共享、远程管理）时一个接一个隔开，不会等完了同时进
         val now = System.nanoTime()
         val at = launcherJoined[p.pid]?.let { maxOf(now, it + JOIN_GAP_MS * 1_000_000) } ?: now
         launcherJoined[p.pid] = at
@@ -2141,216 +2120,6 @@ class AppModel(
         }
         openFresh(sid, SessionInfo(p.name, r.tool ?: "", r.accountName ?: "", r.dir ?: "", r.beganEpoch ?: nowEpoch(), false, "", topic = r.name), p)
     }
-
-    // ---- 多账号协作的看板、判别器（Swarm.kt；iPhone AppModel 的同名几个，Mac App「协作」一节的「看板」「判别器…」）
-
-    /** 打开「看板」那一页（领队那一行的长按菜单、右滑的「看板」） */
-    fun openBoard(s: RemoteSession, p: Peer) {
-        val tag = s.info.swarm ?: return
-        if (!state.value.canOpenBoard(s, p)) return
-        val page = SwarmBoardPage(++pageSeq, p, tag.id, Texts.sessionName(s))
-        mutable.update { it.copy(boardFor = page) }
-        loadBoard(page.key)
-    }
-
-    fun closeBoard() = mutable.update { it.copy(boardFor = null) }
-
-    /** 改开着的那一页（关掉了、换了一页的不改） */
-    private fun updateBoard(key: Long, f: (SwarmBoardPage) -> SwarmBoardPage) =
-        mutable.update { s -> s.boardFor?.takeIf { it.key == key }?.let { s.copy(boardFor = f(it)) } ?: s }
-
-    private fun boardPage(key: Long): SwarmBoardPage? = state.value.boardFor?.takeIf { it.key == key }
-
-    /** 领队的说明里这次协作的看板最新一条的编号（领队不在列表里了是 null） */
-    private fun boardMark(s: AppState, page: SwarmBoardPage): Long? =
-        s.listings[page.peer.pid]?.sessions?.firstOrNull { it.info.swarm?.id == page.swarm && it.info.swarm?.worker == false }?.info?.swarm?.board
-
-    /** 要看板（打开时、领队的说明里看板的编号变了、下拉刷新）：最新的最多 60 条；正在要的时候又要了，这一次回来再要一次 */
-    fun loadBoard(key: Long) {
-        scope.launch { fetchBoard(key) }
-    }
-
-    suspend fun fetchBoard(key: Long) {
-        val first = boardPage(key) ?: return
-        if (first.loading) {
-            updateBoard(key) { it.copy(again = true) }
-            return
-        }
-        updateBoard(key) { it.copy(loading = true) }
-        try {
-            do {
-                updateBoard(key) { it.copy(again = false) }
-                val page = boardPage(key) ?: return
-                val l = state.value.listing(page.peer)?.launcher?.takeIf { it.info.canManage }
-                if (l == null) {
-                    updateBoard(key) { it.copy(error = Texts.manageUnreached("no_session")) }
-                    return
-                }
-                val b = backend
-                joinGap(page.peer)
-                val op = ManageOp.SwarmBoard(page.swarm, null, null)
-                val r = swarmAsk(b, page.peer, l, op)
-                if (b !== backend) return // 中途切了演示
-                updateBoard(key) { x ->
-                    when (r) {
-                        is SwarmReply.Board -> x.copy(board = r.board, error = null)
-                        is SwarmReply.Refused -> x.copy(error = Texts.manageFailure(op, r.code, r.text))
-                        is SwarmReply.Failed -> x.copy(error = Texts.manageUnreached(r.failure.code))
-                        else -> x.copy(error = Texts.swarmUnreadable)
-                    }
-                }
-            } while (boardPage(key)?.again == true)
-        } finally {
-            updateBoard(key) { it.copy(loading = false) }
-        }
-    }
-
-    /** 看板上一条的全文：展开（向电脑要这一条）、收起 */
-    fun toggleBoardEntry(key: Long, e: BoardEntry) {
-        val page = boardPage(key) ?: return
-        if (page.opened.containsKey(e.n)) {
-            updateBoard(key) { it.copy(opened = it.opened - e.n) }
-            return
-        }
-        if (!e.full || e.n in page.fetching) return
-        val l = state.value.listing(page.peer)?.launcher?.takeIf { it.info.canManage }
-        if (l == null) {
-            updateBoard(key) { it.copy(fullErrors = it.fullErrors + (e.n to Texts.manageUnreached("no_session"))) }
-            return
-        }
-        updateBoard(key) { it.copy(fetching = it.fetching + e.n, fullErrors = it.fullErrors - e.n) }
-        val b = backend
-        val op = ManageOp.SwarmBoard(page.swarm, null, e.n)
-        scope.launch {
-            joinGap(page.peer)
-            val r = swarmAsk(b, page.peer, l, op)
-            if (b !== backend) return@launch
-            updateBoard(key) { x ->
-                val y = x.copy(fetching = x.fetching - e.n)
-                val failed: String? = when {
-                    r is SwarmReply.Entry && r.entry.n == e.n -> null
-                    r is SwarmReply.Refused -> Texts.manageFailure(op, r.code, r.text)
-                    r is SwarmReply.Failed -> Texts.manageUnreached(r.failure.code)
-                    else -> Texts.swarmUnreadable
-                }
-                if (failed != null) {
-                    y.copy(fullErrors = y.fullErrors + (e.n to failed))
-                } else {
-                    val got = (r as SwarmReply.Entry).entry
-                    y.copy(opened = y.opened + (e.n to (Texts.nonEmpty(got.fullText) ?: got.text)))
-                }
-            }
-        }
-    }
-
-    /** 打开「判别器」那一页（那台电脑的「⋯」菜单里的「判别器…」） */
-    fun openRoute(p: Peer) {
-        if (!state.value.canOpenRoute(p)) return
-        val page = SwarmRoutePage(++pageSeq, p)
-        mutable.update { it.copy(routeFor = page) }
-        loadRoute(page.key)
-    }
-
-    fun closeRoute() = mutable.update { it.copy(routeFor = null) }
-
-    /** 改开着的那一页（挑模型、挪先后……；关掉了、换了一页的不改） */
-    fun updateRoute(key: Long, f: (SwarmRoutePage) -> SwarmRoutePage) =
-        mutable.update { s -> s.routeFor?.takeIf { it.key == key }?.let { s.copy(routeFor = f(it)) } ?: s }
-
-    private fun routePage(key: Long): SwarmRoutePage? = state.value.routeFor?.takeIf { it.key == key }
-
-    /** 要偏好表（打开时） */
-    fun loadRoute(key: Long) {
-        val page = routePage(key) ?: return
-        if (page.loading || page.saving) return
-        updateRoute(key) { it.copy(loading = true) }
-        scope.launch {
-            try {
-                routeOp(key, SwarmRouteChange.Show)
-            } finally {
-                updateRoute(key) { it.copy(loading = false) }
-            }
-        }
-    }
-
-    /** 保存正在改的那一类（cca swarm route --set）：做完照电脑回的那一份显示，底下说改成了什么；没改成的原因写在这一页上，接着改 */
-    fun saveRoute(key: Long) {
-        val page = routePage(key) ?: return
-        val k = page.editing ?: return
-        if (!page.changed || page.saving) return
-        val models = page.picked.map { it.spec }
-        updateRoute(key) { it.copy(saving = true) }
-        scope.launch {
-            try {
-                val r = routeOp(key, SwarmRouteChange.Set(k, models)) ?: return@launch
-                updateRoute(key) { it.cancel() }
-                r.kind(k)?.let { showToast(Texts.swarmRouteSaved(it), Toast.Style.Success) }
-            } finally {
-                updateRoute(key) { it.copy(saving = false) }
-            }
-        }
-    }
-
-    /** 回到 cca 默认的（cca swarm route --reset） */
-    fun resetRoute(key: Long) {
-        val page = routePage(key) ?: return
-        if (page.route?.custom != true || page.saving) return
-        updateRoute(key) { it.copy(saving = true) }
-        scope.launch {
-            try {
-                val r = routeOp(key, SwarmRouteChange.Reset) ?: return@launch
-                updateRoute(key) { it.cancel() }
-                showToast(Texts.swarmRouteReset(r), Toast.Style.Success)
-            } finally {
-                updateRoute(key) { it.copy(saving = false) }
-            }
-        }
-    }
-
-    /** 请电脑看、改偏好表：要到了换上、清掉原因，交出那一份；没要到的原因写在这一页上 */
-    private suspend fun routeOp(key: Long, change: SwarmRouteChange): SwarmRoute? {
-        val page = routePage(key) ?: return null
-        val l = state.value.listing(page.peer)?.launcher?.takeIf { it.info.canManage }
-        if (l == null) {
-            updateRoute(key) { it.copy(error = Texts.manageUnreached("no_session")) }
-            return null
-        }
-        val b = backend
-        joinGap(page.peer)
-        val op = ManageOp.SwarmRoute(change)
-        val r = swarmAsk(b, page.peer, l, op)
-        if (b !== backend) return null
-        return when (r) {
-            is SwarmReply.Route -> {
-                updateRoute(key) { it.copy(route = r.route, error = null) }
-                r.route
-            }
-            is SwarmReply.Refused -> {
-                updateRoute(key) { it.copy(error = Texts.manageFailure(op, r.code, r.text)) }
-                null
-            }
-            is SwarmReply.Failed -> {
-                updateRoute(key) { it.copy(error = Texts.manageUnreached(r.failure.code)) }
-                null
-            }
-            else -> {
-                updateRoute(key) { it.copy(error = Texts.swarmUnreadable) }
-                null
-            }
-        }
-    }
-
-    /** 向那台电脑要看板、偏好表（在 IO 上等它回话；出了错当没等到） */
-    private suspend fun swarmAsk(b: Backend, p: Peer, l: HostLauncher, op: ManageOp): SwarmReply =
-        withContext(Dispatchers.IO) {
-            try {
-                b.swarm(p, l, op)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                SwarmReply.Failed((e as? RemoteFailure) ?: RemoteFailure("error"))
-            }
-        }
 
     // ---- 会话共享（Share.kt；iPhone AppModel 的同名几个，Mac App 的「共享…」）
 
@@ -2753,33 +2522,10 @@ class AppModel(
          * 启动器说不起、说明列表过时了的（顺手刷新）：模板变了、没了，改成要选项目了，授权目录都没了，不让启动了，改走别的 Team 了，账号没了，
          * 要挑账号了，评审账号没了
          */
-        val LAUNCH_STALE =
-            setOf("changed", "no_template", "denied", "other_hub", "no_account", "need_account", "need_dir", "no_roots", "swarm", "no_reviewer")
+        val LAUNCH_STALE = setOf("changed", "no_template", "denied", "other_hub", "no_account", "need_account", "need_dir", "no_roots", "no_reviewer")
 
         /** 同上，没续接成的 */
         val RESUME_STALE = setOf("denied", "no_record", "other_hub", "no_account", "need_account", "dropped", "no_reviewer")
-
-        /** sessions 排好的会话里第 i 个所在的那一块（iPhone 的 AppModel.sessionBlock）：同一次协作的几行（挨着的）；不在协作里的就是它自己 */
-        fun sessionBlock(list: List<RemoteSession>, i: Int): IntRange {
-            val id = list[i].info.swarm?.id ?: return i..i
-            var lo = i
-            var hi = i
-            while (lo > 0 && list[lo - 1].info.swarm?.id == id) lo -= 1
-            while (hi + 1 < list.size && list[hi + 1].info.swarm?.id == id) hi += 1
-            return lo..hi
-        }
-
-        /** sessions 排好的会话分成一块一块（sessionBlock）：会话列表照块拖、「上移」「下移」 */
-        fun sessionBlocks(list: List<RemoteSession>): List<List<RemoteSession>> {
-            val out = ArrayList<List<RemoteSession>>()
-            var i = 0
-            while (i < list.size) {
-                val b = sessionBlock(list, i)
-                out.add(list.subList(b.first, b.last + 1))
-                i = b.last + 1
-            }
-            return out
-        }
 
         /**
          * 请了检测模型多久也没等到新的结论就不再说「正在检测」（秒；电脑那头一道题最多等几分钟，几道题加起来也到不了。前面有别的账号在检测、

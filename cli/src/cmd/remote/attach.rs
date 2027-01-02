@@ -937,13 +937,7 @@ pub(super) fn end_far(prefix: &str, show: bool) -> R<()> {
         return exit(EXIT_CANT);
     }
     if show {
-        crate::out!(
-            "{}\t{}{}{}",
-            f.sid,
-            far::row(f),
-            super::manage::topic_tail(&f.topic),
-            super::manage::swarm_tail(f.swarm.as_ref())
-        );
+        crate::out!("{}\t{}{}", f.sid, far::row(f), super::manage::topic_tail(&f.topic));
         return Ok(());
     }
     let way = match f.way(&all)? {

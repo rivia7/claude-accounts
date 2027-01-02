@@ -821,18 +821,6 @@ class RemoteClient(
     }
 
     /**
-     * 多账号协作的看板、判别器的偏好表（op 是 SwarmBoard、SwarmRoute，Board.kt）：和 manage 一样进启动器（票据、开场白、握手），头一帧是
-     * MANAGE，等它回话（MANAGED：看板、一条的全文、偏好表），从要票据算起最多 30 秒。启动器自己答、不起 cca
-     */
-    fun swarm(peer: Peer, launcher: String, op: ManageOp): SwarmReply {
-        if (op !is ManageOp.SwarmBoard && op !is ManageOp.SwarmRoute) return SwarmReply.Failed(RemoteFailure("bad_ask"))
-        val ask = op.frame ?: return SwarmReply.Failed(RemoteFailure("bad_ask"))
-        return awaitReply(ManageWait.timeout(op), SwarmReply::parse, { SwarmReply.Failed(it) }) { events ->
-            link(peer, launcher, 80, 24, readOnly = false, queue = SerialQueue("cca.remote.swarm"), events = events, first = ask)
-        }
-    }
-
-    /**
      * 把那台机器上的一个会话共享出去、看它共享给了谁、停止一个共享（op 是 ShareList、Share、ShareLink、Unshare，Share.kt）：和 manage 一样进启动器
      * （票据、开场白、握手），头一帧是 MANAGE，等它回话（MANAGED）。看的那一样启动器自己答，别的运行 cca 的同一条命令；从要票据算起最多等多久见
      * ManageWait

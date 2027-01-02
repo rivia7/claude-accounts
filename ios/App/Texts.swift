@@ -484,120 +484,7 @@ enum Texts {
     /// 结束会话之前问的那一句的说明
     static func endSessionWarning(_ s: RemoteSession) -> String {
         let what = cliProduct(s.info.tool).map { "电脑上的 \($0) 会被关掉" } ?? "电脑上的这个程序会被关掉"
-        // 多账号协作：结束领队就是结束整个协作（cca 结束它的全部队员），队员的改动都留着
-        let swarm = s.info.swarm.map {
-            $0.worker ? "它是多账号协作的队员：它的 worktree、分支和对话都留着，领队会看到它结束了。"
-                : "它是多账号协作的领队：队员会一起结束，它们的 worktree、分支和对话都留着。"
-        } ?? ""
-        return what + "，和关掉它的终端一样；没有保存的内容会丢失。" + swarm
-    }
-
-    // MARK: 多账号协作（说法照 Mac App 的 swarmTurn、swarmTurnHelp、swarmSummary）
-
-    /// 队员这一轮怎么样了（会话那一行里的标签）；宿主没说的（旧版的）、认不出的当在干活
-    static func swarmTurn(_ t: SwarmTurn?) -> String {
-        switch t?.state {
-        case .starting?: return "刚起来"
-        case .done?: return "做完了"
-        case .ask?: return "在等你"
-        case .failed?: return t?.limit == true ? "额度用完" : "出错了"
-        case .ended?: return t?.code.map { "已退出（\($0)）" } ?? "已退出"
-        case .working?, nil: return "在干活"
-        }
-    }
-
-    /// 读屏念的：这个状态是什么意思、该谁做什么（Mac App 标签的悬停说明）
-    static func swarmTurnHelp(_ t: SwarmTurn?) -> String {
-        switch t?.state {
-        case .starting?: return "队员刚起来，正要开始领队派的活"
-        case .done?: return "这一轮做完了，等领队看回复、派下一步"
-        case .ask?: return "在等你确认（跑命令这类）：接入它的会话去点，领队不能替你点"
-        case .failed?:
-            return t?.limit == true ? "这个账号的额度用完了，队员停下了：由领队决定换个账号接着做，还是等额度恢复"
-                : "这一轮出错停下了：领队会看到，接入它的会话可以看出了什么错"
-        case .ended?: return "队员里的程序已经退出"
-        case .working?, nil: return "队员在干活"
-        }
-    }
-
-    /// 一次协作的第一行（领队；领队不在列表里时是第一个队员）里的那一句（Mac App 的 swarmSummary）：「2 个队员 · 1 个在等你 · 1 个做完了」
-    /// （0 的不写）；领队不在列表里（它只在电脑上启动它的终端里，或者经别的配对）时先说一句
-    static func swarmSummary(_ workers: [SwarmTurn?], lead: Bool = true) -> String {
-        var parts = lead ? [] : ["领队不在列表里"]
-        guard !workers.isEmpty else { return (parts + ["还没有队员"]).joined(separator: " · ") }
-        parts.append("\(workers.count) 个队员")
-        let ask = workers.filter { $0?.state == .ask }.count
-        if ask > 0 { parts.append("\(ask) 个在等你") }
-        let limited = workers.filter { $0?.limit == true }.count
-        if limited > 0 { parts.append("\(limited) 个额度用完") }
-        let failed = workers.filter { $0?.state == .failed && $0?.limit != true }.count
-        if failed > 0 { parts.append("\(failed) 个出错了") }
-        let done = workers.filter { $0?.state == .done }.count
-        if done > 0 { parts.append("\(done) 个做完了") }
-        return parts.joined(separator: " · ")
-    }
-
-    // MARK: 多账号协作的看板、判别器（说法照 Mac App 的 swarmBoard…、swarmRoute…，一字不差）
-
-    /// 「看板」那一页开头的说明
-    static let swarmBoardAbout = "领队派的活、队员每一轮的结果（cca 自动贴）、判别器的建议和成员之间说的话。每个会话里的程序都看得到别人新贴的；这里只能看，要说的跟领队说。"
-    static let swarmBoardEmpty = "看板上还没有记录：领队派活、队员做完一轮时 cca 会贴上来"
-
-    /// 看板上一条是谁的：判别器的建议写「判别器」，领队写「领队」，队员是 cca 给的叫法（名字加程序名、模型）
-    static func swarmBoardWho(_ e: BoardEntry) -> String {
-        if e.kind == .route { return "判别器" }
-        return e.byLead ? "领队" : e.who
-    }
-
-    /// 看板上一条是什么
-    static func swarmBoardKind(_ k: BoardEntry.Kind) -> String {
-        switch k {
-        case .task: return "派活"
-        case .result: return "结果"
-        case .route: return "建议"
-        case .post: return "留言"
-        }
-    }
-
-    /// 给谁的（看板上的名字：领队是 lead）
-    static func swarmBoardTo(_ name: String) -> String { name == BoardEntry.lead ? "领队" : name }
-
-    /// 长按菜单里「看板」下面那一句：有几条
-    static func swarmBoardHint(_ n: Int) -> String {
-        n > 0 ? "\(n) 条：派的活、每一轮的结果、判别器的建议" : "派的活、每一轮的结果、判别器的建议"
-    }
-
-    /// 更早的没给的（手机上一次最多给最新的 60 条）
-    static func swarmBoardMore(_ n: Int) -> String { "更早的 \(n) 条没显示" }
-
-    /// 电脑回的看板、偏好表看不懂（两边的版本对不上）
-    static let swarmUnreadable = "电脑回的内容无法识别，请把本 App 和电脑上的 cca 都更新到最新版"
-
-    /// 「判别器」那一页开头的说明
-    static let swarmRouteAbout = "领队派活时，cca 照这张表、圈定账号的套餐和额度、上次的模型检测和电脑上做过的同类活，说这件活交给哪个工具、哪个模型合适；可能被 Claude 的 safeguards 拦下的活（领队说的，或者这次协作里同一类的活被拦过）不推荐 Claude 的模型。只是建议：用哪个账号还是领队点。"
-    static let swarmRouteJudge = "还设了外部判别器（config.json 的 swarm_judge，只能在电脑的终端里改）：先问它，10 秒没回、出错时照这张表。"
-
-    /// 偏好表是谁的
-    static func swarmRouteWhose(_ r: SwarmRoute) -> String {
-        r.custom ? "你改过的" : (r.defaultSince.map { "cca 默认的（\($0) 定的）" } ?? "cca 默认的")
-    }
-
-    /// 改一类时一个都没挑
-    static let swarmRouteUnranked = "不排先后：只看能不能用、额度和电脑上做过的同类活"
-
-    /// 一类先后列的模型：「Claude Code · Fable、Claude Code · Opus」，空的是「不排先后」
-    static func swarmRouteModels(_ models: [SwarmRouteChoice]) -> String {
-        models.isEmpty ? "不排先后" : models.map(\.label).joined(separator: "、")
-    }
-
-    /// 改好了一类（和电脑上 cca swarm route --set 说的一样）：「判别器的偏好表：「只读代码（审查、找问题）」（review）先 Codex · GPT-6.2 Sol、Claude Code · Opus」
-    static func swarmRouteSaved(_ k: SwarmRouteKind) -> String {
-        "判别器的偏好表：「\(k.text)」（\(k.kind)）" + (k.models.isEmpty ? "不排先后" : "先 " + k.models.map(\.label).joined(separator: "、"))
-    }
-
-    /// 回到 cca 默认的了（和 cca swarm route --reset 说的一样）
-    static func swarmRouteReset(_ r: SwarmRoute) -> String {
-        "判别器的偏好表回到 cca 默认的了" + (r.defaultSince.map { "（\($0) 定的）" } ?? "")
+        return what + "，和关掉它的终端一样；没有保存的内容会丢失。"
     }
 
     /// 终端那一页顶上的那句话：连接的状态
@@ -641,13 +528,6 @@ enum Texts {
     static func templateKnobs(_ t: LaunchTemplate) -> String {
         [nonEmpty(t.model).map { "模型 \($0)" }, nonEmpty(t.effort).map { "思考强度 \($0)" }, t.fast.map { "快速模式 \($0 ? "开" : "关")" }]
             .compactMap { $0 }.joined(separator: " · ")
-    }
-
-    /// 模板的「协作」（和 cca 的 `swarm_text`、Mac App 的 `Texts.templateSwarm` 一样的说法）：「协作：队员用 ChatGPT 个人、Gemini 工作（最多 4 个）」；
-    /// 圈的账号在那台电脑上都没了时说一句
-    static func templateSwarm(_ s: LaunchSwarm) -> String {
-        let who = s.accounts.isEmpty ? "圈的账号都不在了" : "队员用 " + s.accounts.map { "\(toolName($0.tool)) \($0.name)" }.joined(separator: "、")
-        return "协作：\(who)（最多 \(s.max) 个）"
     }
 
     /// 能选的项目分的组（和 Mac App 的 `Texts.projectGroup` 一样的说法）：最近用过的、哪个授权目录里的
@@ -721,9 +601,6 @@ enum Texts {
         case "busy": return "电脑上打开的会话太多，请先结束几个再试"
         case "rate": return "启动太频繁，请稍后再试"
         case "spawn": return "会话启动失败。可在电脑上运行 cca remote launcher log 查看原因"
-        case "swarm":
-            return picked ? "模板圈给队员的账号在电脑上都已不存在，或只剩选择的这个账号（领队的账号不能当队员）。请换一个账号，或在电脑上修改这个模板"
-                : "模板圈给队员的账号在电脑上都已不存在，或只剩模板自己的账号（领队的账号不能当队员）。请在电脑上修改这个模板"
         case "no_reviewer": return "电脑上还没选由谁评审，或选的账号已不存在，没有启动。列表已刷新：可以不打开「并行评审」再启动，或先在电脑上选好评审账号"
         case "risk_blocked":
             return nonEmpty(text) ?? "这个账号或它的出口涉及封号，电脑没有启动。请先换个节点或撤销封号标记"
@@ -794,8 +671,6 @@ enum Texts {
         case .relaySpeed: return "测速"
         case .relayIPs: return "修改优选 IP"
         case .relayTest: return "测延迟"
-        case .swarmBoard: return "看看板"
-        case .swarmRoute(let c): return c == .show ? "看判别器的偏好表" : "改判别器的偏好表"
         case .shareList: return "查看共享"
         case .share: return "共享会话"
         case .shareLink: return "生成共享链接"
@@ -899,8 +774,8 @@ enum Texts {
             // cca 说的那句（换成了哪个、要等路由器下次同步才生效）；没说的照这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "已\(manageWhat(op))")
         case .relayTest: return "「\(machine)」的中转测好了延迟"
-        case .swarmBoard, .swarmRoute, .shareList, .share, .shareLink, .unshare:
-            // 看板、偏好表、会话共享回的是数据（RemoteClient.swarm、sharing），不经这里
+        case .shareList, .share, .shareLink, .unshare:
+            // 会话共享回的是数据（RemoteClient.sharing），不经这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "已\(manageWhat(op))")
         case .riskIntercept(let on):
             return "「\(machine)」：" + (nonEmpty(text) ?? (on ? "启动前会检查风险，发现问题先问你" : "启动前不再检查风险（已封号的账号和它用过的出口仍然不能用）"))
@@ -989,10 +864,6 @@ enum Texts {
         case "host_consent": return "\(what)需要在电脑上确认，请在电脑上操作"
         case "spawn": return "电脑上没能开始\(what)。可在电脑上运行 cca remote launcher log 查看原因"
         case "bad": return "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
-        // 多账号协作的看板、偏好表（启动器自己答的，ops.rs 的 swarm_reply）
-        case "no_swarm": return "电脑上没有这次协作了（结束后清理掉了），或者这台手机看不到它的领队"
-        case "no_entry": return "看板上没有这一条了"
-        case "bad_route": return nonEmpty(text) ?? "电脑上的 cca 认不出这个模型，请把本 App 和电脑上的 cca 都更新到最新版"
         // 会话共享（启动器查过，或者电脑上的 cca 说的：ops.rs 的 share_reply、answer）
         case "no_session": return shareEnded
         case "no_share": return "这个共享已经没有了"

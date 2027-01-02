@@ -46,19 +46,10 @@ const STEP_MAX: f64 = 5.0;
 /// 新建会话的频率限制最多等这么久（秒）
 const RATE_WAIT: f64 = 90.0;
 /// 会话的环境里另带的（起的会话只留 `KEEP_ENV` 那几个）：只有测试设它们，把宿主的时限调短、关掉会话限制
-const JOB_KEEP: &[&str] = &[
-    "CCA_JOB_START",
-    "CCA_JOB_STUCK",
-    "CCA_JOB_QUIET",
-    "CCA_JOB_WORK",
-    "CCA_JOB_ASK",
-    "CCA_JOB_AFTER",
-    "CCA_SESSION_LIMIT",
-    "CCA_SWARM_CHECK",
-    "CCA_SWARM_LINGER",
-    "CCA_SWARM_STUCK",
-    "CCA_SWARM_QUIET",
-];
+const JOB_KEEP: &[&str] =
+    &["CCA_JOB_START", "CCA_JOB_STUCK", "CCA_JOB_QUIET", "CCA_JOB_WORK", "CCA_JOB_ASK", "CCA_JOB_AFTER", "CCA_SESSION_LIMIT"];
+/// Claude Code 认 StopFailure 的最早的版本（实测：2.1.72 没有、2.1.100 有）
+const STOP_FAILURE_SINCE: &str = "2.1.100";
 
 /// 没有人看着的规矩：任务的那句话里不用写。Claude Code 的经 `--append-system-prompt` 给（开头是命令时后面的字都成了命令的参数，上下文压缩过
 /// 也还在），别的两种接在那句话后面。「没有发现」四个字宿主照它不弹通知（host/job.rs 的 `nothing`），头一行放进通知里
@@ -66,27 +57,14 @@ const RULES: &str = "这次会话是 cca 的定时任务开的，没有人看着
 最后的回复头一行用一句话说清楚结果（会放进通知里），再写查了什么、改了什么、还有什么要人来定；任务没说用什么语言就用中文。\
 什么都没发现、也没有改动的，只回「没有发现」这四个字。以后有人接着和你说话，就照平常来。";
 
-/// 当领队的（模板带着协作）多的几句：队员只放行改文件，跑命令要人点确认，没有人看着就一直停在那里
-const LEAD: &str = "你可以派活给队员，它们那里也没有人看着：派活时叫它们只改文件，要跑的命令你自己跑；停在确认上的用 swarm_stop 结束，那一部分你接着做。\
-等队员都停下来再写最后的回复。";
-/// 队员的改动：在单独的分支里做的，cca 替它合进这一次的分支（branch.rs 的 `take`）；直接在你的文件夹里做的，留在它们的分支上
-const LEAD_IN: &str =
-    "队员的改动，要的用 swarm_commit：提交好就直接合进你现在的这个分支，你不用再跑 git；没合进来的，用户合并这一次的改动时带不上。";
-const LEAD_OUT: &str = "队员有自己的分支的，用 swarm_commit 提交到那里就行，不用合并，最后的回复里写清楚是哪几个分支。";
-
-/// 规矩，在单独的分支里做的多几句（worktree 就在原来的仓库里面：不说清楚的话容易改到外面那一份去；被 git 忽略的跟不到分支里）。lead：它当领队
-fn rules(repo: &str, branch: &str, lead: bool) -> String {
-    let mut out = RULES.to_string();
-    if !branch.is_empty() {
-        out += &format!(
-            "现在的文件夹是 cca 从 {repo} 单独检出来的一份，在分支 {branch} 上：改动都留在这里，不用提交（cca 会提交到这个分支），不要去动原来那一份。被 git 忽略的文件不会留下：要留的别写在那里。没装的依赖就装在这里。"
-        );
+/// 规矩，在单独的分支里做的多几句（worktree 就在原来的仓库里面：不说清楚的话容易改到外面那一份去；被 git 忽略的跟不到分支里）
+fn rules(repo: &str, branch: &str) -> String {
+    if branch.is_empty() {
+        return RULES.to_string();
     }
-    if lead {
-        out += LEAD;
-        out += if branch.is_empty() { LEAD_OUT } else { LEAD_IN };
-    }
-    out
+    format!(
+        "{RULES}现在的文件夹是 cca 从 {repo} 单独检出来的一份，在分支 {branch} 上：改动都留在这里，不用提交（cca 会提交到这个分支），不要去动原来那一份。被 git 忽略的文件不会留下：要留的别写在那里。没装的依赖就装在这里。"
+    )
 }
 
 /// 没起成：原因码、一句话（说的是哪个账号：账号表的键，没说是空的），等一等再试有没有用
@@ -134,9 +112,6 @@ pub fn problem(t: &Task, tpl: Option<&Template>) -> Option<(&'static str, String
     // 手机上建的：只能在授权目录里，后来不让了的也不行
     if tpl.picks_dir() && !t.by.is_empty() && dirs::check(&dir).is_err() {
         return Some(("bad_dir", format!("{} 不在授权目录里了（cca remote dirs）", crate::cmd::settings::home_tilde(&dir))));
-    }
-    if tpl.swarm.as_ref().is_some_and(|s| s.accounts().is_empty()) {
-        return Some(("no_swarm", "模板里圈给队员的账号都没有了".into()));
     }
     let tool = tpl.tool();
     let picks = template::picks(tool);
@@ -250,6 +225,40 @@ fn watch(run: &str, sid: &str) -> Result<(), Miss> {
     }
 }
 
+/// `x.y.z` 的版本（`--version` 的输出里头一个这样的词）
+fn version_word(text: &str) -> Option<String> {
+    text.split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_ascii_digit()))
+        .find(|w| {
+            let parts: Vec<&str> = w.split('.').collect();
+            parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .map(str::to_string)
+}
+
+/// 起会话用的 claude 认不认 StopFailure：照 bash 的 `find_bins` 找 claude（PATH 里的，没有时 ~/.local/bin/claude），问它的版本
+fn claude_knows_stop_failure(env: &[(String, String)]) -> bool {
+    let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
+    let mut bins: Vec<String> = get("PATH").split(':').filter(|d| !d.is_empty()).map(|d| path::join(d, "claude")).collect();
+    bins.push(path::join_all(&[&get("HOME"), ".local", "bin", "claude"]));
+    let executable = |p: &str| {
+        let Ok(c) = std::ffi::CString::new(p) else { return false };
+        // SAFETY: c 是以 0 结尾的路径，access 只是问一下
+        std::fs::metadata(p).is_ok_and(|m| m.is_file()) && unsafe { libc::access(c.as_ptr(), libc::X_OK) } == 0
+    };
+    let Some(bin) = bins.into_iter().find(|b| executable(b)) else { return false };
+    let done = crate::py::proc::Cmd::new([bin.as_str(), "--version"])
+        .env(env.to_vec())
+        .stdin(crate::py::proc::In::Null)
+        .capture()
+        .timeout(20.0)
+        .run();
+    let Some(v) = done.ok().filter(|d| d.rc == 0).and_then(|d| version_word(&String::from_utf8_lossy(&d.stdout))) else {
+        return false;
+    };
+    matches!((crate::cmd::gui::ver_key(&v), crate::cmd::gui::ver_key(STOP_FAILURE_SINCE)), (Some(a), Some(b)) if a >= b)
+}
+
 /// 起一个会话要的：怎么起、这一次的会话编号（工具自己定的是空的）、任务的名字
 struct Ready {
     plan: Plan,
@@ -264,8 +273,8 @@ fn ready(tpl: &Template, c: &Cand, run: &str, dir: &str) -> Result<Ready, Miss> 
     let Some(pick) = template::picks(tool).into_iter().find(|p: &Pick| p.key == c.key) else {
         return Err(later("no_account", "这个账号刚从账号表里去掉"));
     };
-    let (args, session) = args_of(tpl, pick.api, dir, &r.prompt, &rules(&r.repo, &r.branch, tpl.swarm.is_some()));
-    let plan = Plan { pick, dir: dir.to_string(), args, swarm: tpl.swarm.clone(), past: None };
+    let (args, session) = args_of(tpl, pick.api, dir, &r.prompt, &rules(&r.repo, &r.branch));
+    let plan = Plan { pick, dir: dir.to_string(), args, past: None };
     // 账号风控：要人确认的没有人能答，当成不行
     if let Some(look) = RiskLook::of(&plan) {
         match look.decide(&[]) {
@@ -299,7 +308,7 @@ fn with(c: &Cand, run: &str, r: Ready) -> Result<(), Miss> {
     if !wrote {
         return Err(no("error", "写不了定时任务的记录"));
     }
-    let failures = tool.kind == Kind::Claude && crate::cmd::swarm::claude_knows_stop_failure(&keep_env());
+    let failures = tool.kind == Kind::Claude && claude_knows_stop_failure(&keep_env());
     let mark = if failures { format!("{run}:sf") } else { run.to_string() };
     let mut extra = vec![(SCHEDULED.into(), mark), ("CCA_EVENTS".into(), format!("{files}.ev"))];
     extra.extend(JOB_KEEP.iter().filter_map(|k| Some((k.to_string(), getenv(k)?))));
@@ -311,7 +320,6 @@ fn with(c: &Cand, run: &str, r: Ready) -> Result<(), Miss> {
         Err("spawn") if record::read(run).is_some_and(|r| r.sid == sid && (r.up > 0.0 || r.over.is_some())) => watch(run, &sid),
         Err("account_busy") => Err(later("limit", "这个账号开着的会话已经到上限")),
         Err("rate") => Err(later("limit", "短时间内启动的会话太多")),
-        Err("swarm") => Err(no("no_swarm", "模板里圈给队员的账号都用不了")),
         Err(_) => Err(later("spawn", "会话没起来")),
     }
 }
@@ -546,7 +554,6 @@ mod tests {
             model: None,
             effort: None,
             fast: None,
-            swarm: None,
         }
     }
 
@@ -582,14 +589,17 @@ mod tests {
         );
         let (args, _) = args_of(&tpl("agy", &["--mode", "accept-edits"]), "a\nb");
         assert_eq!(args, ["--mode", "accept-edits", &format!("--prompt-interactive=a\nb\n\n（{RULES}）")]);
-        for said in [RULES, LEAD, LEAD_IN, LEAD_OUT] {
-            assert!(!said.contains('\n') && !said.contains("  "), "续行的缩进没有混进去");
-        }
-        assert_eq!(rules("/w", "", false), RULES);
-        assert!(rules("/w", "b", true).ends_with(&format!("{LEAD}{LEAD_IN}")));
-        assert_eq!(rules("/w", "", true), format!("{RULES}{LEAD}{LEAD_OUT}"));
-        let apart = rules("/w", "cca-schedule/x", false);
+        assert!(!RULES.contains('\n') && !RULES.contains("  "), "续行的缩进没有混进去");
+        assert_eq!(rules("/w", ""), RULES);
+        let apart = rules("/w", "cca-schedule/x");
         assert!(apart.contains("从 /w 单独检出来的一份，在分支 cca-schedule/x 上") && !apart.contains('\n'));
+    }
+
+    #[test]
+    fn versions_are_read() {
+        assert_eq!(version_word("2.1.339 (Claude Code)").as_deref(), Some("2.1.339"));
+        assert_eq!(version_word("claude v2.1.100\n").as_deref(), Some("2.1.100"));
+        assert_eq!(version_word("nothing"), None);
     }
 
     #[test]

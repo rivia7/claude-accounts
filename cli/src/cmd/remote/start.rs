@@ -116,11 +116,6 @@ fn row(l: &FarLauncher, t: &FarTemplate) -> String {
         s.push_str("  ");
         s.push_str(&knobs);
     }
-    // 带着协作的：起的会话当领队（那台机器上的 cca 是旧版的看不出来）
-    if let Some(sw) = &t.swarm {
-        s.push_str("  ");
-        s.push_str(&sw.text());
-    }
     s
 }
 
@@ -196,9 +191,6 @@ fn refused_text(code: &str, text: &str) -> String {
         "busy" => "那台机器上开着的会话太多了：先结束几个",
         "rate" => "起得太勤了：过一会儿再试",
         "spawn" => "会话没起来（在那台机器上运行 cca remote launcher log 看看）",
-        "swarm" => {
-            "模板圈给队员的账号在那台机器上都没有了，或者只剩选的领队这一个：--account 换一个账号当领队，或者在那台机器上改模板"
-        }
         "no_reviewer" => "那台机器上还没选由谁评审，或者选的账号不在了：在那台机器上重新选，或者不写 --review",
         // 问得了的走不到这里（RiskPrompt）：旧版给的授权里写着节点名，有中文、空格的它自己也不收
         "risk_confirm" => "那台机器启动前发现了风险，要确认才能启动，可是它给的选项这里用不了：先把那台机器上的 cca 更新到最新版",
@@ -898,7 +890,6 @@ mod tests {
             "busy",
             "rate",
             "spawn",
-            "swarm",
             "no_reviewer",
         ] {
             assert_ne!(refused_text(code, ""), refused_text("bad", ""), "{code}");
@@ -993,7 +984,6 @@ mod tests {
             model: String::new(),
             effort: String::new(),
             fast: None,
-            swarm: None,
         };
         let launcher = |accounts: Option<Vec<FarAccount>>| FarLauncher {
             sid: "0123456789abcdef0123456789abcdef".into(),

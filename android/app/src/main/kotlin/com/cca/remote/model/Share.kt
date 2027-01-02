@@ -1,6 +1,6 @@
 // 「共享会话」那一页（iPhone 的 Model/Share.swift，Mac App 的 RemoteShareDraft；docs/dev/remote.md「会话共享」）：经远程管理请那台电脑共享、停止共享
-// （:kit 的 Share.kt），请求在 AppModel 里（openShare、fetchShare、share……）。和看板那两页（Swarm.kt）一样是不变的：改的时候 copy，
-// key 认是哪一次打开的
+// （:kit 的 Share.kt），请求在 AppModel 里（openShare、fetchShare、share……）。和 AppState 一样是不变的：改的时候 copy，
+// key 认是哪一次打开的（关了再开、换了一页以后回来的回话不改新的那一页）
 package com.cca.remote.model
 
 import com.cca.remote.kit.ManageOp

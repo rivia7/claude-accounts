@@ -29,7 +29,7 @@ use super::relay::{self, ctl_frame, Tunnel};
 use super::schedule::clock::{self, Ticker};
 use super::spawn::{keep_env, new_sid, spawn_headless, Job, Spec};
 use super::status::session_tag;
-use super::template::{self, LaunchDoc, Pick, Template, TplSwarm};
+use super::template::{self, LaunchDoc, Pick, Template};
 use super::{crypto, dirs, ops, schedule, sig};
 use crate::cmd::arity;
 use crate::cmd::fingerprint;
@@ -768,7 +768,6 @@ pub(super) struct Plan {
     pub dir: String,
     /// 给工具的参数。续接的只给风控看：起的时候由 `cca resume` 定（Codex 的账号还没登录时，这里看不出那个会话是不是别人的）
     pub args: Vec<String>,
-    pub swarm: Option<TplSwarm>,
     /// 接着的是哪个会话（会话 id）
     pub past: Option<String>,
 }
@@ -826,7 +825,7 @@ fn of_template(hub: HubKind, p: &[u8], ask: &Ask, id: &str, digest: &str, name: 
     if let Some(l) = &ask.line {
         args.extend(t.line_args(l));
     }
-    Ok(Plan { pick, args, dir, swarm: t.swarm, past: None })
+    Ok(Plan { pick, args, dir, past: None })
 }
 
 /// 接着以前的一个会话（tag：它按这个配对算的编号）：照 `cca resume` 的办法定账号、文件夹和参数（cmd/past.rs）。没说用哪个账号的用它原来的，
@@ -856,7 +855,7 @@ fn of_session(hub: HubKind, p: &[u8], ask: &Ask, tag: &str) -> Result<Plan, No> 
         return Err(("dropped", None)); // 手机上不列它（账号的状态里的 dropped）：列出来以后 Team 才不再分配的
     }
     let (args, _) = past::args(tool, &old.id, &pick.key);
-    Ok(Plan { pick, args, dir: old.dir, swarm: None, past: Some(old.id) })
+    Ok(Plan { pick, args, dir: old.dir, past: Some(old.id) })
 }
 
 /// 照手机说的起会话：每一样都现读、现查（配对表、模板或者以前的会话、账号表、文件夹、参数、这台服务器上的会话数、启动前风控硬冲突）。
@@ -971,7 +970,7 @@ impl RiskLook<'_> {
         let tool = self.plan.pick.tool;
         let dec = evaluate_preflight(&PreflightInput {
             tool,
-            mode: if self.plan.swarm.is_some() { "swarm" } else { "cli" },
+            mode: "cli",
             key: &self.plan.pick.key,
             val: &self.val,
             fresh_ip: None,
@@ -1158,23 +1157,9 @@ pub(super) fn spawn_session(plan: &Plan, sid: String, how: Start) -> Result<Stri
     // 风控改过参数的（复制好了一份、改成开新对话）照改过的起，不再是接着原来的那个
     let past = plan.past.clone().filter(|_| how.args.is_none());
     let args = how.args.unwrap_or_else(|| plan.args.clone());
-    let (mut swarm, mut opts, mut extra) = (None, Vec::new(), how.extra);
-    let mut grants: Vec<String> = Vec::new();
-    if let Some(sw) = &plan.swarm {
-        let Ok(Some((allow, grant))) = crate::cmd::swarm::template_lead(tool, key, &sw.allow, sw.max) else {
-            return Err("swarm");
-        };
-        let id = crate::cmd::swarm::new_id();
-        opts = vec!["--allow".into(), allow, "--max".into(), sw.max.to_string(), "--id".into(), id.clone()];
-        swarm = Some(local::SwarmTag { id, worker: false, name: String::new() });
-        grants.push(grant);
-    }
-    if how.review {
-        opts.push("--review".into());
-    }
-    grants.extend(how.grants);
-    if !grants.is_empty() {
-        extra.push(("CCA_GRANT".to_string(), grants.join(",")));
+    let mut extra = how.extra;
+    if !how.grants.is_empty() {
+        extra.push(("CCA_GRANT".to_string(), how.grants.join(",")));
     }
     if let Err((block, _)) = crate::cmd::session::limit::reserve_headless(tool, key, &sid) {
         return Err(match block {
@@ -1192,8 +1177,7 @@ pub(super) fn spawn_session(plan: &Plan, sid: String, how: Start) -> Result<Stri
         size: how.size,
         env: keep_env(),
         extra,
-        swarm,
-        opts,
+        review: how.review,
         past,
         job: how.job,
     });
@@ -1230,7 +1214,6 @@ fn fail_text(code: &str) -> &'static str {
         "busy" => "那台机器上开着的会话太多了：先结束几个",
         "rate" => "起得太勤了：过一会儿再试",
         "spawn" => "会话没起来（在那台机器上运行 cca remote launcher log 看看）",
-        "swarm" => "模板圈给队员的账号在那台机器上都没有了，或者只剩你选的这一个：换一个账号当领队，或者在那台机器上改模板",
         "no_record" => "那台机器上没有这个会话的记录了：刷新一下",
         "no_reviewer" => "那台机器上还没选由谁评审，或者选的账号不在了：在那台机器上重新选，或者关掉「并行评审」再起",
         "risk_blocked" => "没有启动：这个账号或它的出口涉及封号（在那台机器上换个节点，或者撤销封号标记）",
@@ -1358,7 +1341,6 @@ mod tests {
             model: None,
             effort: None,
             fast: None,
-            swarm: None,
         };
         let code = |r: Result<String, No>| r.map_err(|(c, _)| c);
         assert_eq!(code(place(&t("/"), None)), Ok("/".to_string()));
@@ -1461,7 +1443,6 @@ mod tests {
             "busy",
             "rate",
             "spawn",
-            "swarm",
             "no_record",
             "no_reviewer",
         ] {

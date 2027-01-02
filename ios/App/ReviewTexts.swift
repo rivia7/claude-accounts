@@ -107,9 +107,9 @@ extension Texts {
     // MARK: 启动会话时打开（「新建会话」：LaunchAsk 的 review）
 
     static let reviewLaunch = "并行评审"
-    /// 开关下面的一句：由谁评审（电脑只说选好的是哪种工具的账号）、对话会发给它。lead：起的会话当领队（只评领队，队员没有评审）（Mac 的 Texts.reviewLaunchNote）
-    static func reviewLaunchNote(_ tool: String, lead: Bool = false) -> String {
-        "\(lead ? "领队" : "")每做完一轮，请电脑上选好的 \(toolName(tool)) 账号看一遍，做很久的一轮中途也看：对话会发给它，用这个账号的额度。只对这次启动的会话生效。"
+    /// 开关下面的一句：由谁评审（电脑只说选好的是哪种工具的账号）、对话会发给它（Mac 的 Texts.reviewLaunchNote）
+    static func reviewLaunchNote(_ tool: String) -> String {
+        "每做完一轮，请电脑上选好的 \(toolName(tool)) 账号看一遍，做很久的一轮中途也看：对话会发给它，用这个账号的额度。只对这次启动的会话生效。"
     }
 
     // MARK: 评审导图（宿主的 reviews）

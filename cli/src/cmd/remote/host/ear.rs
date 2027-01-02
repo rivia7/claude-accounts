@@ -1,7 +1,7 @@
-//! 会话里的程序现在怎么样：在干活、停着、停下来等你。没有人看着的会话照它认：定时任务的（job.rs 的 `Track`）、协作的队员（host.rs 的 `Worker`）。
+//! 会话里的程序现在怎么样：在干活、停着、停下来等你。没有人看着的会话照它认：定时任务的（job.rs 的 `Track`）。
 //! 两处说的合起来（[`Ear`]），只照听到的算，不碰文件：
 //! - 程序自己往终端里报的（[`Sign`]）：Claude Code 终端标题前面的记号（干活时 ◐ ◑ 来回换，停着是 ✳：停在确认框上也是停着），Codex、Antigravity 的
-//!   OSC 7501（agy 要 `AGY_CLI_OSC7501=on`，bash 的 `agy_env` 给这两种会话带着）；
+//!   OSC 7501（agy 要 `AGY_CLI_OSC7501=on`，bash 的 `agy_env` 给定时任务的会话带着）；
 //! - 三种工具的钩子推给宿主的通知带着的 `kind`、`ref`（`NOTIFY_REQ`，host.rs 的 `note_kind`）：Claude Code、agy 的做完了、出错了、在等你照它，Codex
 //!   的照它自己报的。程序还说在干活的先留着，停下来才算：Claude Code 的 Stop 钩子跑着时（用户自己的钩子可能很久，也可能让它接着做）标题还是干活的
 //!   样子。

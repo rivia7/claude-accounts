@@ -63,7 +63,7 @@ struct Opts {
 }
 
 /// Codex 这一次把这个文件夹当成信任过的 -c（不问「Trust this folder?」，也不写进 config.toml；0.175.0 实测）：整张 [projects] 写在值里。
-/// 写成 `projects."路径".trust_level=…` 不行：0.175.0 的 -c 按点拆键、不管引号，路径里有点（worktree 的 `.cca-swarm`、`~/.cca`）就报
+/// 写成 `projects."路径".trust_level=…` 不行：0.175.0 的 -c 按点拆键、不管引号，路径里有点（worktree 的 `.claude`、`~/.cca`）就报
 /// unknown configuration field、Codex 退出。值里的表 Codex 合并进 config.toml 的 [projects]（用户记过的照样算）；凭证防护照样认它
 /// （`Opts::projects`）
 pub fn trust_arg(dir: &str) -> String {
@@ -740,14 +740,14 @@ mod tests {
         // -c projects={…}（trust_arg 写的那样）原样记下，不算自己定了沙箱；写成 projects."路径".trust_level 的不算（0.175.0 不认）
         let o = codex_opts(&s(&[
             "-c",
-            &trust_arg("/w/.cca-swarm/x"),
+            &trust_arg("/w/.claude/x"),
             "--config=projects={\"/v\"={trust_level=\"untrusted\"}}",
             "-c",
             "projects.\"/x\".trust_level=\"trusted\"",
         ]));
         assert_eq!(
             o.projects,
-            s(&["projects={\"/w/.cca-swarm/x\"={trust_level=\"trusted\"}}", "projects={\"/v\"={trust_level=\"untrusted\"}}"])
+            s(&["projects={\"/w/.claude/x\"={trust_level=\"trusted\"}}", "projects={\"/v\"={trust_level=\"untrusted\"}}"])
         );
         assert!(o.own.is_none());
     }

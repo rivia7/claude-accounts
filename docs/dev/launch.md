@@ -98,12 +98,6 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
 - 界面：Mac App 的模板弹层有 `choices` 时给三项（模型一行字 + 建议的菜单、思考强度、快速模式；PROTOCOL 9.4）；iPhone 上不改模板（模板只在电脑上改），
   只在挑模板时看到这一句
 
-## 带「协作」的模板
-
-Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账号,… [--swarm-max N]`、Mac App 弹层里的「协作」一节）：起的会话当多账号协作的领队，
-队员只能用圈的账号。存模板就算同意过；手机挑的领队的账号这一次不当队员，圈的只剩它（或者账号表里都没了）时不起，LAUNCHED 的 `code` 是 `swarm`。
-存法、摘要、说明里的 `sw`、起的命令见 docs/dev/swarm.md「从模板开」
-
 ## 模板不分 Team
 
 2026-11-27 维护者定过每个模板归属一个 Team（「新建模版需要选择归属的Team组」，3.7.12～3.9.0）；2026-12-02 改了主意（「新建会话的模版，对被调用设备而言不需要区分 Team」）：
@@ -165,7 +159,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
 - 说明里多一项 `rv`（server/README.md「启动器」）：能挑的账号用到的工具里选好了由谁评审的，各由哪种工具的账号评审（`LaunchDoc.reviews`，`review.rs` 的 `reviewer_for`：选的账号不在账号表里了的不算）。
   只说是哪种工具：那台机器上的账号，配对的那一头不一定看得到。选了、换了由谁评审，说明跟着变（`stamp` 也看 config.json）
 - LAUNCH 多一项 `rv`。启动器起之前再看一次（`launch_checked`）：没选、选的账号没了是 `no_reviewer`，不起一个没有评审的会话；开了的在 cca 的参数里加 `--review`（`spawn_session`，
-  放在 `--` 前面；带「协作」的模板只给领队的会话开）
+  放在 `--` 前面）
 - 那一头：`cca remote launch … --review`（下面「在别的机器上起」）、Mac 上的 App 和两个手机 App「新建会话」里的「并行评审」。`rv` 里有选着的模板的工具时才给，下面一句说由那台机器上选好的哪种工具的账号评审、
   对话会发给它；默认关着，每次打开都是，不记
 - 版本不一样时：那台机器的 cca 是 4.1.27 及以前的（说明里没有 `rv`）时没有这个开关，它选了由谁评审以后起的会话都评审；旧版的 App、cca 起的（LAUNCH 里没有 `rv`）没有评审
@@ -203,7 +197,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
 - 查的先后（`launch`）：这个配对还让不让（`denied`）、一分钟里起成了 4 个没有（`rate`）、有没有这个模板（`no_template`）、摘要对不对（`changed`）、用哪个账号
   （`pick_account`：`no_account`、`other_hub`、`need_account`，上面「起的时候挑账号」）、文件夹（`place`：`no_dir`、`need_dir`、`bad_dir`，上面「在哪个文件夹里启动」）、参数（`bad_args`）、带了开场白模板却不让带（`bad`）、要打开并行评审却没选好由谁评审（`no_reviewer`）、
   这台机器走这台服务器的会话到上限没有（`busy`：`sessions_max`，同步配置时记下的服务器级别——sync.json 的 `level`——到 3 是 100 个，不到、没问到过是 7 个：
-  3.7.10 起的服务器给一台设备 101 个、以前的 8 个，启动器自己占一个）、带协作的模板圈的账号还剩不剩（`swarm`，上面「带「协作」的模板」）、挑的官方账号单号并发会话满了没有（`account_busy`）或触碰新建频率窗口（`rate`，见 usage.md「命令行会话登记」）、起没起来（`spawn`：4 秒内等不到新会话的 socket）。给那一头看的话在 `fail_text`（`cca remote launch` 不用它：照 `code` 自己说，`start.rs` 的 `refused_text`）
+  3.7.10 起的服务器给一台设备 101 个、以前的 8 个，启动器自己占一个）、挑的官方账号单号并发会话满了没有（`account_busy`）或触碰新建频率窗口（`rate`，见 usage.md「命令行会话登记」）、起没起来（`spawn`：4 秒内等不到新会话的 socket）。给那一头看的话在 `fail_text`（`cca remote launch` 不用它：照 `code` 自己说，`start.rs` 的 `refused_text`）
 - 会话的通道上（`link.rs` 的 `bridge`）不转 LAUNCH：接着一个会话的那一头起不了别的
 
 ## 起的会话

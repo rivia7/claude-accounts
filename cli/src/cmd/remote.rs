@@ -8,7 +8,8 @@
 //!   `remote/launch.rs`：远程启动的后台进程、起会话（remote-launcher）；`remote/start.rs`：用配对过的另一台机器上的模板在那台机器上起会话、
 //!   接进去（remote-launch），看那台机器上能挑哪些项目（remote-projects）；`remote/ops.rs`：手机上的远程管理（启动器替它在这台机器上运行
 //!   cca 的命令：remote-manage-run）
-//! - `remote/schedule.rs`：定时任务（remote-schedule）：到点了用一个账号照模板起会话；会话做得怎么样由它的宿主记（`remote/host/job.rs`）
+//! - `remote/schedule.rs`：定时任务（remote-schedule）：到点了用一个账号照模板起会话；会话做得怎么样由它的宿主记（`remote/host/job.rs`）；
+//!   `remote/reply.rs`：会话最后一轮的回复、停在哪了（照三种工具自己的会话记录读）
 //! - `remote/share.rs`：会话共享（remote-share-…）：把一个会话给 Team 里的设备看、操作，给 Team 外面的人只看；`remote/member.rs`：Team 里的
 //!   设备接进共享的会话时，握手前先互相证明的那一段
 //! - `remote/hook.rs`：cca 自己带给 Claude Code 的钩子（remote-hook：做完了、在等你），Codex、Antigravity 的这两种也从这里推
@@ -30,7 +31,7 @@ mod keys;
 mod lan;
 mod launch;
 mod link;
-/// 会话目录、宿主的帧、会话的说明：多账号协作（cmd/swarm）也经它找队员、往队员里打字
+/// 会话目录、宿主的帧、会话的说明：并行评审的接收进程、会话的名额这些也经它
 pub(crate) mod local;
 mod manage;
 mod member;
@@ -41,11 +42,13 @@ mod popup;
 /// 伪终端：模型检测的采样（fingerprint/sample.rs）也在上面起工具的交互会话
 pub(crate) mod pty;
 mod relay;
+/// 会话最后一轮的回复：并行评审认被打断的也用它
+pub(crate) mod reply;
 /// 定时任务：到点用一个账号起一个会话（无头的宿主里），把写好的话交给它
 mod schedule;
 mod share;
 mod sig;
-/// 起无头的会话：远程启动、多账号协作的队员
+/// 起无头的会话：远程启动、定时任务；带哪几个环境变量（`keep_env`）并行评审、手机上的登录请的那个工具也照它
 pub(crate) mod spawn;
 mod start;
 mod status;
@@ -57,7 +60,7 @@ pub use far::clean;
 pub use hook::{
     agy_note, deliver as notify_deliver, deliver_to as notify_deliver_to, hooks as notify_hooks, question_body, AgyEvent,
 };
-pub use local::{activity as hosted_activity, SwarmTag};
+pub use local::activity as hosted_activity;
 pub use manage::{ancestors, ancestors_of, hooks_on as notify_hooks_on, host_of_me, inline_screen, remote_on, topic_host};
 pub use peers::machine_name;
 pub use popup::on as popup_on;
@@ -70,9 +73,7 @@ pub fn popup_show(title: &str, subtitle: &str, body: &str) {
 pub use pty::restore_on_panic;
 pub use relay::session_hub;
 pub use schedule::again::{back as scheduled_back, Ran as ScheduledRuns};
-pub use schedule::branch::{apart as scheduled_apart, home as scheduled_home, retire as scheduled_retire, take as scheduled_take};
-pub use schedule::INSIDE as SCHEDULE_INSIDE;
-pub use schedule::{current as scheduled_run, gone as scheduled_gone, swept as scheduled_swept, up as scheduled_up};
+pub use schedule::{current as scheduled_run, gone as scheduled_gone, up as scheduled_up};
 pub use status::{status_kick, status_kick_after};
 
 use super::Cmd;

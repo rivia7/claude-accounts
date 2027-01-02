@@ -15,7 +15,7 @@ use super::diff::Touched;
 use super::record::{cut_middle, flat, summary_row, Record, Row, NOTE_HEAD, SUMMARY_HEAD};
 use super::signs::{self, Does, Pending};
 use super::watch::Sign;
-use crate::cmd::swarm::reply::INTERRUPTED;
+use crate::cmd::remote::reply::INTERRUPTED;
 use crate::cmd::topic::Titles;
 use crate::core::base::CCA_HOME;
 use crate::py::obj::{Dict, V};
@@ -47,7 +47,7 @@ const TYPED_BACK: u64 = 4 << 20;
 /// Codex 的 rollout 头一行（`session_meta`，带着系统提示）最多读这么多
 const META_MAX: u64 = 4 << 20;
 
-/// `~/.cca` 下绝不允许当作会话记录去读的私有子目录
+/// `~/.cca` 下绝不允许当作会话记录去读的私有子目录（swarm 是去掉了的多账号协作留下的）
 const PRIVATE_DIRS: &[&str] = &["teams", "secrets", "review", "swarm", "core", "policy", "hub"];
 
 #[derive(Clone, Copy, Debug)]

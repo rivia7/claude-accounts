@@ -162,7 +162,7 @@ pub fn codex_plan_tier(plan: &V) -> &'static str {
 /// 反过来，问不出来时是 false、不加：加不加通知不能让会话起不来。perm：认不认 cca 定义的权限配置（凭证防护，guard.rs 的
 /// `codex_probe_args`），同样问不出来时是 false、不加。line：认不认 cca 的自定义底栏（`codex_provider`），同样问不出来时是 false。
 /// inline：认不认 --no-alt-screen（普通屏幕，`codex_launch_args`；0.173 起有），同样问不出来时是 false、不加。
-/// hooks：认不认多账号协作看板的 `-c hooks={…}`（带着信任记录，swarm/inject.rs 的 `codex_hooks_arg`；`CODEX_HOOKS_SINCE` 起才问），同样问不出来时是 false。
+/// hooks：认不认并行评审的 `-c hooks={…}`（带着信任记录，review/hook.rs 的 `codex_hooks_arg`；`CODEX_HOOKS_SINCE` 起才问），同样问不出来时是 false。
 /// 返回 `{'sig', 'flags', 'no_daemon', 'version', 'notify', 'perm', 'line', 'inline', 'hooks'}`（问不出来时没有 sig、notify、perm、line、inline、hooks）
 pub fn codex_probe(bin_: &str) -> Dict {
     let full = dict! { "flags" => str_list(CODEX_FLAGS), "no_daemon" => true, "version" => "" };
@@ -253,11 +253,9 @@ pub fn codex_probe(bin_: &str) -> Dict {
         matches!((key(v), key(min)), (Some(a), Some(b)) if a >= b)
     };
     let version = ver.last().copied().unwrap_or("");
-    // 看板的钩子：认那个 -c（不认的配置项 codex 报错退出），探测时的钩子不会跑（features list）
+    // 并行评审的钩子：认那个 -c（不认的配置项 codex 报错退出），探测时的钩子不会跑（features list）
     let hooks = since(version, CODEX_HOOKS_SINCE) && {
-        let arg = crate::cmd::swarm::inject::codex_hooks_arg(&crate::cmd::swarm::inject::codex_hooks(&"0".repeat(16), "w1"));
-        let arg = arg.unwrap_or_default();
-        let (rc, out) = run(&["-c", &arg, "features", "list"]);
+        let (rc, out) = run(&["-c", &super::review::hook::codex_hooks_arg(), "features", "list"]);
         rc == 0 && !text::strip(&out).is_empty()
     };
     let line = since(version, CODEX_PROVIDER_SINCE) && {
@@ -395,9 +393,6 @@ pub fn codex_launch_args(key: &str, user: &[String], hosted: bool, inline: bool,
     if !codex_interactive(user) {
         return Vec::new();
     }
-    // 多账号协作的领队、队员：看板的三个钩子（带着信任记录，不弹「Hooks need review」）；打开并行评审的会话（review）：评审的两个
-    // （review/hook.rs；接收进程没起来也不要紧：没有 `CCA_REVIEW_SOCK`，钩子什么都不做）。认钩子的版本才加（`codex_probe` 的 hooks）
-    let board = crate::cmd::swarm::inject::member();
     let official = codex_official(key);
     let run = crate::cmd::meter::run_pid().filter(|_| crate::cmd::meter::line_on() && official);
     // 第三方 API 账号：折合金额开着时（本次金额不显示）带 `--mark 账号目录名 进程号`，每一轮做完了记下这个对话在它下面运行过
@@ -405,19 +400,14 @@ pub fn codex_launch_args(key: &str, user: &[String], hosted: bool, inline: bool,
     let mark =
         crate::cmd::meter::run_pid().filter(|_| !official && crate::cmd::meter::meter_mode() != crate::cmd::meter::Meter::Off);
     let notify = hosted || super::remote::popup_on() || run.is_some() || mark.is_some();
-    if !(notify || inline || board.is_some() || review) {
+    if !(notify || inline || review) {
         return Vec::new();
     }
     let probe = codex_probe(&env_or_empty("CCA_BIN"));
     let mut out = Vec::new();
-    if probe.truthy("hooks") {
-        let mut hooks = board.as_ref().map(|(id, me)| crate::cmd::swarm::inject::codex_hooks(id, me)).unwrap_or_default();
-        if review {
-            hooks.extend(super::review::hook::codex_hooks());
-        }
-        if let Some(arg) = crate::cmd::swarm::inject::codex_hooks_arg(&hooks) {
-            out.extend(["-c".to_string(), arg]);
-        }
+    // 打开并行评审的会话：评审的三个钩子（接收进程没起来也不要紧：没有 `CCA_REVIEW_SOCK`，钩子什么都不做）。认它们的版本才加
+    if review && probe.truthy("hooks") {
+        out.extend(["-c".to_string(), super::review::hook::codex_hooks_arg()]);
     }
     if inline && probe.truthy("inline") && !user.iter().any(|a| a == "--no-alt-screen") {
         out.push("--no-alt-screen".to_string());
@@ -477,7 +467,7 @@ pub fn codex_launch_args(key: &str, user: &[String], hosted: bool, inline: bool,
 const CODEX_PROVIDER_FEATURE: &str = "tui_extensions_statusline";
 /// 有自定义底栏的最早的版本（更早的不去问）
 const CODEX_PROVIDER_SINCE: &str = "0.172.0";
-/// 看板的 `-c hooks`（带 `state` 信任记录的写法）离线实测过的最早的版本（docs/dev/swarm.md「离线实测」：0.175.0），更早的不问、不加
+/// 并行评审的 `-c hooks`（带 `state` 信任记录的写法）离线实测过的最早的版本（docs/dev/review.md「Codex、agy 的会话」），更早的不问、不加
 const CODEX_HOOKS_SINCE: &str = "0.175.0";
 /// cca 的底栏注册成的 MCP 服务名
 const CODEX_PROVIDER_SERVER: &str = "cca_status";

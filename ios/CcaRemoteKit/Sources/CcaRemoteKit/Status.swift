@@ -1073,8 +1073,6 @@ public struct HostStatus: Sendable, Equatable {
     /// 这个配对所在的 Team 的代理中转（宿主的 relay，同 PROTOCOL 2.2 的 config.relay）：那台电脑用得着的每一边一项（Relay.swift）；Team 没定中转、
     /// 旧版的宿主不给是空的
     public let relays: [HostRelay]
-    /// 那台电脑上的 cca 能开多账号协作（看板、判别器的偏好表经远程管理要，Board.swift）：1 起是能；旧版的宿主不给是 0（远程管理的菜单里不放「判别器…」）
-    public let swarm: Int
     /// 那台电脑上的 cca 有定时任务（宿主的 schedule，cca 4.2.9 起）：经远程管理看、加、改（Schedule.swift）；旧版的宿主不给是 false（不放「定时任务」）
     public let hasSchedule: Bool
     /// 那台电脑上启动前风控拦截的策略设置（宿主的 risk_settings，同 PROTOCOL 2.2 的 config.risk）；旧版宿主为 nil
@@ -1130,7 +1128,6 @@ public struct HostStatus: Sendable, Equatable {
         browserNow = jsonBool(j["browser_now"]) == true
         browserNowOne = jsonBool(j["browser_now_one"]) == true
         relays = HostRelay.list(json: j["relay"])
-        swarm = max(jsonInt(j["swarm"]) ?? 0, 0)
         hasSchedule = (jsonInt(j["schedule"]) ?? 0) > 0
         riskSettings = HostRiskSettings(json: j["risk_settings"])
         risk = HostRisk(json: j["risk"])

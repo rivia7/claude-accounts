@@ -1,11 +1,12 @@
-//! 圈定的账号各剩多少额度：和 `_gui state` 一样只读本地缓存的用量、Team 里别的设备同步来的（gui.rs 那一段：`usage_latest` + `usage_row` +
-//! `usage_entry`），不联网。领队拿它挑账号（cca 不替它挑：docs/dev/swarm.md 第 1 条），bash 的 `cmd_swarm` 拿它列给用户圈
+//! 挑一个账号以前看它怎么样：登录、套餐、还剩多少额度。和 `_gui state` 一样只读本地缓存的用量、Team 里别的设备同步来的（gui.rs 那一段：
+//! `usage_latest` + `usage_row` + `usage_entry`），不联网。选由谁评审（review.rs）、手机上的登录请谁接着做（login/ios_agent.rs）、定时任务挑账号
+//! （remote/schedule/pick.rs）都用它
 
+use super::{sync::Synced, usage_entry, usage_latest, usage_row};
 use crate::cmd::gui::login_code;
-use crate::cmd::usage::{sync::Synced, usage_entry, usage_latest, usage_row};
 use crate::core::ctx::ctx;
 use crate::core::model::{acct_id, is_api, parse_key};
-use crate::core::tool::{tools, Tool, Using};
+use crate::core::tool::{Tool, Using};
 use crate::dict;
 use crate::py::obj::{Dict, V};
 use crate::py::time::time;
@@ -19,10 +20,6 @@ pub fn shown(key: &str) -> String {
     } else {
         a
     }
-}
-
-pub fn tool_named(name: &str) -> Option<&'static Tool> {
-    tools().iter().find(|t| t.name == name)
 }
 
 /// 这个工具的账号表里，身份是 id（`acct_id`：按邮箱，改别名不变）的那个账号现在的键
@@ -71,8 +68,8 @@ pub fn used(d: &Dict) -> Option<i64> {
     d.get("utilization").and_then(|x| x.as_num()).filter(|p| p.is_finite()).map(|p| (p + 0.5).floor().clamp(0.0, 100.0) as i64)
 }
 
-/// 给人看的一句（bash 的 `swarm_pick` 列给用户圈）：登录有问题时只说这个；不然套餐、5 小时和本周用了多少（agy 是各组里用得最多的
-/// 那一档），缓存旧了说是多久以前查的
+/// 给人看的一句（选由谁评审时写在账号后面）：登录有问题时只说这个；不然套餐、5 小时和本周用了多少（agy 是各组里用得最多的那一档），
+/// 缓存旧了说是多久以前查的
 pub fn brief(r: &Dict) -> String {
     if r.truthy("api") {
         return "第三方 API".into();

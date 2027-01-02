@@ -357,9 +357,16 @@ public enum ReviewerKnob: Sendable, Equatable {
         }
     }
 
-    /// 模型名能不能发：同判别器的（SwarmRouteChoice.modelOK），再加上中间没有空白（辅助程序 review.rs 的 model_ok）
+    /// 模型名能不能发（辅助程序 review.rs 的 model_ok）：1～64 个字，没有空白，不以 - 开头，没有控制字符、看不见的字符（far.rs 的 clean 去掉的那些：
+    /// 软连字符、零宽的、改变文字方向的、BOM、标签字符）
     public static func modelOK(_ m: String) -> Bool {
-        SwarmRouteChoice.modelOK(m) && !m.unicodeScalars.contains { $0.properties.isWhitespace }
+        let u = m.unicodeScalars
+        guard (1...64).contains(u.count), u.first != "-" else { return false }
+        return !u.contains { u in
+            let v = u.value
+            return u.properties.isWhitespace || v <= 0x1F || (0x7F...0x9F).contains(v) || v == 0xAD || v == 0x61C || (0x200B...0x200F).contains(v)
+                || (0x2028...0x202E).contains(v) || (0x2060...0x2069).contains(v) || v == 0xFEFF || (0xE0000...0xE007F).contains(v)
+        }
     }
 
     /// 思考强度能不能发：小写字母、数字，1～16 个（那台电脑还会照工具有的那几档查一遍）

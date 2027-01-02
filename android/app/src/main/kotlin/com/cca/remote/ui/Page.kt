@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
@@ -236,6 +237,17 @@ internal fun RowScope.SwitchLabel(text: String, enabled: Boolean, pending: Boole
     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(text, style = Type.callout, color = if (enabled) palette.primary else palette.secondary, modifier = Modifier.weight(1f, fill = false))
         if (pending) Spinner(14.dp)
+    }
+}
+
+/** 盖在上面的那一页（共享会话、定时任务的两页）的标题：大字一行，下面小字一行（iPhone 的 principal 那两行） */
+@Composable
+internal fun SheetTitle(title: String, sub: String) {
+    Column(Modifier.semantics(mergeDescendants = true) {}, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(title, style = Type.headline, maxLines = 1)
+        // 页头多高是定死的：系统的字号调大以后一行写不下时缩小，最小到平常那么大
+        val shrink = if (bigText()) TextAutoSize.StepBased(minFontSize = Type.caption.fontSize / textScale(Type.caption), maxFontSize = Type.caption.fontSize) else null
+        Text(sub, style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, autoSize = shrink)
     }
 }
 

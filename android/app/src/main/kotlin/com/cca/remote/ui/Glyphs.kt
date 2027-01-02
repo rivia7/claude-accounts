@@ -72,7 +72,7 @@ enum class Glyph {
     // 普通屏幕的开关（rectangle.inset.filled、text.alignleft）
     Wifi, WifiSlash, Server, RectFill, TextLeft,
 
-    // 多账号协作：领队那一行的「看板」（list.bullet.rectangle）、电脑的「⋯」里的「判别器…」（arrow.triangle.branch）
+    // 「所有账号的浏览器」（list.bullet.rectangle）、共享与同步：Team 的入口（arrow.triangle.branch）
     Board, Branch,
 
     // 共享与同步：Team 的浏览器服务（globe）

@@ -306,10 +306,6 @@ final class AppModel {
     var reorderFor: ReorderTarget?
     /// 「机型和系统」那一页（nil 是没开）
     var browserPickFor: BrowserPickTarget?
-    /// 「看板」那一页（多账号协作的看板，nil 是没开；Swarm.swift）
-    var boardFor: SwarmBoardPage?
-    /// 「判别器」那一页（偏好表，nil 是没开）
-    var routeFor: SwarmRoutePage?
     /// 「共享会话」那一页（nil 是没开；Share.swift）
     var shareFor: SharePage?
     /// 各台电脑的定时任务（配对的 pid；Schedule.swift）：「定时任务」看得见时向它的启动器要，要到的留着，下次先看着它。什么时候要到的、正在要的、没要到的原因
@@ -518,8 +514,6 @@ final class AppModel {
         aliasResetAsk = nil
         reorderFor = nil
         browserPickFor = nil
-        boardFor = nil
-        routeFor = nil
         shareFor = nil
         schedules = [:]
         schedulesAt = [:]
@@ -620,8 +614,6 @@ final class AppModel {
         for t in terminals {
             if let s = listings[t.peer.pid]?.sessions.first(where: { $0.sid == t.session.sid }) { t.adopt(s) }
         }
-        // 开着的「看板」：领队的说明里看板的编号比看到的新了，再要一次
-        if let page = boardFor, let n = boardMark(page), n > (page.board?.latest ?? 0) { loadBoard(page) }
         if let page = shareFor { followShare(page) }
         followSchedules()
     }
@@ -664,45 +656,17 @@ final class AppModel {
         SessionOrder(ids: UserDefaults.standard.stringArray(forKey: orderKey) ?? [])
     }
 
-    /// 一台电脑的会话，照拖动排过的先后（排过的在前，新起的照列表原来的先后接在后面）；同一次多账号协作的放在一起
-    /// （SessionOrder.swarmed：领队在前、队员接在后面）
-    func sessions(_ l: PeerListing) -> [RemoteSession] { SessionOrder.swarmed(sessionOrder.sorted(l.sessions, id: \.sid)) { $0.info.swarm } }
+    /// 一台电脑的会话，照拖动排过的先后（排过的在前，新起的照列表原来的先后接在后面）
+    func sessions(_ l: PeerListing) -> [RemoteSession] { sessionOrder.sorted(l.sessions, id: \.sid) }
 
-    /// sessions(_:) 排好的会话里第 i 个所在的那一块：同一次协作的几行（挨着的）；不在协作里的就是它自己
-    static func sessionBlock(_ list: [RemoteSession], at i: Int) -> ClosedRange<Int> {
-        guard let id = list[i].info.swarm?.id else { return i...i }
-        var lo = i, hi = i
-        while lo > 0, list[lo - 1].info.swarm?.id == id { lo -= 1 }
-        while hi + 1 < list.count, list[hi + 1].info.swarm?.id == id { hi += 1 }
-        return lo...hi
-    }
-
-    /// 拖动排一台电脑的会话（List 的 onMove 给的位置，照 sessions(_:) 的先后）：整组记下来；演示模式的不写进 UserDefaults。
-    /// 挪的是一次协作的第一行：同一次协作的几行一起挪（别的几行在列表里挪不了）
+    /// 拖动排一台电脑的会话（List 的 onMove 给的位置，照 sessions(_:) 的先后）：整组记下来；演示模式的不写进 UserDefaults
     func moveSessions(of l: PeerListing, from: IndexSet, to: Int) {
-        let list = sessions(l)
-        var ids = list.map(\.sid)
+        var ids = sessions(l).map(\.sid)
         let before = ids
-        var rows = IndexSet()
-        for i in from where list.indices.contains(i) { rows.insert(integersIn: Self.sessionBlock(list, at: i)) }
-        ids.move(fromOffsets: rows, toOffset: to)
+        ids.move(fromOffsets: from, toOffset: to)
         guard ids != before else { return }
         sessionOrder.record(ids)
         if !isDemo { UserDefaults.standard.set(sessionOrder.ids, forKey: Self.orderKey) }
-    }
-
-    /// 读屏的「上移」「下移」：第 i 个所在的那一块（同一次协作的一起）和前面 / 后面的那一块换个位置
-    func stepSessions(of l: PeerListing, at i: Int, up: Bool) {
-        let list = sessions(l)
-        guard list.indices.contains(i) else { return }
-        let block = Self.sessionBlock(list, at: i)
-        if up {
-            guard block.lowerBound > 0 else { return }
-            moveSessions(of: l, from: IndexSet(integer: block.lowerBound), to: Self.sessionBlock(list, at: block.lowerBound - 1).lowerBound)
-        } else {
-            guard block.upperBound + 1 < list.count else { return }
-            moveSessions(of: l, from: IndexSet(integer: block.lowerBound), to: Self.sessionBlock(list, at: block.upperBound + 1).upperBound + 1)
-        }
     }
 
     // MARK: 账号
@@ -966,7 +930,7 @@ final class AppModel {
             launchRiskAsk = LaunchRiskAsk(peer: peer, what: .template(t, account: account, dir: dir, line: line), review: review, prompt: prompt)
             return nil
         case .refused(let code, let text):
-            if ["changed", "no_template", "denied", "other_hub", "no_account", "need_account", "need_dir", "no_roots", "swarm", "no_reviewer"].contains(code) {
+            if ["changed", "no_template", "denied", "other_hub", "no_account", "need_account", "need_dir", "no_roots", "no_reviewer"].contains(code) {
                 refresh()
             }
             return (code, Texts.launchFailure(code: code, text: text, picked: account != nil, project: dir != nil))
@@ -1346,7 +1310,7 @@ final class AppModel {
         case .reviewerKnob(let a, _, _): id = a
         case .riskBan(let a), .riskUnbanAccount(let a), .riskMark(let a, _, _): id = a
         case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .browserBackupAll, .relayUse,
-             .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .swarmBoard, .swarmRoute, .shareList, .share, .shareLink, .unshare,
+             .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .shareList, .share, .shareLink, .unshare,
              .riskWatch, .riskIntercept, .riskSafeguard, .riskKnob, .riskDefault, .riskUnmute, .riskUnbanTomb, .schedule: id = nil
         }
         guard let id, let st = status(p) else { return nil }
@@ -1382,7 +1346,7 @@ final class AppModel {
 
     /// 同一台手机两次进同一个启动器要隔 3 秒：不够就先等一会儿（远程启动、远程管理都经它）
     private func joinGap(_ p: Peer) async {
-        // 先占下自己进的时候再等：几样一起请（看板、远程管理）时一个接一个隔开，不会等完了同时进
+        // 先占下自己进的时候再等：几样一起请（共享、远程管理）时一个接一个隔开，不会等完了同时进
         let now = Date()
         let at = max(now, (launcherJoined[p.pid] ?? .distantPast).addingTimeInterval(Self.joinGap))
         launcherJoined[p.pid] = at
@@ -1718,171 +1682,6 @@ final class AppModel {
     func scheduleSession(_ r: ScheduleRun, on p: Peer) -> PastSession? {
         guard let resume = r.resume, let tool = r.tool, resumer(p) != nil else { return nil }
         return PastSession(peer: p, tool: tool, resume: resume, topic: r.name, dir: r.dir)
-    }
-
-    // MARK: 多账号协作的看板、判别器（Swarm.swift；Mac App「协作」一节的「看板」「判别器…」）
-
-    /// 能看这次协作的看板：领队的会话（说明里的 swarm）、电脑让这台手机管理它（看板经远程管理要，启动器自己答）
-    func canOpenBoard(_ s: RemoteSession, on p: Peer) -> Bool {
-        s.info.swarm.map { !$0.worker } == true && manageable(p)
-    }
-
-    /// 打开「看板」那一页（领队那一行的长按菜单、右滑的「看板」）
-    func openBoard(_ s: RemoteSession, on p: Peer) {
-        guard canOpenBoard(s, on: p), let tag = s.info.swarm else { return }
-        let page = SwarmBoardPage(peer: p, swarm: tag.id, lead: Texts.sessionName(s))
-        boardFor = page
-        loadBoard(page)
-    }
-
-    /// 领队的说明里这次协作的看板最新一条的编号（领队不在列表里了是 nil）
-    private func boardMark(_ page: SwarmBoardPage) -> Int? {
-        listings[page.peer.pid]?.sessions.first { $0.info.swarm?.id == page.swarm && $0.info.swarm?.worker == false }?.info.swarm?.board
-    }
-
-    /// 要看板（打开时、领队的说明里看板的编号变了、下拉刷新）：最新的最多 60 条；正在要的时候又要了，这一次回来再要一次
-    func loadBoard(_ page: SwarmBoardPage) {
-        Task { await fetchBoard(page) }
-    }
-
-    func fetchBoard(_ page: SwarmBoardPage) async {
-        if page.loading {
-            page.again = true
-            return
-        }
-        page.loading = true
-        defer { page.loading = false }
-        repeat {
-            page.again = false
-            guard let l = listings[page.peer.pid]?.launcher, l.info.canManage else {
-                page.error = Texts.manageUnreached("no_session")
-                return
-            }
-            let b = backend
-            await joinGap(page.peer)
-            let r = await b.swarm(peer: page.peer, launcher: l, op: .swarmBoard(swarm: page.swarm, since: nil, entry: nil))
-            guard b === backend else { return }   // 中途切了演示
-            switch r {
-            case .board(let doc):
-                page.board = doc
-                page.error = nil
-            case .refused(let code, let text):
-                page.error = Texts.manageFailure(.swarmBoard(swarm: page.swarm, since: nil, entry: nil), code: code, text: text)
-            case .failed(let f):
-                page.error = Texts.manageUnreached(f.code)
-            case .entry, .route:
-                page.error = Texts.swarmUnreadable
-            }
-        } while page.again && boardFor === page
-    }
-
-    /// 看板上一条的全文：展开（向电脑要这一条）、收起
-    func toggleBoardEntry(_ page: SwarmBoardPage, _ e: BoardEntry) {
-        if page.opened[e.n] != nil {
-            page.opened[e.n] = nil
-            return
-        }
-        guard e.full, !page.fetching.contains(e.n) else { return }
-        guard let l = listings[page.peer.pid]?.launcher, l.info.canManage else {
-            page.fullErrors[e.n] = Texts.manageUnreached("no_session")
-            return
-        }
-        page.fetching.insert(e.n)
-        page.fullErrors[e.n] = nil
-        let b = backend
-        let op = ManageOp.swarmBoard(swarm: page.swarm, since: nil, entry: e.n)
-        Task {
-            await joinGap(page.peer)
-            let r = await b.swarm(peer: page.peer, launcher: l, op: op)
-            guard b === backend else { return }
-            page.fetching.remove(e.n)
-            switch r {
-            case .entry(let x) where x.n == e.n:
-                page.opened[e.n] = Texts.nonEmpty(x.fullText) ?? x.text
-            case .refused(let code, let text):
-                page.fullErrors[e.n] = Texts.manageFailure(op, code: code, text: text)
-            case .failed(let f):
-                page.fullErrors[e.n] = Texts.manageUnreached(f.code)
-            default:
-                page.fullErrors[e.n] = Texts.swarmUnreadable
-            }
-        }
-    }
-
-    /// 能看、改判别器的偏好表：电脑让这台手机管理它，那台电脑上的 cca 能开协作（账号的状态里的 swarm）
-    func canOpenRoute(_ p: Peer) -> Bool {
-        manageable(p) && (status(p)?.swarm ?? 0) >= 1
-    }
-
-    /// 打开「判别器」那一页（那台电脑的「⋯」菜单里的「判别器…」）
-    func openRoute(on p: Peer) {
-        guard canOpenRoute(p) else { return }
-        let page = SwarmRoutePage(peer: p)
-        routeFor = page
-        loadRoute(page)
-    }
-
-    /// 要偏好表（打开时、下拉刷新）
-    func loadRoute(_ page: SwarmRoutePage) {
-        guard !page.loading, !page.saving else { return }
-        page.loading = true
-        Task {
-            _ = await routeOp(page, .show)
-            page.loading = false
-        }
-    }
-
-    /// 保存正在改的那一类（cca swarm route --set）：做完照电脑回的那一份显示，底下说改成了什么；没改成的原因写在这一页上，接着改
-    func saveRoute(_ page: SwarmRoutePage) {
-        guard let k = page.editing, page.changed, !page.saving else { return }
-        let models = page.picked.map(\.spec)
-        page.saving = true
-        Task {
-            if let r = await routeOp(page, .set(kind: k, models: models)) {
-                page.cancel()
-                if let now = r.kind(k) { showToast(Texts.swarmRouteSaved(now), .success) }
-            }
-            page.saving = false
-        }
-    }
-
-    /// 回到 cca 默认的（cca swarm route --reset）
-    func resetRoute(_ page: SwarmRoutePage) {
-        guard page.route?.custom == true, !page.saving else { return }
-        page.saving = true
-        Task {
-            if let r = await routeOp(page, .reset) {
-                page.cancel()
-                showToast(Texts.swarmRouteReset(r), .success)
-            }
-            page.saving = false
-        }
-    }
-
-    /// 请电脑看、改偏好表：要到了换上、清掉原因，交出那一份；没要到的原因写在这一页上
-    private func routeOp(_ page: SwarmRoutePage, _ change: SwarmRouteChange) async -> SwarmRoute? {
-        guard let l = listings[page.peer.pid]?.launcher, l.info.canManage else {
-            page.error = Texts.manageUnreached("no_session")
-            return nil
-        }
-        let b = backend
-        await joinGap(page.peer)
-        let op = ManageOp.swarmRoute(change)
-        let r = await b.swarm(peer: page.peer, launcher: l, op: op)
-        guard b === backend else { return nil }
-        switch r {
-        case .route(let x):
-            page.route = x
-            page.error = nil
-            return x
-        case .refused(let code, let text):
-            page.error = Texts.manageFailure(op, code: code, text: text)
-        case .failed(let f):
-            page.error = Texts.manageUnreached(f.code)
-        case .board, .entry:
-            page.error = Texts.swarmUnreadable
-        }
-        return nil
     }
 
     // MARK: 会话共享（Share.swift；Mac App 的「共享…」）

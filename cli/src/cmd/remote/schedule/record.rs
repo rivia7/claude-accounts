@@ -46,8 +46,7 @@ pub struct Run {
     pub seq: i64,
     /// 没做成、没开始的原因码
     pub code: String,
-    /// 没做成、没开始的原因，在等你的那一句；和那一句里说的是哪个账号（账号表的键，协作的队员的是 `工具:键`；没说是空的：看不到那个账号的手机上不照
-    /// 原话说，phone.rs）
+    /// 没做成、没开始的原因，在等你的那一句；和那一句里说的是哪个账号（账号表的键，没说是空的：看不到那个账号的手机上不照原话说，phone.rs）
     pub text: String,
     pub who: String,
     /// 做完过一次了：后来有人接着用着、会话才没了的，还是做完了
@@ -63,8 +62,6 @@ pub struct Run {
     /// 会话的编号（会话宿主的）；会话记录里的编号（Claude Code 的 session_id 这些：续接用）
     pub sid: String,
     pub session: String,
-    /// 它当领队的那次协作（编号；没有是空的）：收拾时用
-    pub swarm: String,
     /// 在哪个文件夹里做的；开始时仓库在哪个提交上（不在 git 仓库里是空的）
     pub dir: String,
     pub base: String,
@@ -108,7 +105,6 @@ impl Run {
             why: String::new(),
             sid: String::new(),
             session: String::new(),
-            swarm: String::new(),
             dir: String::new(),
             base: String::new(),
             repo: String::new(),
@@ -129,7 +125,7 @@ impl Run {
             "over" => self.over, "seq" => self.seq, "code" => self.code.as_str(), "text" => self.text.as_str(),
             "who" => self.who.as_str(), "ok" => self.ok, "prompt" => self.prompt.as_str(), "tool" => self.tool.as_str(),
             "key" => self.key.as_str(), "account" => self.account.as_str(), "plan" => self.plan.as_str(), "why" => self.why.as_str(),
-            "sid" => self.sid.as_str(), "session" => self.session.as_str(), "swarm" => self.swarm.as_str(),
+            "sid" => self.sid.as_str(), "session" => self.session.as_str(),
             "dir" => self.dir.as_str(), "base" => self.base.as_str(), "repo" => self.repo.as_str(), "branch" => self.branch.as_str(),
             "onto" => self.onto.as_str(), "commit" => self.commit.as_str(), "files" => self.files, "loose" => self.loose.as_str(),
             "fate" => self.fate.as_str(), "said" => self.said.as_str()
@@ -162,7 +158,6 @@ impl Run {
             why: text(d, "why"),
             sid: text(d, "sid"),
             session: text(d, "session"),
-            swarm: text(d, "swarm"),
             dir: text(d, "dir"),
             base: text(d, "base"),
             repo: text(d, "repo"),
